@@ -46,6 +46,10 @@ def submit(request: Request, payload: Survey, db: Session = Depends(get_db)):
     db.commit()
     return {"reference": reference}
 
+def central_research_user(request: Request, db: Session = Depends(get_db)):
+    return get_current_user(request, db)
+
+
 def require_research_admin(request: Request, db: Session = Depends(get_db)):
     local = session_account(request, db)
     if local:
@@ -54,7 +58,7 @@ def require_research_admin(request: Request, db: Session = Depends(get_db)):
         if request.method not in ("GET", "HEAD"):
             same_origin(request)
         return local
-    user = get_current_user(request, db)
+    user = central_research_user(request, db)
     if getattr(user.role, "value", str(user.role)) != "super_admin":
         raise HTTPException(403, "Platform administrator required")
     return user
