@@ -1,0 +1,100 @@
+"""Integration tests; requires a dedicated disposable PostgreSQL database."""
+import os
+import unittest
+from types import SimpleNamespace
+from uuid import UUID
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+from database.session import get_db
+from routes.market_research import router, limiter
+from utils.auth.tokens import get_current_user
+
+
+@unittest.skipUnless(os.environ.get("RESEARCH_TEST_DATABASE_URL"), "requires disposable PostgreSQL")
+class ResearchPostgresTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from importlib.util import spec_from_file_location, module_from_spec
+        from pathlib import Path
+        spec = spec_from_file_location("market_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261207_research.py")
+        cls.migration = module_from_spec(spec)
+        spec.loader.exec_module(cls.migration)
+        cls.engine = create_engine(os.environ["RESEARCH_TEST_DATABASE_URL"])
+        with cls.engine.begin() as conn:
+            # Refuse to touch an existing table; this database must be disposable.
+            if conn.execute(text("SELECT to_regclass('ithute_market_research')")).scalar() is not None:
+                raise RuntimeError("Expected a fresh test database")
+            with Operations.context(MigrationContext.configure(conn)):
+                cls.migration.upgrade()
+
+    @classmethod
+    def tearDownClass(cls):
+        with cls.engine.begin() as conn:
+            with Operations.context(MigrationContext.configure(conn)):
+                cls.migration.downgrade()
+        cls.engine.dispose()
+
+    def setUp(self):
+        with self.engine.begin() as conn:
+            conn.execute(text("DELETE FROM ithute_market_research"))
+        limiter.reset()
+        app = FastAPI()
+        app.state.limiter = limiter
+        app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+        app.include_router(router)
+        def db():
+            with Session(self.engine) as session:
+                yield session
+        app.dependency_overrides[get_db] = db
+        self.app = app
+        self.client = TestClient(app)
+        self.payload = dict(district="Leribe", town="Hlotse", campus="Hlotse", courses=["AI", "Programming"], mode="hybrid", budget="200-399", schedule="weekend", device="phone", internet="limited", readiness="ready", consent=True)
+
+    def count(self):
+        with self.engine.connect() as conn:
+            return conn.execute(text("SELECT count(*) FROM ithute_market_research")).scalar_one()
+
+    def test_public_options_and_durable_submission(self):
+        self.assertEqual(len(self.client.get("/market-research/options").json()["districts"]), 10)
+        r = self.client.post("/market-research/responses", json=self.payload)
+        self.assertEqual(r.status_code, 201, r.text)
+        reference = UUID(r.json()["reference"])
+        with self.engine.connect() as conn:
+            row = conn.execute(text("SELECT answers, created_at FROM ithute_market_research WHERE id = :id"), {"id": reference}).one()
+        self.assertEqual(row.answers, self.payload)
+        self.assertIsNotNone(row.created_at)
+
+    def test_invalid_answers_never_persist(self):
+        for change in [{"consent": False}, {"district": "Invalid"}, {"courses": ["AI", "AI"]}, {"campus": "Not applicable"}]:
+            r = self.client.post("/market-research/responses", json=self.payload | change)
+            self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(self.count(), 0)
+
+    def test_summary_access_and_counts(self):
+        self.assertEqual(self.client.get("/market-research/summary").status_code, 401)
+        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="teacher")
+        self.assertEqual(self.client.get("/market-research/summary").status_code, 403)
+        self.assertEqual(self.client.post("/market-research/responses", json=self.payload).status_code, 201)
+        self.assertEqual(self.client.post("/market-research/responses", json=self.payload | {"mode": "online", "campus": "Not applicable"}).status_code, 201)
+        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="super_admin")
+        r = self.client.get("/market-research/summary")
+        self.assertEqual(r.status_code, 200, r.text)
+        result = r.json()
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["ready_campus"], {"Hlotse": 1})
+        self.assertEqual(result["courses"], {"AI": 2, "Programming": 2})
+        self.assertNotIn("answers", result)
+
+    def test_rate_limit(self):
+        for _ in range(10):
+            self.assertEqual(self.client.post("/market-research/responses", json=self.payload).status_code, 201)
+        self.assertEqual(self.client.post("/market-research/responses", json=self.payload).status_code, 429)
+        self.assertEqual(self.count(), 10)

@@ -1,4 +1,5 @@
 """Public Ithute School research, isolated from admissions and school records."""
+import json
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
@@ -8,9 +9,10 @@ from utils.auth.tokens import get_current_user
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
+from routes.market_research_schema import Survey, DISTRICTS, COURSES, CAMPUSES, aggregate
+
 router = APIRouter(prefix="/market-research", tags=["Market research"])
 limiter = Limiter(key_func=get_remote_address)
-from routes.market_research_schema import Survey, DISTRICTS, COURSES, CAMPUSES, aggregate
 
 @router.get("/options")
 def options():
@@ -23,7 +25,8 @@ def submit(request: Request, payload: Survey, db: Session = Depends(get_db)):
         raise HTTPException(422, "Invalid survey selections")
     if payload.mode != "online" and payload.campus == "Not applicable":
         raise HTTPException(422, "Choose a preferred campus")
-    import json
+    if payload.mode == "online" and payload.campus != "Not applicable":
+        raise HTTPException(422, "Online-only responses must not select a physical campus")
     reference = str(uuid4())
     db.execute(text("INSERT INTO ithute_market_research (id, answers) VALUES (:id, CAST(:answers AS JSONB))"), {"id": reference, "answers": json.dumps(payload.model_dump())})
     db.commit()
