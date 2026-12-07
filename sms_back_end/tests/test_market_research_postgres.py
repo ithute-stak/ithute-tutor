@@ -15,7 +15,9 @@ from sqlalchemy.orm import Session
 
 from database.session import get_db
 from routes.market_research import router, limiter
-from utils.auth.tokens import get_current_user
+from unittest.mock import patch
+from utils.auth.password_hash_verify import hash_password
+from routes.research_admin_auth import limiter as admin_limiter
 
 
 @unittest.skipUnless(os.environ.get("RESEARCH_TEST_DATABASE_URL"), "requires disposable PostgreSQL")
@@ -33,6 +35,9 @@ class ResearchPostgresTests(unittest.TestCase):
         spec = spec_from_file_location("sites_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261207_sites.py")
         cls.sites_migration = module_from_spec(spec)
         spec.loader.exec_module(cls.sites_migration)
+        spec = spec_from_file_location("admin_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261207_admin.py")
+        cls.admin_migration = module_from_spec(spec)
+        spec.loader.exec_module(cls.admin_migration)
         cls.engine = create_engine(os.environ["RESEARCH_TEST_DATABASE_URL"])
         with cls.engine.begin() as conn:
             # Refuse to touch an existing table; this database must be disposable.
@@ -42,11 +47,13 @@ class ResearchPostgresTests(unittest.TestCase):
                 cls.migration.upgrade()
                 cls.contacts_migration.upgrade()
                 cls.sites_migration.upgrade()
+                cls.admin_migration.upgrade()
 
     @classmethod
     def tearDownClass(cls):
         with cls.engine.begin() as conn:
             with Operations.context(MigrationContext.configure(conn)):
+                cls.admin_migration.downgrade()
                 cls.sites_migration.downgrade()
                 cls.contacts_migration.downgrade()
                 cls.migration.downgrade()
@@ -57,6 +64,11 @@ class ResearchPostgresTests(unittest.TestCase):
             conn.execute(text("DELETE FROM ithute_market_research"))
             conn.execute(text("DELETE FROM ithute_market_sites"))
         limiter.reset()
+        admin_limiter.reset()
+        with self.engine.begin() as conn:
+            conn.execute(text("DELETE FROM ithute_research_admins"))
+        self.central = patch("routes.market_research.central_research_user", wraps=__import__("routes.market_research", fromlist=["central_research_user"]).central_research_user).start()
+        self.addCleanup(patch.stopall)
         app = FastAPI()
         app.state.limiter = limiter
         app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -106,11 +118,11 @@ class ResearchPostgresTests(unittest.TestCase):
 
     def test_summary_access_and_counts(self):
         self.assertEqual(self.client.get("/market-research/summary").status_code, 401)
-        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="teacher")
+        self.central.return_value = SimpleNamespace(role="teacher")
         self.assertEqual(self.client.get("/market-research/summary").status_code, 403)
         self.assertEqual(self.client.post("/market-research/responses", json=self.payload).status_code, 201)
         self.assertEqual(self.client.post("/market-research/responses", json=self.payload | {"mode": "online", "campus": "Not applicable"}).status_code, 201)
-        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="super_admin")
+        self.central.return_value = SimpleNamespace(role="super_admin")
         r = self.client.get("/market-research/summary")
         self.assertEqual(r.status_code, 200, r.text)
         result = r.json()
@@ -118,6 +130,26 @@ class ResearchPostgresTests(unittest.TestCase):
         self.assertEqual(result["ready_campus"], {"Hlotse": 1})
         self.assertEqual(result["courses"], {"AI": 2, "Programming": 2})
         self.assertNotIn("answers", result)
+
+    def test_local_admin_password_change(self):
+        with self.engine.begin() as conn:
+            conn.execute(text("INSERT INTO ithute_research_admins(email,password_hash) VALUES (:email,:hash)"), {"email":"admin@example.test","hash":hash_password("temporary-test-password")})
+        client = TestClient(self.app, base_url="https://testserver")
+        origin = {"Origin":"https://tutor.ithute.co.ls"}
+        base = "/market-research/admin"
+        credentials = {"email":"admin@example.test","password":"temporary-test-password"}
+        self.assertEqual(client.post(base+"/login",json=credentials).status_code,403)
+        self.assertTrue(client.post(base+"/login",json=credentials,headers=origin).json()["must_change_password"])
+        # Production cookie path includes the reverse proxy prefix.
+        token=client.cookies.get("tutor_research_admin")
+        client.cookies.set("tutor_research_admin",token,path="/market-research")
+        self.assertEqual(client.get("/market-research/summary").status_code,403)
+        self.assertEqual(client.post(base+"/password",headers=origin,json={"current_password":credentials["password"],"new_password":"different-test-password"}).status_code,200)
+        token=client.cookies.get("tutor_research_admin",path="/api/market-research")
+        client.cookies.set("tutor_research_admin",token,path="/market-research")
+        self.assertEqual(client.get("/market-research/summary").status_code,200)
+        self.assertEqual(client.post(base+"/logout",headers=origin).status_code,200)
+        self.assertEqual(client.get("/market-research/summary").status_code,401)
 
     def test_rate_limit(self):
         for _ in range(10):
@@ -133,10 +165,10 @@ class ResearchPostgresTests(unittest.TestCase):
         self.assertEqual(self.client.post("/market-research/contacts", json=payload).status_code, 201)
         self.assertEqual(self.client.post("/market-research/contacts", json=payload | {"full_name": "Other Student"}).status_code, 409)
         self.assertEqual(self.client.get("/market-research/contacts").status_code, 401)
-        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="teacher")
+        self.central.return_value = SimpleNamespace(role="teacher")
         self.assertEqual(self.client.get("/market-research/reports/pdf").status_code, 403)
         self.assertEqual(self.client.get("/market-research/contacts").status_code, 403)
-        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="super_admin")
+        self.central.return_value = SimpleNamespace(role="super_admin")
         directory = self.client.get("/market-research/contacts").json()
         self.assertEqual(directory["total"], 1)
         self.assertEqual(directory["items"][0]["phone"], "+26612345678")
@@ -157,9 +189,9 @@ class ResearchPostgresTests(unittest.TestCase):
 
     def test_recommendation_authorization(self):
         self.assertEqual(self.client.get("/market-research/recommendations").status_code, 401)
-        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="teacher")
+        self.central.return_value = SimpleNamespace(role="teacher")
         self.assertEqual(self.client.get("/market-research/recommendations").status_code, 403)
-        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="super_admin")
+        self.central.return_value = SimpleNamespace(role="super_admin")
         self.assertEqual(self.client.get("/market-research/recommendations?demand=0&readiness=0&affordability=0").status_code, 422)
         self.assertEqual(self.client.post("/market-research/responses", json=self.payload).status_code, 201)
         result = self.client.get("/market-research/recommendations").json()
@@ -169,7 +201,7 @@ class ResearchPostgresTests(unittest.TestCase):
     def test_site_feasibility(self):
         payload = dict(campus="Hlotse", site_name="Example classroom", monthly_rent=3000, monthly_other_cost=1000, capacity=15, transport_score=4, evidence="Illustrative test quotation", observed_on="2026-12-07")
         self.assertEqual(self.client.post("/market-research/sites", json=payload).status_code, 401)
-        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="super_admin")
+        self.central.return_value = SimpleNamespace(role="super_admin")
         self.assertEqual(self.client.post("/market-research/sites", json=payload | {"monthly_rent": -1}).status_code, 422)
         self.assertEqual(self.client.post("/market-research/sites", json=payload).status_code, 201)
         item = self.client.get("/market-research/sites?fee=300").json()["items"][0]
