@@ -23,6 +23,7 @@ from routes import (
     learning_exchange,
     learning_review,
     lms,
+    market_research,
     notification,
     onboarding,
     person,
@@ -147,6 +148,7 @@ app.include_router(curriculum.router)
 app.include_router(learning_exchange.router)
 app.include_router(learning_review.router)
 app.include_router(lms.router)
+app.include_router(market_research.router)
 app.include_router(quiz.router)
 app.include_router(tutor_coach.router)
 app.include_router(admissions.router)
