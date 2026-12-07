@@ -148,8 +148,11 @@ class ResearchPostgresTests(unittest.TestCase):
         token=client.cookies.get("tutor_research_admin",path="/api/market-research")
         client.cookies.set("tutor_research_admin",token,path="/market-research")
         self.assertEqual(client.get("/market-research/summary").status_code,200)
+        self.assertEqual(client.get("/market-research/reports/pdf").status_code,200)
+        self.assertEqual(client.post(base+"/login",json=credentials,headers=origin).status_code,401)
         self.assertEqual(client.post(base+"/logout",headers=origin).status_code,200)
         self.assertEqual(client.get("/market-research/summary").status_code,401)
+        self.assertFalse(client.post(base+"/login",json=credentials | {"password":"different-test-password"},headers=origin).json()["must_change_password"])
 
     def test_rate_limit(self):
         for _ in range(10):
