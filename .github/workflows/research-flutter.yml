@@ -1,0 +1,29 @@
+name: Flutter research verification
+on:
+  pull_request:
+    paths:
+      - 'market_research_web/**'
+      - '.github/workflows/research-flutter.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'market_research_web/**'
+      - '.github/workflows/research-flutter.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: market_research_web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build web --release --base-href /research/
