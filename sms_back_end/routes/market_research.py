@@ -14,6 +14,8 @@ from routes.market_research_schema import Survey, DISTRICTS, COURSES, CAMPUSES, 
 
 router = APIRouter(prefix="/market-research", tags=["Market research"])
 limiter = Limiter(key_func=get_remote_address)
+from routes.research_admin_auth import router as admin_router, session_account, same_origin
+router.include_router(admin_router)
 
 @router.get("/options")
 def options():
@@ -44,7 +46,15 @@ def submit(request: Request, payload: Survey, db: Session = Depends(get_db)):
     db.commit()
     return {"reference": reference}
 
-def require_research_admin(user=Depends(get_current_user)):
+def require_research_admin(request: Request, db: Session = Depends(get_db)):
+    local = session_account(request, db)
+    if local:
+        if local["must_change"]:
+            raise HTTPException(403, "Password change required")
+        if request.method not in ("GET", "HEAD"):
+            same_origin(request)
+        return local
+    user = get_current_user(request, db)
     if getattr(user.role, "value", str(user.role)) != "super_admin":
         raise HTTPException(403, "Platform administrator required")
     return user
