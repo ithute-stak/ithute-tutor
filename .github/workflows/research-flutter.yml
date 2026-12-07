@@ -27,3 +27,15 @@ jobs:
       - run: flutter analyze
       - run: flutter test
       - run: flutter build web --release --base-href /research/
+      - name: Verify production container
+        run: |
+          docker build -t ithute-research-ci .
+          docker run -d --name ithute-research-ci -p 127.0.0.1:18080:8080 ithute-research-ci
+          trap 'docker rm -f ithute-research-ci >/dev/null' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/research/ > /tmp/research-index.html; then break; fi
+            sleep 1
+          done
+          grep -q flutter_bootstrap.js /tmp/research-index.html
+          curl -fsS http://127.0.0.1:18080/research/flutter_bootstrap.js >/dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/research)" = 308
