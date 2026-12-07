@@ -1,0 +1,916 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'research_bloc.dart';
+import 'contact_panel.dart';
+import 'campus_ranking.dart';
+import 'site_assessment.dart';
+import 'district_heatmap.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+const ink = Color(0xff102c35);
+const teal = Color(0xff087f75);
+const muted = Color(0xff53676b);
+const canvas = Color(0xfff4f8f7);
+
+void main() => runApp(const TutorApp());
+
+class TutorApp extends StatelessWidget {
+  const TutorApp({super.key, this.autoLoad = true, this.repository});
+  final bool autoLoad;
+  final ResearchRepository? repository;
+  @override
+  Widget build(BuildContext context) => RepositoryProvider<ResearchRepository>(
+    create: (_) => repository ?? ResearchRepository(),
+    dispose: (repo) => repo.close(),
+    child: MultiBlocProvider(
+      providers: [
+        BlocProvider(
+          create: (context) {
+            final bloc = ResearchBloc(context.read<ResearchRepository>());
+            if (autoLoad) bloc.add(const SurveyStarted());
+            return bloc;
+          },
+        ),
+        BlocProvider(
+          create: (context) =>
+              DashboardCubit(context.read<ResearchRepository>()),
+        ),
+      ],
+      child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'Ithute School',
+        theme: ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: teal,
+            surface: Colors.white,
+          ),
+          scaffoldBackgroundColor: canvas,
+          inputDecorationTheme: const InputDecorationTheme(
+            border: OutlineInputBorder(),
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          ),
+        ),
+        home: const ResearchPage(),
+      ),
+    ),
+  );
+}
+
+class ResearchPage extends StatefulWidget {
+  const ResearchPage({super.key});
+  @override
+  State<ResearchPage> createState() => _ResearchPageState();
+}
+
+class _ResearchPageState extends State<ResearchPage> {
+  bool admin = false;
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.white,
+      titleSpacing: 16,
+      title: const Row(
+        children: [
+          Icon(Icons.school_rounded, color: teal),
+          SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              'Ithute School',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontWeight: FontWeight.w800, color: ink),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton.icon(
+          onPressed: () {
+            setState(() => admin = !admin);
+            if (admin) context.read<DashboardCubit>().refresh();
+          },
+          icon: Icon(admin ? Icons.arrow_back : Icons.lock_outline, size: 18),
+          label: Text(admin ? 'Survey' : 'Admin'),
+        ),
+        const SizedBox(width: 8),
+      ],
+    ),
+    body: SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 1000;
+          final motion = MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 300);
+          return SingleChildScrollView(
+            padding: EdgeInsets.symmetric(
+              horizontal: constraints.maxWidth < 480 ? 14 : 28,
+              vertical: 24,
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1240),
+                child: AnimatedSwitcher(
+                  duration: motion,
+                  child: admin
+                      ? const Dashboard(key: ValueKey('admin'))
+                      : BlocBuilder<ResearchBloc, ResearchState>(
+                          key: const ValueKey('survey'),
+                          builder: (context, state) {
+                            final form = SurveyPanel(state: state);
+                            return wide
+                                ? Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Expanded(
+                                        flex: 4,
+                                        child: HeroPanel(),
+                                      ),
+                                      const SizedBox(width: 28),
+                                      Expanded(flex: 6, child: form),
+                                    ],
+                                  )
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      const HeroPanel(),
+                                      const SizedBox(height: 20),
+                                      form,
+                                    ],
+                                  );
+                          },
+                        ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+}
+
+class HeroPanel extends StatelessWidget {
+  const HeroPanel({super.key});
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, c) {
+      final compact = c.maxWidth < 500;
+      return Container(
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(28),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xff102c35), Color(0xff12665e)],
+          ),
+        ),
+        child: Stack(
+          children: [
+            Positioned(
+              top: -78,
+              right: -75,
+              child: Container(
+                width: 230,
+                height: 230,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white12, width: 35),
+                ),
+              ),
+            ),
+            Positioned(
+              bottom: -70,
+              left: -40,
+              child: Container(
+                width: 180,
+                height: 180,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white12, width: 25),
+                ),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.all(compact ? 24 : 36),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white12,
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                    child: const Text(
+                      '✦  LEARN. BUILD. GROW.',
+                      style: TextStyle(
+                        color: Color(0xffa9f2dc),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  Text(
+                    'Shape your future with Ithute.',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: compact ? 34 : 48,
+                      height: 1.08,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'A new way to learn technology in Lesotho. Help us decide where our first physical campus should open and what we should teach.',
+                    style: TextStyle(
+                      color: Color(0xffdbefeb),
+                      height: 1.5,
+                      fontSize: 16,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  const Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      HeroTag(Icons.public, '10 districts'),
+                      HeroTag(Icons.laptop_mac, 'Online + campus'),
+                      HeroTag(Icons.schedule, '3 minute survey'),
+                    ],
+                  ),
+                  if (!compact) ...[
+                    const SizedBox(height: 28),
+                    const Divider(color: Colors.white24),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Your voice shapes the next generation of technology education.',
+                      style: TextStyle(color: Colors.white70, height: 1.5),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class HeroTag extends StatelessWidget {
+  const HeroTag(this.icon, this.label, {super.key});
+  final IconData icon;
+  final String label;
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+    decoration: BoxDecoration(
+      border: Border.all(color: Colors.white24),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, color: Colors.white70, size: 16),
+        const SizedBox(width: 6),
+        Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+      ],
+    ),
+  );
+}
+
+class SurveyPanel extends StatelessWidget {
+  const SurveyPanel({super.key, required this.state});
+  final ResearchState state;
+  Map<String, String> catalog(String key) => {
+    for (final item in (state.options[key] as List? ?? []))
+      item.toString(): item.toString(),
+  };
+  Widget dropdown(
+    BuildContext context,
+    String key,
+    String label,
+    Map<String, String> options,
+  ) => DropdownButtonFormField<String>(
+    key: ValueKey(key),
+    initialValue: options.containsKey(state.answers[key])
+        ? state.answers[key]
+        : null,
+    isExpanded: true,
+    decoration: InputDecoration(labelText: label),
+    items: options.entries
+        .map(
+          (e) => DropdownMenuItem(
+            value: e.key,
+            child: Text(e.value, overflow: TextOverflow.ellipsis),
+          ),
+        )
+        .toList(),
+    onChanged: state.busy
+        ? null
+        : (v) {
+            if (v != null)
+              context.read<ResearchBloc>().add(AnswerChanged(key, v));
+          },
+  );
+  Widget pair(BuildContext context, Widget a, Widget b) => LayoutBuilder(
+    builder: (context, c) => c.maxWidth >= 560
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: a),
+              const SizedBox(width: 12),
+              Expanded(child: b),
+            ],
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [a, const SizedBox(height: 12), b],
+          ),
+  );
+  Widget choice(
+    BuildContext context,
+    String key,
+    String label,
+    Map<String, String> values,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        label,
+        style: const TextStyle(fontWeight: FontWeight.w700, color: ink),
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final e in values.entries)
+            ChoiceChip(
+              label: Text(e.value),
+              selected: state.answers[key] == e.key,
+              onSelected: state.busy
+                  ? null
+                  : (_) => context.read<ResearchBloc>().add(
+                      AnswerChanged(key, e.key),
+                    ),
+            ),
+        ],
+      ),
+    ],
+  );
+  @override
+  Widget build(BuildContext context) {
+    final bloc = context.read<ResearchBloc>();
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 260);
+    final compact = MediaQuery.sizeOf(context).width < 480;
+    return Container(
+      padding: EdgeInsets.all(compact ? 18 : 28),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xffdce7e4)),
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (state.status == ResearchStatus.success) ...[
+            const Icon(Icons.check_circle_rounded, color: teal, size: 64),
+            const SizedBox(height: 18),
+            const Text(
+              'Thank you for shaping Ithute!',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.w800,
+                color: ink,
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Your response has been received. This is an expression of interest, not an admission or payment request.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            SelectableText(state.reference ?? '', textAlign: TextAlign.center),
+            if (state.reference != null) ContactPanel(reference: state.reference!),
+            const SizedBox(height: 20),
+            OutlinedButton(
+              onPressed: () => bloc.add(const SurveyReset()),
+              child: const Text('Back to survey'),
+            ),
+          ] else if (state.options.isEmpty) ...[
+            const Text(
+              'Register your interest',
+              style: TextStyle(
+                fontSize: 27,
+                fontWeight: FontWeight.w800,
+                color: ink,
+              ),
+            ),
+            const SizedBox(height: 20),
+            if (state.error != null) ...[
+              Text(state.error!),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: () => bloc.add(const SurveyStarted()),
+                child: const Text('Try again'),
+              ),
+            ] else
+              const LinearProgressIndicator(),
+          ] else ...[
+            Text(
+              'STEP ${state.step + 1} OF 3',
+              style: const TextStyle(
+                color: teal,
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Register your interest',
+              style: TextStyle(
+                fontSize: 27,
+                fontWeight: FontWeight.w800,
+                color: ink,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                for (var i = 0; i < 3; i++)
+                  Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(right: i == 2 ? 0 : 6),
+                      child: AnimatedContainer(
+                        duration: duration,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: i <= state.step
+                              ? teal
+                              : const Color(0xffe2ebe9),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 22),
+            AnimatedSize(
+              duration: duration,
+              alignment: Alignment.topCenter,
+              child: AnimatedSwitcher(
+                duration: duration,
+                layoutBuilder: (current, previous) =>
+                    current ?? const SizedBox.shrink(),
+                child: Column(
+                  key: ValueKey(state.step),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      [
+                        'Where would you learn?',
+                        'What excites you?',
+                        'Make learning work for you.',
+                      ][state.step],
+                      style: const TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.w800,
+                        color: ink,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      [
+                        'Tell us about your area and preferred campus.',
+                        'Select all the skills you want to learn.',
+                        'Tell us about your access, budget and availability.',
+                      ][state.step],
+                      style: const TextStyle(color: muted, height: 1.4),
+                    ),
+                    const SizedBox(height: 20),
+                    if (state.step == 0) ...[
+                      pair(
+                        context,
+                        dropdown(
+                          context,
+                          'district',
+                          'District',
+                          catalog('districts'),
+                        ),
+                        TextFormField(
+                          initialValue: state.answers['town'],
+                          maxLength: 100,
+                          enabled: !state.busy,
+                          decoration: const InputDecoration(
+                            labelText: 'Town or village',
+                            hintText: 'No street address',
+                            counterText: '',
+                          ),
+                          onChanged: (v) => bloc.add(AnswerChanged('town', v)),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      choice(context, 'mode', 'How would you like to learn?', {
+                        'online': 'Online',
+                        'physical': 'In person',
+                        'hybrid': 'Both',
+                      }),
+                      const SizedBox(height: 18),
+                      if (state.answers['mode'] != 'online')
+                        dropdown(
+                          context,
+                          'campus',
+                          'Preferred campus',
+                          catalog('campuses')..remove('Not applicable'),
+                        ),
+                    ] else if (state.step == 1) ...[
+                      LayoutBuilder(
+                        builder: (context, c) => Wrap(
+                          spacing: 10,
+                          runSpacing: 10,
+                          children: [
+                            for (final course in catalog('courses').keys)
+                              SizedBox(
+                                width: c.maxWidth >= 460
+                                    ? (c.maxWidth - 10) / 2
+                                    : c.maxWidth,
+                                child: FilterChip(
+                                  showCheckmark: true,
+                                  label: Text(course),
+                                  selected: state.courses.contains(course),
+                                  onSelected: state.busy
+                                      ? null
+                                      : (_) => bloc.add(CourseToggled(course)),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        '${state.courses.length} selected',
+                        style: const TextStyle(
+                          color: teal,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ] else ...[
+                      pair(
+                        context,
+                        dropdown(context, 'budget', 'Monthly tuition', {
+                          'under200': 'Below M200',
+                          '200-399': 'M200–399',
+                          '400-599': 'M400–599',
+                          '600-999': 'M600–999',
+                          '1000+': 'M1,000 or more',
+                          'unsure': 'Not sure',
+                        }),
+                        dropdown(context, 'schedule', 'Preferred schedule', {
+                          'weekday': 'Weekdays',
+                          'evening': 'Evenings',
+                          'weekend': 'Weekends',
+                          'flexible': 'Flexible',
+                        }),
+                      ),
+                      const SizedBox(height: 12),
+                      pair(
+                        context,
+                        dropdown(context, 'device', 'Device access', {
+                          'computer': 'Computer',
+                          'phone': 'Phone only',
+                          'none': 'None',
+                        }),
+                        dropdown(context, 'internet', 'Internet access', {
+                          'reliable': 'Reliable',
+                          'limited': 'Limited',
+                          'none': 'None',
+                        }),
+                      ),
+                      const SizedBox(height: 12),
+                      dropdown(context, 'readiness', 'When would you enrol?', {
+                        'ready': 'When classes open',
+                        'later': 'Later',
+                        'exploring': 'Just exploring',
+                      }),
+                      const SizedBox(height: 12),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'I agree to Ithute using my anonymous answers for school planning. This is not an admission application.',
+                        ),
+                        value: state.consent,
+                        onChanged: state.busy
+                            ? null
+                            : (v) => bloc.add(ConsentChanged(v ?? false)),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            if (state.error != null) ...[
+              const SizedBox(height: 16),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  state.error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            ],
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                if (state.step > 0) ...[
+                  OutlinedButton(
+                    onPressed: state.busy
+                        ? null
+                        : () => bloc.add(StepChanged(state.step - 1)),
+                    child: const Text('Back'),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: FilledButton(
+                    onPressed: state.busy
+                        ? null
+                        : () => bloc.add(
+                            state.step == 2
+                                ? const SurveySubmitted()
+                                : StepChanged(state.step + 1),
+                          ),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 18),
+                    ),
+                    child: state.busy
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Text(
+                            state.step == 2 ? 'Submit interest' : 'Continue',
+                          ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            const Row(
+              children: [
+                Icon(Icons.verified_user_outlined, size: 17, color: muted),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Anonymous survey. No payment required.',
+                    style: TextStyle(color: muted, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class Dashboard extends StatelessWidget {
+  const Dashboard({super.key});
+  @override
+  Widget build(BuildContext context) =>
+      BlocBuilder<DashboardCubit, DashboardState>(
+        builder: (context, state) {
+          final data = state.summary;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Market intelligence',
+                style: TextStyle(
+                  fontSize: 32,
+                  fontWeight: FontWeight.w800,
+                  color: ink,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Understand demand before selecting the first campus.',
+                style: TextStyle(color: muted),
+              ),
+              const SizedBox(height: 18),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: state.loading
+                      ? null
+                      : () => context.read<DashboardCubit>().refresh(),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Refresh'),
+                ),
+              ),
+              if (state.loading) const LinearProgressIndicator(),
+              if (state.error != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Text(state.error!),
+                ),
+              if (data != null) ...[
+                Wrap(spacing: 12, runSpacing: 8, children: [
+                  for (final kind in ['pdf', 'xlsx'])
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.download),
+                      label: Text('Download ${kind.toUpperCase()}'),
+                      onPressed: () async {
+                        try {
+                          if (await launchUrl(Uri.base.resolve('/api/market-research/reports/$kind'), webOnlyWindowName: '_blank')) return;
+                        } catch (_) {}
+                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open report download.')));
+                      },
+                    ),
+                ]),
+                const ContactDirectory(),
+                const CampusRanking(),
+                const SiteAssessmentPanel(),
+                DistrictHeatmap(counts: Map<String,dynamic>.from(data['district'] as Map? ?? {})),
+                const SizedBox(height: 16),
+                LayoutBuilder(
+                  builder: (context, c) {
+                    final cols = c.maxWidth >= 850
+                        ? 3
+                        : c.maxWidth >= 500
+                        ? 2
+                        : 1;
+                    final w = (c.maxWidth - (cols - 1) * 12) / cols;
+                    final ready = (data['ready_campus'] as Map? ?? {}).values
+                        .fold<int>(0, (sum, v) => sum + (v as num).toInt());
+                    return Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        for (final item in [
+                          ('Total responses', data['total'].toString()),
+                          ('Contact opt-ins', (data['contact_opt_ins'] ?? 0).toString()),
+                          ('Ready for campus', ready.toString()),
+                          (
+                            'Districts reached',
+                            (data['district'] as Map? ?? {}).length.toString(),
+                          ),
+                        ])
+                          SizedBox(
+                            width: w,
+                            child: Card(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item.$1,
+                                      style: const TextStyle(color: muted),
+                                    ),
+                                    Text(
+                                      item.$2,
+                                      style: const TextStyle(
+                                        fontSize: 36,
+                                        fontWeight: FontWeight.w800,
+                                        color: ink,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Self-reported survey responses, not verified enrolments.',
+                  style: TextStyle(color: muted, fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                LayoutBuilder(
+                  builder: (context, c) {
+                    final w = c.maxWidth >= 850
+                        ? (c.maxWidth - 12) / 2
+                        : c.maxWidth;
+                    return Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        for (final item in [
+                          ('ready_campus', 'Ready to attend campus'),
+                          ('campus', 'Preferred physical campuses'),
+                          ('district', 'District demand'),
+                          ('courses', 'Popular courses'),
+                          ('mode', 'Learning preference'),
+                          ('budget', 'Monthly tuition'),
+                          ('schedule', 'Schedule'),
+                          ('device', 'Device access'),
+                          ('internet', 'Internet access'),
+                          ('readiness', 'Enrolment readiness'),
+                        ])
+                          SizedBox(
+                            width: w,
+                            child: RankingCard(
+                              title: item.$2,
+                              values: Map<String, dynamic>.from(
+                                data[item.$1] as Map? ?? {},
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ],
+          );
+        },
+      );
+}
+
+class RankingCard extends StatelessWidget {
+  const RankingCard({super.key, required this.title, required this.values});
+  final String title;
+  final Map<String, dynamic> values;
+  @override
+  Widget build(BuildContext context) {
+    final entries = values.entries.toList()
+      ..sort((a, b) => (b.value as num).compareTo(a.value as num));
+    final max = entries.isEmpty ? 1 : (entries.first.value as num).toDouble();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: ink,
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (entries.isEmpty) const Text('No responses yet.'),
+            for (final e in entries) ...[
+              Row(
+                children: [
+                  Expanded(child: Text(e.key)),
+                  Text(
+                    e.value.toString(),
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              TweenAnimationBuilder<double>(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 450),
+                tween: Tween(
+                  begin: 0,
+                  end: max <= 0 ? 0 : (e.value as num) / max,
+                ),
+                builder: (context, value, _) => LinearProgressIndicator(
+                  value: value,
+                  borderRadius: BorderRadius.circular(8),
+                  minHeight: 7,
+                  backgroundColor: const Color(0xffe4edeb),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

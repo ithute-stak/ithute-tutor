@@ -1,0 +1,118 @@
+"""Public Ithute School research, isolated from admissions and school records."""
+import json
+from typing import Literal
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Query
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from database.session import get_db
+from utils.auth.tokens import get_current_user
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+
+from routes.market_research_schema import Survey, DISTRICTS, COURSES, CAMPUSES, aggregate, ContactOptIn
+
+router = APIRouter(prefix="/market-research", tags=["Market research"])
+limiter = Limiter(key_func=get_remote_address)
+
+@router.get("/options")
+def options():
+    return {"districts": DISTRICTS, "courses": COURSES, "campuses": CAMPUSES}
+
+@router.post("/responses", status_code=201)
+@limiter.limit("10/hour")
+def submit(request: Request, payload: Survey, db: Session = Depends(get_db)):
+    if payload.district not in DISTRICTS or payload.campus not in CAMPUSES or not set(payload.courses).issubset(COURSES) or len(set(payload.courses)) != len(payload.courses):
+        raise HTTPException(422, "Invalid survey selections")
+    if payload.mode != "online" and payload.campus == "Not applicable":
+        raise HTTPException(422, "Choose a preferred campus")
+    if payload.mode == "online" and payload.campus != "Not applicable":
+        raise HTTPException(422, "Online-only responses must not select a physical campus")
+    reference = str(uuid4())
+    db.execute(text("INSERT INTO ithute_market_research (id, answers) VALUES (:id, CAST(:answers AS JSONB))"), {"id": reference, "answers": json.dumps(payload.model_dump())})
+    db.commit()
+    return {"reference": reference}
+
+def require_research_admin(user=Depends(get_current_user)):
+    if getattr(user.role, "value", str(user.role)) != "super_admin":
+        raise HTTPException(403, "Platform administrator required")
+    return user
+
+@router.get("/summary", dependencies=[Depends(require_research_admin)])
+def summary(response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    rows = db.execute(text("SELECT answers FROM ithute_market_research")).scalars().all()
+    return {**aggregate(rows), "contact_opt_ins": db.execute(text("SELECT count(*) FROM ithute_market_research_contacts")).scalar_one()}
+
+
+@router.post("/contacts", status_code=201)
+@limiter.limit("10/hour")
+def opt_in(request: Request, payload: ContactOptIn, db: Session = Depends(get_db)):
+    reference = str(payload.response_id)
+    if not db.execute(text("SELECT 1 FROM ithute_market_research WHERE id=:id"), {"id": reference}).scalar():
+        raise HTTPException(404, "Survey reference not found")
+    values = {"id": reference, "name": payload.full_name, "phone": payload.phone, "version": "2026-12-07-v1"}
+    db.execute(text("""INSERT INTO ithute_market_research_contacts (response_id, full_name, phone, consent_version)
+    VALUES (:id, :name, :phone, :version) ON CONFLICT (response_id) DO NOTHING"""), values)
+    saved = db.execute(text("SELECT full_name, phone FROM ithute_market_research_contacts WHERE response_id=:id"), values).one()
+    if saved.full_name != payload.full_name or saved.phone != payload.phone:
+        db.rollback()
+        raise HTTPException(409, "Contact details have already been registered")
+    db.commit()
+    return {"status": "registered"}
+
+
+@router.get("/contacts", dependencies=[Depends(require_research_admin)])
+def contacts(response: Response, db: Session = Depends(get_db), limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+    response.headers["Cache-Control"] = "no-store"
+    rows = db.execute(text("""SELECT c.response_id, c.full_name, c.phone, c.created_at,
+      r.answers->>'district' AS district, r.answers->>'campus' AS campus
+      FROM ithute_market_research_contacts c JOIN ithute_market_research r ON r.id=c.response_id
+      ORDER BY c.created_at DESC, c.response_id LIMIT :limit OFFSET :offset"""), {"limit": limit, "offset": offset}).mappings().all()
+    return {"items": [dict(row) for row in rows], "total": db.execute(text("SELECT count(*) FROM ithute_market_research_contacts")).scalar_one()}
+
+
+@router.delete("/contacts/{response_id}", dependencies=[Depends(require_research_admin)], status_code=204)
+def remove_contact(response_id: UUID, db: Session = Depends(get_db)):
+    db.execute(text("DELETE FROM ithute_market_research_contacts WHERE response_id=:id"), {"id": str(response_id)})
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/reports/{kind}", dependencies=[Depends(require_research_admin)])
+def report(kind: Literal["pdf", "xlsx"], response: Response, db: Session = Depends(get_db)):
+    from routes.market_research_reports import export
+    return export(summary(response, db), kind)
+
+
+@router.get("/recommendations", dependencies=[Depends(require_research_admin)])
+def recommendations(response: Response, db: Session = Depends(get_db),
+                    demand: int = Query(30, ge=0, le=100),
+                    readiness: int = Query(25, ge=0, le=100),
+                    affordability: int = Query(20, ge=0, le=100),
+                    fee: int = Query(400, ge=1, le=1000)):
+    from routes.market_research_ranking import rank_campuses
+    if not demand + readiness + affordability:
+        raise HTTPException(422, "At least one weight must be positive")
+    response.headers["Cache-Control"] = "no-store"
+    rows = db.execute(text("SELECT answers FROM ithute_market_research")).scalars().all()
+    return rank_campuses(rows, demand, readiness, affordability, fee)
+
+
+from routes.market_research_sites import SiteAssessment, feasibility
+
+@router.post("/sites", dependencies=[Depends(require_research_admin)], status_code=201)
+def add_site(payload: SiteAssessment, db: Session = Depends(get_db)):
+    reference = str(uuid4())
+    db.execute(text("INSERT INTO ithute_market_sites (id, assessment) VALUES (:id, CAST(:assessment AS JSONB))"),
+               {"id": reference, "assessment": payload.model_dump_json()})
+    db.commit()
+    return {"id": reference}
+
+@router.get("/sites", dependencies=[Depends(require_research_admin)])
+def list_sites(response: Response, db: Session = Depends(get_db),
+               fee: int = Query(400, ge=1, le=10000), offset: int = Query(0, ge=0)):
+    response.headers["Cache-Control"] = "no-store"
+    rows = db.execute(text("SELECT id, assessment FROM ithute_market_sites ORDER BY created_at DESC, id LIMIT 25 OFFSET :offset"), {"offset": offset}).mappings().all()
+    total = db.execute(text("SELECT count(*) FROM ithute_market_sites")).scalar_one()
+    return {"fee": fee, "total": total, "items": [{"id": r["id"], **r["assessment"], **feasibility(r["assessment"], fee)} for r in rows]}
