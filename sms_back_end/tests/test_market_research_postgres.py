@@ -27,6 +27,9 @@ class ResearchPostgresTests(unittest.TestCase):
         spec = spec_from_file_location("market_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261207_research.py")
         cls.migration = module_from_spec(spec)
         spec.loader.exec_module(cls.migration)
+        spec = spec_from_file_location("contacts_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261207_contacts.py")
+        cls.contacts_migration = module_from_spec(spec)
+        spec.loader.exec_module(cls.contacts_migration)
         cls.engine = create_engine(os.environ["RESEARCH_TEST_DATABASE_URL"])
         with cls.engine.begin() as conn:
             # Refuse to touch an existing table; this database must be disposable.
@@ -34,11 +37,13 @@ class ResearchPostgresTests(unittest.TestCase):
                 raise RuntimeError("Expected a fresh test database")
             with Operations.context(MigrationContext.configure(conn)):
                 cls.migration.upgrade()
+                cls.contacts_migration.upgrade()
 
     @classmethod
     def tearDownClass(cls):
         with cls.engine.begin() as conn:
             with Operations.context(MigrationContext.configure(conn)):
+                cls.contacts_migration.downgrade()
                 cls.migration.downgrade()
         cls.engine.dispose()
 
@@ -98,3 +103,32 @@ class ResearchPostgresTests(unittest.TestCase):
             self.assertEqual(self.client.post("/market-research/responses", json=self.payload).status_code, 201)
         self.assertEqual(self.client.post("/market-research/responses", json=self.payload).status_code, 429)
         self.assertEqual(self.count(), 10)
+
+    def test_contact_consent_and_exports(self):
+        ref = self.client.post("/market-research/responses", json=self.payload).json()["reference"]
+        payload = dict(response_id=ref, full_name="Test Student", phone="12345678", adult=True, consent=True)
+        self.assertEqual(self.client.post("/market-research/contacts", json=payload | {"adult": False}).status_code, 422)
+        self.assertEqual(self.client.post("/market-research/contacts", json=payload).status_code, 201)
+        self.assertEqual(self.client.post("/market-research/contacts", json=payload).status_code, 201)
+        self.assertEqual(self.client.post("/market-research/contacts", json=payload | {"full_name": "Other Student"}).status_code, 409)
+        self.assertEqual(self.client.get("/market-research/contacts").status_code, 401)
+        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="teacher")
+        self.assertEqual(self.client.get("/market-research/reports/pdf").status_code, 403)
+        self.assertEqual(self.client.get("/market-research/contacts").status_code, 403)
+        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="super_admin")
+        directory = self.client.get("/market-research/contacts").json()
+        self.assertEqual(directory["total"], 1)
+        self.assertEqual(directory["items"][0]["phone"], "+26612345678")
+        self.assertEqual(self.client.get("/market-research/summary").json()["contact_opt_ins"], 1)
+        pdf = self.client.get("/market-research/reports/pdf")
+        self.assertEqual(pdf.status_code, 200)
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+        xlsx = self.client.get("/market-research/reports/xlsx")
+        self.assertEqual(xlsx.status_code, 200)
+        from io import BytesIO
+        from openpyxl import load_workbook
+        rows = list(load_workbook(BytesIO(xlsx.content)).active.values)
+        self.assertNotIn("Test Student", str(rows))
+        self.assertEqual(self.client.delete(f"/market-research/contacts/{ref}").status_code, 204)
+        self.assertEqual(self.client.get("/market-research/contacts").json()["total"], 0)
+        self.assertEqual(self.count(), 1)

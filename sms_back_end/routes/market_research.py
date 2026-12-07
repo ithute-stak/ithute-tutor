@@ -1,7 +1,8 @@
 """Public Ithute School research, isolated from admissions and school records."""
 import json
-from uuid import uuid4
-from fastapi import APIRouter, Depends, HTTPException, Request
+from typing import Literal
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from database.session import get_db
@@ -9,7 +10,7 @@ from utils.auth.tokens import get_current_user
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-from routes.market_research_schema import Survey, DISTRICTS, COURSES, CAMPUSES, aggregate
+from routes.market_research_schema import Survey, DISTRICTS, COURSES, CAMPUSES, aggregate, ContactOptIn
 
 router = APIRouter(prefix="/market-research", tags=["Market research"])
 limiter = Limiter(key_func=get_remote_address)
@@ -38,6 +39,47 @@ def require_research_admin(user=Depends(get_current_user)):
     return user
 
 @router.get("/summary", dependencies=[Depends(require_research_admin)])
-def summary(db: Session = Depends(get_db)):
+def summary(response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
     rows = db.execute(text("SELECT answers FROM ithute_market_research")).scalars().all()
-    return aggregate(rows)
+    return {**aggregate(rows), "contact_opt_ins": db.execute(text("SELECT count(*) FROM ithute_market_research_contacts")).scalar_one()}
+
+
+@router.post("/contacts", status_code=201)
+@limiter.limit("10/hour")
+def opt_in(request: Request, payload: ContactOptIn, db: Session = Depends(get_db)):
+    reference = str(payload.response_id)
+    if not db.execute(text("SELECT 1 FROM ithute_market_research WHERE id=:id"), {"id": reference}).scalar():
+        raise HTTPException(404, "Survey reference not found")
+    values = {"id": reference, "name": payload.full_name, "phone": payload.phone, "version": "2026-12-07-v1"}
+    db.execute(text("""INSERT INTO ithute_market_research_contacts (response_id, full_name, phone, consent_version)
+    VALUES (:id, :name, :phone, :version) ON CONFLICT (response_id) DO NOTHING"""), values)
+    saved = db.execute(text("SELECT full_name, phone FROM ithute_market_research_contacts WHERE response_id=:id"), values).one()
+    if saved.full_name != payload.full_name or saved.phone != payload.phone:
+        db.rollback()
+        raise HTTPException(409, "Contact details have already been registered")
+    db.commit()
+    return {"status": "registered"}
+
+
+@router.get("/contacts", dependencies=[Depends(require_research_admin)])
+def contacts(response: Response, db: Session = Depends(get_db), limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+    response.headers["Cache-Control"] = "no-store"
+    rows = db.execute(text("""SELECT c.response_id, c.full_name, c.phone, c.created_at,
+      r.answers->>'district' AS district, r.answers->>'campus' AS campus
+      FROM ithute_market_research_contacts c JOIN ithute_market_research r ON r.id=c.response_id
+      ORDER BY c.created_at DESC, c.response_id LIMIT :limit OFFSET :offset"""), {"limit": limit, "offset": offset}).mappings().all()
+    return {"items": [dict(row) for row in rows], "total": db.execute(text("SELECT count(*) FROM ithute_market_research_contacts")).scalar_one()}
+
+
+@router.delete("/contacts/{response_id}", dependencies=[Depends(require_research_admin)], status_code=204)
+def remove_contact(response_id: UUID, db: Session = Depends(get_db)):
+    db.execute(text("DELETE FROM ithute_market_research_contacts WHERE response_id=:id"), {"id": str(response_id)})
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/reports/{kind}", dependencies=[Depends(require_research_admin)])
+def report(kind: Literal["pdf", "xlsx"], response: Response, db: Session = Depends(get_db)):
+    from routes.market_research_reports import export
+    return export(summary(response, db), kind)

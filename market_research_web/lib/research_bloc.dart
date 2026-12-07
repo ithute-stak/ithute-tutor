@@ -26,6 +26,11 @@ class ResearchRepository {
     return (jsonDecode(r.body) as Map)['reference'] as String;
   }
 
+  Future<void> registerContact(Map<String, dynamic> payload) async {
+    final r = await client.post(endpoint('contacts'), headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload)).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 201) throw ResearchFailure(r.statusCode);
+  }
+
   void close() => client.close();
 }
 

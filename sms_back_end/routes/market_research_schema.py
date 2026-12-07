@@ -31,3 +31,28 @@ def aggregate(rows):
             if row["readiness"] == "ready":
                 counts["ready_campus"][row["campus"]] += 1
     return {"total": len(rows), **{key: dict(value.most_common()) for key, value in counts.items()}}
+
+
+from uuid import UUID
+from pydantic import field_validator
+
+class ContactOptIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    response_id: UUID
+    full_name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(min_length=8, max_length=30)
+    adult: Literal[True]
+    consent: Literal[True]
+
+    @field_validator("phone")
+    @classmethod
+    def lesotho_phone(cls, value):
+        import re
+        value = re.sub(r"[ ()-]", "", value)
+        if value.startswith("+266"):
+            value = value[4:]
+        elif value.startswith("266") and len(value) == 11:
+            value = value[3:]
+        if not re.fullmatch(r"[0-9]{8}", value):
+            raise ValueError("Enter an eight-digit Lesotho phone number")
+        return "+266" + value

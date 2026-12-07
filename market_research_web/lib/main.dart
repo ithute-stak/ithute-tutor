@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
+import 'contact_panel.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 const ink = Color(0xff102c35);
 const teal = Color(0xff087f75);
@@ -403,6 +405,7 @@ class SurveyPanel extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             SelectableText(state.reference ?? '', textAlign: TextAlign.center),
+            if (state.reference != null) ContactPanel(reference: state.reference!),
             const SizedBox(height: 20),
             OutlinedButton(
               onPressed: () => bloc.add(const SurveyReset()),
@@ -732,6 +735,21 @@ class Dashboard extends StatelessWidget {
                   child: Text(state.error!),
                 ),
               if (data != null) ...[
+                Wrap(spacing: 12, runSpacing: 8, children: [
+                  for (final kind in ['pdf', 'xlsx'])
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.download),
+                      label: Text('Download ${kind.toUpperCase()}'),
+                      onPressed: () async {
+                        try {
+                          if (await launchUrl(Uri.base.resolve('/api/market-research/reports/$kind'), webOnlyWindowName: '_blank')) return;
+                        } catch (_) {}
+                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open report download.')));
+                      },
+                    ),
+                ]),
+                const ContactDirectory(),
+                const SizedBox(height: 16),
                 LayoutBuilder(
                   builder: (context, c) {
                     final cols = c.maxWidth >= 850
@@ -748,6 +766,7 @@ class Dashboard extends StatelessWidget {
                       children: [
                         for (final item in [
                           ('Total responses', data['total'].toString()),
+                          ('Contact opt-ins', (data['contact_opt_ins'] ?? 0).toString()),
                           ('Ready for campus', ready.toString()),
                           (
                             'Districts reached',
