@@ -28,8 +28,19 @@ def submit(request: Request, payload: Survey, db: Session = Depends(get_db)):
         raise HTTPException(422, "Choose a preferred campus")
     if payload.mode == "online" and payload.campus != "Not applicable":
         raise HTTPException(422, "Online-only responses must not select a physical campus")
-    reference = str(uuid4())
-    db.execute(text("INSERT INTO ithute_market_research (id, answers) VALUES (:id, CAST(:answers AS JSONB))"), {"id": reference, "answers": json.dumps(payload.model_dump())})
+    key = request.headers.get('Idempotency-Key')
+    try:
+        reference = str(UUID(key, version=None)) if key else str(uuid4())
+        if key and UUID(reference).version != 4:
+            raise ValueError('Expected UUIDv4')
+    except ValueError:
+        raise HTTPException(422, 'Invalid idempotency key')
+    values = {'id': reference, 'answers': json.dumps(payload.model_dump())}
+    db.execute(text('INSERT INTO ithute_market_research (id, answers) VALUES (:id, CAST(:answers AS JSONB)) ON CONFLICT (id) DO NOTHING'), values)
+    saved = db.execute(text('SELECT answers FROM ithute_market_research WHERE id=:id'), values).scalar_one()
+    if saved != payload.model_dump():
+        db.rollback()
+        raise HTTPException(409, 'Submission key already used for different answers')
     db.commit()
     return {"reference": reference}
 

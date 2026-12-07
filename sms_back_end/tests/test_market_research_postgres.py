@@ -83,6 +83,21 @@ class ResearchPostgresTests(unittest.TestCase):
         self.assertEqual(row.answers, self.payload)
         self.assertIsNotNone(row.created_at)
 
+    def test_idempotent_survey_retry(self):
+        from uuid import uuid4
+        headers = {"Idempotency-Key": str(uuid4())}
+        first = self.client.post("/market-research/responses", json=self.payload, headers=headers)
+        retry = self.client.post("/market-research/responses", json=self.payload, headers=headers)
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(retry.json(), first.json())
+        self.assertEqual(self.count(), 1)
+        conflict = self.client.post("/market-research/responses", json=self.payload | {"town": "Other town"}, headers=headers)
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(self.count(), 1)
+        invalid = self.client.post("/market-research/responses", json=self.payload, headers={"Idempotency-Key": "invalid"})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(self.count(), 1)
+
     def test_invalid_answers_never_persist(self):
         for change in [{"consent": False}, {"district": "Invalid"}, {"courses": ["AI", "AI"]}, {"campus": "Not applicable"}]:
             r = self.client.post("/market-research/responses", json=self.payload | change)
