@@ -97,3 +97,22 @@ def recommendations(response: Response, db: Session = Depends(get_db),
     response.headers["Cache-Control"] = "no-store"
     rows = db.execute(text("SELECT answers FROM ithute_market_research")).scalars().all()
     return rank_campuses(rows, demand, readiness, affordability, fee)
+
+
+from routes.market_research_sites import SiteAssessment, feasibility
+
+@router.post("/sites", dependencies=[Depends(require_research_admin)], status_code=201)
+def add_site(payload: SiteAssessment, db: Session = Depends(get_db)):
+    reference = str(uuid4())
+    db.execute(text("INSERT INTO ithute_market_sites (id, assessment) VALUES (:id, CAST(:assessment AS JSONB))"),
+               {"id": reference, "assessment": payload.model_dump_json()})
+    db.commit()
+    return {"id": reference}
+
+@router.get("/sites", dependencies=[Depends(require_research_admin)])
+def list_sites(response: Response, db: Session = Depends(get_db),
+               fee: int = Query(400, ge=1, le=10000), offset: int = Query(0, ge=0)):
+    response.headers["Cache-Control"] = "no-store"
+    rows = db.execute(text("SELECT id, assessment FROM ithute_market_sites ORDER BY created_at DESC, id LIMIT 25 OFFSET :offset"), {"offset": offset}).mappings().all()
+    total = db.execute(text("SELECT count(*) FROM ithute_market_sites")).scalar_one()
+    return {"fee": fee, "total": total, "items": [{"id": r["id"], **r["assessment"], **feasibility(r["assessment"], fee)} for r in rows]}

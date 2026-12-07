@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
 import 'contact_panel.dart';
 import 'campus_ranking.dart';
+import 'site_assessment.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const ink = Color(0xff102c35);
@@ -751,6 +752,7 @@ class Dashboard extends StatelessWidget {
                 ]),
                 const ContactDirectory(),
                 const CampusRanking(),
+                const SiteAssessmentPanel(),
                 const SizedBox(height: 16),
                 LayoutBuilder(
                   builder: (context, c) {

@@ -30,6 +30,9 @@ class ResearchPostgresTests(unittest.TestCase):
         spec = spec_from_file_location("contacts_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261207_contacts.py")
         cls.contacts_migration = module_from_spec(spec)
         spec.loader.exec_module(cls.contacts_migration)
+        spec = spec_from_file_location("sites_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261207_sites.py")
+        cls.sites_migration = module_from_spec(spec)
+        spec.loader.exec_module(cls.sites_migration)
         cls.engine = create_engine(os.environ["RESEARCH_TEST_DATABASE_URL"])
         with cls.engine.begin() as conn:
             # Refuse to touch an existing table; this database must be disposable.
@@ -38,11 +41,13 @@ class ResearchPostgresTests(unittest.TestCase):
             with Operations.context(MigrationContext.configure(conn)):
                 cls.migration.upgrade()
                 cls.contacts_migration.upgrade()
+                cls.sites_migration.upgrade()
 
     @classmethod
     def tearDownClass(cls):
         with cls.engine.begin() as conn:
             with Operations.context(MigrationContext.configure(conn)):
+                cls.sites_migration.downgrade()
                 cls.contacts_migration.downgrade()
                 cls.migration.downgrade()
         cls.engine.dispose()
@@ -50,6 +55,7 @@ class ResearchPostgresTests(unittest.TestCase):
     def setUp(self):
         with self.engine.begin() as conn:
             conn.execute(text("DELETE FROM ithute_market_research"))
+            conn.execute(text("DELETE FROM ithute_market_sites"))
         limiter.reset()
         app = FastAPI()
         app.state.limiter = limiter
@@ -144,3 +150,13 @@ class ResearchPostgresTests(unittest.TestCase):
         result = self.client.get("/market-research/recommendations").json()
         self.assertEqual(result["physical_responses"], 1)
         self.assertEqual(result["shortlist"], [])
+
+    def test_site_feasibility(self):
+        payload = dict(campus="Hlotse", site_name="Example classroom", monthly_rent=3000, monthly_other_cost=1000, capacity=15, transport_score=4, evidence="Illustrative test quotation", observed_on="2026-12-07")
+        self.assertEqual(self.client.post("/market-research/sites", json=payload).status_code, 401)
+        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="super_admin")
+        self.assertEqual(self.client.post("/market-research/sites", json=payload | {"monthly_rent": -1}).status_code, 422)
+        self.assertEqual(self.client.post("/market-research/sites", json=payload).status_code, 201)
+        item = self.client.get("/market-research/sites?fee=300").json()["items"][0]
+        self.assertEqual(item["break_even_students"], 14)
+        self.assertTrue(item["capacity_sufficient"])
