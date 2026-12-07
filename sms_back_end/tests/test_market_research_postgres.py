@@ -132,3 +132,15 @@ class ResearchPostgresTests(unittest.TestCase):
         self.assertEqual(self.client.delete(f"/market-research/contacts/{ref}").status_code, 204)
         self.assertEqual(self.client.get("/market-research/contacts").json()["total"], 0)
         self.assertEqual(self.count(), 1)
+
+
+    def test_recommendation_authorization(self):
+        self.assertEqual(self.client.get("/market-research/recommendations").status_code, 401)
+        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="teacher")
+        self.assertEqual(self.client.get("/market-research/recommendations").status_code, 403)
+        self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="super_admin")
+        self.assertEqual(self.client.get("/market-research/recommendations?demand=0&readiness=0&affordability=0").status_code, 422)
+        self.assertEqual(self.client.post("/market-research/responses", json=self.payload).status_code, 201)
+        result = self.client.get("/market-research/recommendations").json()
+        self.assertEqual(result["physical_responses"], 1)
+        self.assertEqual(result["shortlist"], [])

@@ -83,3 +83,17 @@ def remove_contact(response_id: UUID, db: Session = Depends(get_db)):
 def report(kind: Literal["pdf", "xlsx"], response: Response, db: Session = Depends(get_db)):
     from routes.market_research_reports import export
     return export(summary(response, db), kind)
+
+
+@router.get("/recommendations", dependencies=[Depends(require_research_admin)])
+def recommendations(response: Response, db: Session = Depends(get_db),
+                    demand: int = Query(30, ge=0, le=100),
+                    readiness: int = Query(25, ge=0, le=100),
+                    affordability: int = Query(20, ge=0, le=100),
+                    fee: int = Query(400, ge=1, le=1000)):
+    from routes.market_research_ranking import rank_campuses
+    if not demand + readiness + affordability:
+        raise HTTPException(422, "At least one weight must be positive")
+    response.headers["Cache-Control"] = "no-store"
+    rows = db.execute(text("SELECT answers FROM ithute_market_research")).scalars().all()
+    return rank_campuses(rows, demand, readiness, affordability, fee)
