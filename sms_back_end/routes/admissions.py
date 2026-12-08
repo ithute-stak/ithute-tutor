@@ -2,7 +2,7 @@ from datetime import date, datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -98,6 +98,37 @@ def list_applications(
     if status:
         query = query.filter(AdmissionApplication.status == status)
     return query.order_by(AdmissionApplication.created_at.desc()).all()
+
+
+@router.get("/applications/page")
+def page_applications(
+    status: Literal["draft", "submitted", "under_review", "accepted", "waitlisted", "rejected", "enrolled"] | None = None,
+    offset: int = Query(0, ge=0, le=1000000),
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+):
+    query = db.query(AdmissionApplication).filter(AdmissionApplication.school_id == context.school_id)
+    if status:
+        query = query.filter(AdmissionApplication.status == status)
+    total = query.count()
+    items = query.order_by(AdmissionApplication.created_at.desc(), AdmissionApplication.id.desc()).offset(offset).limit(limit).all()
+    return {"items": items, "total": total, "offset": offset, "limit": limit}
+
+
+@router.get("/applications/{application_id}")
+def get_application(
+    application_id: UUID,
+    db: Session = Depends(get_db),
+    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+):
+    application = db.query(AdmissionApplication).filter(
+        AdmissionApplication.id == application_id,
+        AdmissionApplication.school_id == context.school_id,
+    ).first()
+    if application is None:
+        raise HTTPException(404, "Admission application not found")
+    return application
 
 
 @router.post("/applications")
