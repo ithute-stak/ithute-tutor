@@ -15,9 +15,10 @@ const courseTopics = <String, List<String>>{
 };
 
 class CourseDetailPage extends StatelessWidget {
-  const CourseDetailPage({super.key, required this.course, required this.selected});
+  const CourseDetailPage({super.key, required this.course, required this.selected, this.topics});
   final String course;
   final bool selected;
+  final List<String>? topics;
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Course details')),
@@ -30,7 +31,7 @@ class CourseDetailPage extends StatelessWidget {
         const SizedBox(height: 24),
         Text('What you could learn', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 12),
-        for (final topic in courseTopics[course] ?? ['Course content will be developed based on student interest.'])
+        for (final topic in topics ?? courseTopics[course] ?? ['Course content will be developed based on student interest.'])
           ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.check_circle_outline), title: Text(topic)),
         const SizedBox(height: 16),
         const Text('These are proposed topics for market research. Final curriculum, fees and duration are not yet confirmed.'),
