@@ -57,35 +57,57 @@ class ContactPanel extends StatelessWidget {
 class DirectoryCubit extends Cubit<Map<String,dynamic>> {
   DirectoryCubit(this.repo):super(const {});
   final ResearchRepository repo;
+  String query = '', district = '';
+  int pageSize = 20;
+  int _generation = 0;
   Future<void> load([int offset=0]) async {
+    final generation = ++_generation;
     emit({'loading':true});
     try {
-      final data=await repo.get('contacts?limit=20&offset=$offset');
-      if(!isClosed) emit({...data,'offset':offset});
-    } catch (_) { if(!isClosed) emit({'error':true}); }
+      final params = Uri(queryParameters: {'limit':'$pageSize','offset':'$offset','q':query,'district':district}).query;
+      final data=await repo.get('contacts?$params');
+      if(!isClosed && generation == _generation) emit({...data,'offset':offset});
+    } catch (_) { if(!isClosed && generation == _generation) emit({'error':true}); }
   }
-  void hide()=>emit({});
+  void hide() { _generation++; emit({}); }
 }
 class ContactDirectory extends StatelessWidget {
   const ContactDirectory({super.key});
+  static const districts = ['Maseru','Leribe','Berea','Botha-Bothe','Mafeteng',"Mohale's Hoek",'Quthing',"Qacha's Nek",'Thaba-Tseka','Mokhotlong'];
   @override
   Widget build(BuildContext context)=>BlocProvider(create:(context)=>DirectoryCubit(context.read<ResearchRepository>()),child:BlocBuilder<DirectoryCubit,Map<String,dynamic>>(builder:(context,s){
     final cubit=context.read<DirectoryCubit>();
     final items=s['items'] as List? ?? [];
     final offset=s['offset'] as int? ?? 0;
     final total=s['total'] as int? ?? 0;
+    final busy=s['loading']==true;
     return Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       const Text('Prospective students',style:TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
       const Text('Private, consented contact details. Phone numbers are not verified.'),
-      if(s.isEmpty || s['error']==true) OutlinedButton(onPressed:()=>cubit.load(),child:Text(s['error']==true?'Retry':'View contact directory')),
-      if(s['loading']==true) const LinearProgressIndicator(),
+      const SizedBox(height:16),
+      TextFormField(initialValue:cubit.query, maxLength:120, enabled:!busy,
+        decoration:const InputDecoration(labelText:'Search name or phone',prefixIcon:Icon(Icons.search)),
+        onChanged:(v)=>cubit.query=v, onFieldSubmitted:(_)=>cubit.load()),
+      const SizedBox(height:8),
+      DropdownButtonFormField<String>(initialValue:cubit.district,isExpanded:true,
+        decoration:const InputDecoration(labelText:'District'),
+        items:[const DropdownMenuItem(value:'',child:Text('All districts')),
+          for(final district in districts) DropdownMenuItem(value:district,child:Text(district))],
+        onChanged:busy?null:(v){cubit.district=v??'';cubit.load();}),
+      const SizedBox(height:8),
+      Wrap(spacing:8,runSpacing:8,children:[
+        FilledButton.icon(onPressed:busy?null:()=>cubit.load(),icon:const Icon(Icons.search),label:Text(s.isEmpty?'View contacts':'Apply filters')),
+        if(!s.isEmpty) OutlinedButton(onPressed:cubit.hide,child:const Text('Hide contacts')),
+      ]),
+      if(busy) const LinearProgressIndicator(),
+      if(s['error']==true) const Text('Could not load contacts. Please retry.'),
       if(s.containsKey('items')) ...[
-        Align(alignment:Alignment.centerRight,child:TextButton(onPressed:cubit.hide,child:const Text('Hide contacts'))),
-        if(items.isEmpty) const Text('No contact registrations yet.'),
-        for(final item in items) ListTile(contentPadding:EdgeInsets.zero,title:Text(item['full_name'].toString()),subtitle:Text("${item['phone']} · ${item['district']}")),
-        Wrap(spacing:8,children:[
-          OutlinedButton(onPressed:offset>0?()=>cubit.load(offset-20):null,child:const Text('Previous')),
-          OutlinedButton(onPressed:offset+20<total?()=>cubit.load(offset+20):null,child:const Text('Next')),
+        const SizedBox(height:12),
+        Text(total==0?'No matching contacts.':'Showing ${offset+1}–${offset+items.length} of $total contacts'),
+        for(final item in items) ListTile(contentPadding:EdgeInsets.zero,title:Text(item['full_name'].toString()),subtitle:Text("${item['phone']} · ${item['district']}\nCampus: ${item['campus'] ?? 'Not specified'}")),
+        Wrap(spacing:8,runSpacing:8,children:[
+          OutlinedButton(onPressed:offset>0?()=>cubit.load(offset-cubit.pageSize):null,child:const Text('Previous')),
+          OutlinedButton(onPressed:offset+cubit.pageSize<total?()=>cubit.load(offset+cubit.pageSize):null,child:const Text('Next')),
         ]),
       ],
     ])));
