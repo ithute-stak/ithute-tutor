@@ -596,7 +596,7 @@ class SurveyPanel extends StatelessWidget {
                                     onTap: state.busy ? null : () async {
                                       final accepted = await Navigator.of(context).push<bool>(
                                         MaterialPageRoute(builder: (_) => CourseDetailPage(
-                                          course: ((state.options['course_details'] as Map?)?[course] as Map?)?['label']?.toString() ?? course, topics: (((state.options['course_details'] as Map?)?[course] as Map?)?['topics'] as List?)?.cast<String>(), selected: state.courses.contains(course))),
+                                          course: ((state.options['course_details'] as Map?)?[course] as Map?)?['label']?.toString() ?? course, content: ((state.options['course_details'] as Map?)?[course] as Map?)?['content']?.toString() ?? '', topics: (((state.options['course_details'] as Map?)?[course] as Map?)?['topics'] as List?)?.cast<String>(), selected: state.courses.contains(course))),
                                       );
                                       if (!context.mounted || accepted == null || bloc.isClosed) return;
                                       if (accepted != bloc.state.courses.contains(course)) {
