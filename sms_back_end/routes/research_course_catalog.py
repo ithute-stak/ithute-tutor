@@ -8,6 +8,7 @@ class CourseEdit(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     label: str = Field(min_length=2,max_length=120)
     topics: list[str] = Field(min_length=1,max_length=20)
+    content: str = Field(default='',max_length=20000)
     active: bool = True
 
     @field_validator("topics")
@@ -19,7 +20,7 @@ class CourseEdit(BaseModel):
         return values
 
 def catalog(db, active_only=False):
-    rows = db.execute(text("SELECT key,label,topics,active FROM ithute_research_courses" + (" WHERE active" if active_only else "") + " ORDER BY label,key")).mappings().all()
+    rows = db.execute(text("SELECT key,label,topics,content,active FROM ithute_research_courses" + (" WHERE active" if active_only else "") + " ORDER BY label,key")).mappings().all()
     return [dict(r) for r in rows]
 
 def save_course(db, payload, key=None):
@@ -32,9 +33,9 @@ def save_course(db, payload, key=None):
         raise HTTPException(422,"Keep at least one active course")
     if key is None:
         key = "course-" + str(uuid4())
-    values = {"key":key,"label":payload.label,"topics":json.dumps(payload.topics),"active":payload.active}
-    db.execute(text("""INSERT INTO ithute_research_courses(key,label,topics,active)
-      VALUES (:key,:label,CAST(:topics AS jsonb),:active)
-      ON CONFLICT(key) DO UPDATE SET label=excluded.label,topics=excluded.topics,active=excluded.active,updated_at=now()"""),values)
+    values = {"key":key,"label":payload.label,"topics":json.dumps(payload.topics),"content":payload.content,"active":payload.active}
+    db.execute(text("""INSERT INTO ithute_research_courses(key,label,topics,content,active)
+      VALUES (:key,:label,CAST(:topics AS jsonb),:content,:active)
+      ON CONFLICT(key) DO UPDATE SET label=excluded.label,topics=excluded.topics,content=excluded.content,active=excluded.active,updated_at=now()"""),values)
     db.commit()
     return {"key":key}
