@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
+import 'course_content.dart';
 
 class CourseSettings extends StatefulWidget {
   const CourseSettings({super.key});
@@ -25,6 +26,7 @@ class _CourseSettingsState extends State<CourseSettings> {
   Future<void> edit([Map? item]) async {
     final label=TextEditingController(text:item?['label']?.toString()??'');
     final topics=TextEditingController(text:(item?['topics'] as List?)?.join('\n')??'');
+    final content=TextEditingController(text:item?['content']?.toString()??'');
     bool active=item?['active']==true || item==null;
     final form=GlobalKey<FormState>();
     final payload=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
@@ -32,12 +34,13 @@ class _CourseSettingsState extends State<CourseSettings> {
       content:SizedBox(width:520,child:SingleChildScrollView(child:Form(key:form,child:Column(mainAxisSize:MainAxisSize.min,children:[
         TextFormField(controller:label,maxLength:120,decoration:const InputDecoration(labelText:'Course name'),validator:(v)=>(v??'').trim().length<2?'Enter a course name':null),
         TextFormField(controller:topics,minLines:4,maxLines:8,decoration:const InputDecoration(labelText:'Learning topics (one per line)'),validator:(v)=>(v??'').trim().isEmpty?'Enter learning topics':null),
+        HybridCourseEditor(controller:content),
         SwitchListTile(title:const Text('Visible in public survey'),value:active,onChanged:(v)=>update(()=>active=v)),
       ])))),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
-        FilledButton(onPressed:(){if(form.currentState!.validate()) Navigator.pop(ctx,{'label':label.text.trim(),'topics':topics.text.split('\n').map((v)=>v.trim()).where((v)=>v.isNotEmpty).toList(),'active':active});},child:const Text('Save course'))],
+        FilledButton(onPressed:(){if(form.currentState!.validate()) Navigator.pop(ctx,{'label':label.text.trim(),'topics':topics.text.split('\n').map((v)=>v.trim()).where((v)=>v.isNotEmpty).toList(),'content':content.text,'active':active});},child:const Text('Save course'))],
     )));
-    label.dispose(); topics.dispose();
+    label.dispose(); topics.dispose(); content.dispose();
     if(!mounted || payload==null) return;
     setState(()=>busy=true);
     try {
