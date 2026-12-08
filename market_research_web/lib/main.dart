@@ -49,11 +49,50 @@ class TutorApp extends StatelessWidget {
             surface: Colors.white,
           ),
           scaffoldBackgroundColor: canvas,
-          inputDecorationTheme: const InputDecorationTheme(
-            border: OutlineInputBorder(),
+          inputDecorationTheme: InputDecorationTheme(
             filled: true,
-            fillColor: Colors.white,
-            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+            fillColor: const Color(0xfff8fbfa),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 19),
+            labelStyle: const TextStyle(color: muted, fontWeight: FontWeight.w500),
+            floatingLabelStyle: const TextStyle(color: teal, fontWeight: FontWeight.w700),
+            hintStyle: const TextStyle(color: Color(0xff64777a)),
+            prefixIconColor: teal,
+            suffixIconColor: muted,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: Color(0xffcbdad6)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: teal, width: 2),
+            ),
+            errorBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: Color(0xffb42318)),
+            ),
+            focusedErrorBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: Color(0xffb42318), width: 2),
+            ),
+            disabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: Color(0xffe1e9e6)),
+            ),
+          ),
+          filledButtonTheme: FilledButtonThemeData(
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 52),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+            ),
+          ),
+          outlinedButtonTheme: OutlinedButtonThemeData(
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 52),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              side: const BorderSide(color: Color(0xffcbdad6)),
+            ),
           ),
         ),
         home: const ResearchPage(),
@@ -342,7 +381,23 @@ class SurveyPanel extends StatelessWidget {
         ? state.answers[key]
         : null,
     isExpanded: true,
-    decoration: InputDecoration(labelText: label),
+    icon: const Icon(Icons.keyboard_arrow_down_rounded, color: teal),
+    dropdownColor: Colors.white,
+    borderRadius: BorderRadius.circular(14),
+    menuMaxHeight: 360,
+    decoration: InputDecoration(
+      labelText: label,
+      prefixIcon: Icon(switch (key) {
+        'district' => Icons.map_outlined,
+        'campus' => Icons.location_on_outlined,
+        'budget' => Icons.account_balance_wallet_outlined,
+        'schedule' => Icons.calendar_today_outlined,
+        'device' => Icons.devices_outlined,
+        'internet' => Icons.wifi,
+        'readiness' => Icons.event_available_outlined,
+        _ => Icons.list_alt_outlined,
+      }, size: 21),
+    ),
     items: options.entries
         .map(
           (e) => DropdownMenuItem(
@@ -393,6 +448,12 @@ class SurveyPanel extends StatelessWidget {
           for (final e in values.entries)
             ChoiceChip(
               label: Text(e.value),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              side: BorderSide(color: state.answers[key] == e.key ? teal : const Color(0xffcbdad6)),
+              selectedColor: const Color(0xffd9f1eb),
+              backgroundColor: const Color(0xfff8fbfa),
+              labelStyle: TextStyle(color: state.answers[key] == e.key ? teal : ink, fontWeight: FontWeight.w600),
               selected: state.answers[key] == e.key,
               onSelected: state.busy
                   ? null
@@ -554,7 +615,8 @@ class SurveyPanel extends StatelessWidget {
                           enabled: !state.busy,
                           decoration: const InputDecoration(
                             labelText: 'Town or village',
-                            hintText: 'No street address',
+                            prefixIcon: Icon(Icons.place_outlined, size: 21),
+                            hintText: 'Enter your town or village',
                             counterText: '',
                           ),
                           onChanged: (v) => bloc.add(AnswerChanged('town', v)),
@@ -586,6 +648,12 @@ class SurveyPanel extends StatelessWidget {
                                     ? (c.maxWidth - 10) / 2
                                     : c.maxWidth,
                                 child: Card(
+                                  elevation: 0,
+                                  color: state.courses.contains(course) ? const Color(0xffe4f5ef) : const Color(0xfff8fbfa),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    side: BorderSide(color: state.courses.contains(course) ? teal : const Color(0xffdce7e4)),
+                                  ),
                                   margin: EdgeInsets.zero,
                                   child: ListTile(
                                     leading: Icon(state.courses.contains(course)
