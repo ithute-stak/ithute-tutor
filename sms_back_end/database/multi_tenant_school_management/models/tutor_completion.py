@@ -21,6 +21,7 @@ class AdmissionApplication(Base):
     __tablename__ = "admission_applications"
 
     school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)
+    enrolled_student_id = Column(UUID(as_uuid=True), ForeignKey("students.id", ondelete="RESTRICT"), nullable=True, index=True)
     applicant_first_name = Column(String(120), nullable=False)
     applicant_last_name = Column(String(120), nullable=False)
     date_of_birth = Column(Date, nullable=True)
@@ -39,6 +40,7 @@ class AdmissionApplication(Base):
             "status IN ('draft','submitted','under_review','accepted','waitlisted','rejected','enrolled')",
             name="ck_admission_application_status",
         ),
+        UniqueConstraint("school_id", "enrolled_student_id", name="uq_admission_school_student"),
     )
 
 
