@@ -66,7 +66,16 @@ class ResearchPage extends StatefulWidget {
 }
 
 class _ResearchPageState extends State<ResearchPage> {
-  bool admin = false;
+  bool admin = Uri.base.queryParameters['view'] == 'admin';
+  @override
+  void initState() {
+    super.initState();
+    if (admin) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) context.read<DashboardCubit>().refresh();
+      });
+    }
+  }
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -98,7 +107,7 @@ class _ResearchPageState extends State<ResearchPage> {
         const SizedBox(width: 8),
       ],
     ),
-    body: SafeArea(
+    body: admin ? const SafeArea(child: Dashboard()) : SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) {
           final wide = constraints.maxWidth >= 1000;
@@ -697,67 +706,48 @@ class SurveyPanel extends StatelessWidget {
   }
 }
 
-class Dashboard extends StatelessWidget {
+class Dashboard extends StatefulWidget {
   const Dashboard({super.key});
   @override
-  Widget build(BuildContext context) =>
-      BlocBuilder<DashboardCubit, DashboardState>(
-        builder: (context, state) {
-          final data = state.summary;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Market intelligence',
-                style: TextStyle(
-                  fontSize: 32,
-                  fontWeight: FontWeight.w800,
-                  color: ink,
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Understand demand before selecting the first campus.',
-                style: TextStyle(color: muted),
-              ),
-              const SizedBox(height: 18),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  onPressed: state.loading
-                      ? null
-                      : () => context.read<DashboardCubit>().refresh(),
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Refresh'),
-                ),
-              ),
-              TextButton(onPressed: () => launchUrl(Uri.base.resolve('/research/admin.html'), webOnlyWindowName: '_self'), child: const Text('Administrator sign in / sign out')),
-              if (state.loading) const LinearProgressIndicator(),
-              if (state.error != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: Text(state.error!),
-                ),
-              if (data != null) ...[
-                Wrap(spacing: 12, runSpacing: 8, children: [
-                  for (final kind in ['pdf', 'xlsx'])
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.download),
-                      label: Text('Download ${kind.toUpperCase()}'),
-                      onPressed: () async {
-                        try {
-                          if (await launchUrl(Uri.base.resolve('/api/market-research/reports/$kind'), webOnlyWindowName: '_blank')) return;
-                        } catch (_) {}
-                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open report download.')));
-                      },
-                    ),
-                ]),
-                const ContactDirectory(),
-                const CampusRanking(),
-                const SiteAssessmentPanel(),
-                DistrictHeatmap(counts: Map<String,dynamic>.from(data['district'] as Map? ?? {})),
-                const SizedBox(height: 16),
-                LayoutBuilder(
+  State<Dashboard> createState() => _DashboardState();
+}
+
+class _DashboardState extends State<Dashboard> {
+  int selected = 0;
+  final scroll = ScrollController();
+  static const sections = [
+    ('Overview', Icons.dashboard_outlined, 'Key research indicators'),
+    ('District analysis', Icons.map_outlined, 'Geographical demand across Lesotho'),
+    ('Courses', Icons.school_outlined, 'Learning interests and access'),
+    ('Student interest', Icons.groups_outlined, 'Readiness, affordability and schedules'),
+    ('Campus planning', Icons.location_city_outlined, 'Campus ranking and site feasibility'),
+    ('Contacts', Icons.contacts_outlined, 'Consenting prospective students'),
+    ('Reports', Icons.description_outlined, 'Download research reports'),
+  ];
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+  void select(int value) {
+    if (scroll.hasClients) scroll.jumpTo(0);
+    setState(() => selected = value);
+  }
+  Widget rankings(Map<String, dynamic> data, List<(String, String)> items) =>
+    LayoutBuilder(builder: (context, c) {
+      final w = c.maxWidth >= 850 ? (c.maxWidth - 12) / 2 : c.maxWidth;
+      return Wrap(spacing: 12, runSpacing: 12, children: [
+        for (final item in items)
+          SizedBox(width: w, child: RankingCard(title: item.$2,
+            values: Map<String, dynamic>.from(data[item.$1] as Map? ?? {}))),
+      ]);
+    });
+
+  Widget section(BuildContext context, Map<String, dynamic> data) {
+    switch (selected) {
+      case 0:
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          LayoutBuilder(
                   builder: (context, c) {
                     final cols = c.maxWidth >= 850
                         ? 3
@@ -809,51 +799,102 @@ class Dashboard extends StatelessWidget {
                     );
                   },
                 ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Self-reported survey responses, not verified enrolments.',
-                  style: TextStyle(color: muted, fontSize: 12),
-                ),
-                const SizedBox(height: 12),
-                LayoutBuilder(
-                  builder: (context, c) {
-                    final w = c.maxWidth >= 850
-                        ? (c.maxWidth - 12) / 2
-                        : c.maxWidth;
-                    return Wrap(
-                      spacing: 12,
-                      runSpacing: 12,
-                      children: [
-                        for (final item in [
-                          ('ready_campus', 'Ready to attend campus'),
-                          ('campus', 'Preferred physical campuses'),
-                          ('district', 'District demand'),
-                          ('courses', 'Popular courses'),
-                          ('mode', 'Learning preference'),
-                          ('budget', 'Monthly tuition'),
-                          ('schedule', 'Schedule'),
-                          ('device', 'Device access'),
-                          ('internet', 'Internet access'),
-                          ('readiness', 'Enrolment readiness'),
-                        ])
-                          SizedBox(
-                            width: w,
-                            child: RankingCard(
-                              title: item.$2,
-                              values: Map<String, dynamic>.from(
-                                data[item.$1] as Map? ?? {},
-                              ),
-                            ),
-                          ),
-                      ],
-                    );
-                  },
-                ),
-              ],
-            ],
-          );
-        },
-      );
+          const SizedBox(height: 16),
+          const Text('Self-reported survey responses, not verified enrolments.',
+            style: TextStyle(color: muted, fontSize: 12)),
+          const SizedBox(height: 16),
+          rankings(data, [('courses', 'Popular courses'), ('district', 'District demand')]),
+        ]);
+      case 1:
+        return Column(children: [
+          DistrictHeatmap(counts: Map<String,dynamic>.from(data['district'] as Map? ?? {})),
+          const SizedBox(height: 16),
+          rankings(data, [('district', 'District demand')]),
+        ]);
+      case 2:
+        return rankings(data, [('courses', 'Popular courses'), ('mode', 'Learning preference'),
+          ('device', 'Device access'), ('internet', 'Internet access')]);
+      case 3:
+        return rankings(data, [('readiness', 'Enrolment readiness'), ('budget', 'Monthly tuition'),
+          ('schedule', 'Schedule')]);
+      case 4:
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          rankings(data, [('ready_campus', 'Ready to attend campus'), ('campus', 'Preferred physical campuses')]),
+          const CampusRanking(), const SiteAssessmentPanel(),
+        ]);
+      case 5:
+        return const ContactDirectory();
+      default:
+        return Wrap(spacing: 12, runSpacing: 8, children: [
+                  for (final kind in ['pdf', 'xlsx'])
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.download),
+                      label: Text('Download ${kind.toUpperCase()}'),
+                      onPressed: () async {
+                        try {
+                          if (await launchUrl(Uri.base.resolve('/api/market-research/reports/$kind'), webOnlyWindowName: '_blank')) return;
+                        } catch (_) {}
+                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open report download.')));
+                      },
+                    ),
+                ]);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => BlocBuilder<DashboardCubit, DashboardState>(
+    builder: (context, state) => LayoutBuilder(builder: (context, c) {
+      final wide = c.maxWidth >= 900;
+      final content = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (!wide) Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+          child: DropdownButtonFormField<int>(
+            initialValue: selected,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Dashboard section'),
+            items: [for (var i = 0; i < sections.length; i++)
+              DropdownMenuItem(value: i, child: Text(sections[i].$1))],
+            onChanged: (value) { if (value != null) select(value); },
+          ),
+        ),
+        Expanded(child: SingleChildScrollView(
+          controller: scroll,
+          padding: EdgeInsets.all(wide ? 28 : 14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(sections[selected].$1, style: const TextStyle(fontSize: 30,
+              fontWeight: FontWeight.w800, color: ink)),
+            const SizedBox(height: 6),
+            Text(sections[selected].$3, style: const TextStyle(color: muted)),
+            const SizedBox(height: 16),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              OutlinedButton.icon(onPressed: state.loading ? null :
+                () => context.read<DashboardCubit>().refresh(),
+                icon: const Icon(Icons.refresh), label: const Text('Refresh')),
+              TextButton.icon(onPressed: () => launchUrl(Uri.base.resolve('/research/admin.html'),
+                webOnlyWindowName: '_self'), icon: const Icon(Icons.manage_accounts_outlined),
+                label: const Text('Account / sign out')),
+            ]),
+            const SizedBox(height: 12),
+            if (state.loading) const LinearProgressIndicator(),
+            if (state.error != null) Padding(padding: const EdgeInsets.all(12), child: Text(state.error!)),
+            if (state.summary != null) section(context, state.summary!),
+          ]),
+        )),
+      ]);
+      if (!wide) return content;
+      return Row(children: [
+        NavigationRail(
+          extended: true, minExtendedWidth: 224,
+          selectedIndex: selected, onDestinationSelected: select,
+          backgroundColor: Colors.white,
+          destinations: [for (final item in sections)
+            NavigationRailDestination(icon: Icon(item.$2), label: Text(item.$1))],
+        ),
+        const VerticalDivider(width: 1),
+        Expanded(child: content),
+      ]);
+    }),
+  );
 }
 
 class RankingCard extends StatelessWidget {
