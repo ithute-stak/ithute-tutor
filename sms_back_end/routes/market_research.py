@@ -14,19 +14,24 @@ from slowapi.util import get_remote_address
 
 from routes.market_research_schema import Survey, DISTRICTS, COURSES, CAMPUSES, aggregate, ContactOptIn
 
+from routes.research_course_catalog import catalog, CourseEdit, save_course
+
 router = APIRouter(prefix="/market-research", tags=["Market research"])
 limiter = Limiter(key_func=get_remote_address)
 from routes.research_admin_auth import router as admin_router, session_account, same_origin
 router.include_router(admin_router)
 
 @router.get("/options")
-def options():
-    return {"districts": DISTRICTS, "courses": COURSES, "campuses": CAMPUSES}
+def options(response: Response, db: Session = Depends(get_db)):
+    from routes.research_course_catalog import catalog
+    response.headers["Cache-Control"] = "no-store"
+    courses = catalog(db, True)
+    return {"districts": DISTRICTS, "courses": [c["key"] for c in courses], "course_details": {c["key"]: c for c in courses}, "campuses": CAMPUSES}
 
 @router.post("/responses", status_code=201)
 @limiter.limit("10/hour")
 def submit(request: Request, payload: Survey, db: Session = Depends(get_db)):
-    if payload.district not in DISTRICTS or payload.campus not in CAMPUSES or not set(payload.courses).issubset(COURSES) or len(set(payload.courses)) != len(payload.courses):
+    if payload.district not in DISTRICTS or payload.campus not in CAMPUSES or not set(payload.courses).issubset({c["key"] for c in catalog(db)}) or len(set(payload.courses)) != len(payload.courses):
         raise HTTPException(422, "Invalid survey selections")
     if payload.mode != "online" and payload.campus == "Not applicable":
         raise HTTPException(422, "Choose a preferred campus")
@@ -176,3 +181,19 @@ def list_sites(response: Response, db: Session = Depends(get_db),
     rows = db.execute(text("SELECT id, assessment FROM ithute_market_sites ORDER BY created_at DESC, id LIMIT 25 OFFSET :offset"), {"offset": offset}).mappings().all()
     total = db.execute(text("SELECT count(*) FROM ithute_market_sites")).scalar_one()
     return {"fee": fee, "total": total, "items": [{"id": r["id"], **r["assessment"], **feasibility(r["assessment"], fee)} for r in rows]}
+
+
+@router.get("/course-catalog", dependencies=[Depends(require_research_admin)])
+def admin_courses(response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": catalog(db)}
+
+@router.post("/course-catalog", dependencies=[Depends(require_research_admin)], status_code=201)
+def create_course(payload: CourseEdit, request: Request, db: Session = Depends(get_db)):
+    same_origin(request)
+    return save_course(db,payload)
+
+@router.put("/course-catalog/{key}", dependencies=[Depends(require_research_admin)])
+def edit_course(key: str, payload: CourseEdit, request: Request, db: Session = Depends(get_db)):
+    same_origin(request)
+    return save_course(db,payload,key)
