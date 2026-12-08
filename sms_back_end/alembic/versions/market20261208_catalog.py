@@ -11,7 +11,7 @@ SEED = json.loads("[{\"key\":\"Computer literacy\",\"label\":\"Computer literacy
 def upgrade():
     op.execute("""CREATE TABLE ithute_research_courses (
       key varchar(120) PRIMARY KEY, label varchar(120) NOT NULL,
-      topics jsonb NOT NULL, active boolean NOT NULL DEFAULT true,
+      topics jsonb NOT NULL, content text NOT NULL DEFAULT '', active boolean NOT NULL DEFAULT true,
       updated_at timestamptz NOT NULL DEFAULT now())""")
     for row in SEED:
         op.get_bind().execute(text("INSERT INTO ithute_research_courses (key,label,topics,active) VALUES (:key,:label,CAST(:topics AS jsonb),:active)"), {**row, "topics":json.dumps(row["topics"])})
