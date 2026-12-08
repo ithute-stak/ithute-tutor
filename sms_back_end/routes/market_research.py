@@ -58,6 +58,10 @@ def central_research_user(request: Request, db: Session = Depends(get_db)):
 
 
 def require_research_admin(request: Request, db: Session = Depends(get_db)):
+    if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+        ua = request.headers.get('user-agent', '').lower()
+        if request.headers.get('sec-ch-ua-mobile') == '?1' or any(marker in ua for marker in ('android','iphone','ipad','ipod','mobile','windows phone')):
+            raise HTTPException(403, 'Use a computer to make administrative changes')
     local = session_account(request, db)
     if local:
         if local["must_change"]:
