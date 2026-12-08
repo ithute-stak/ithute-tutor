@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
+import 'course_detail.dart';
 import 'contact_panel.dart';
 import 'campus_ranking.dart';
 import 'site_assessment.dart';
@@ -530,7 +531,7 @@ class SurveyPanel extends StatelessWidget {
                     Text(
                       [
                         'Tell us about your area and preferred campus.',
-                        'Select all the skills you want to learn.',
+                        'Explore each course, then accept the skills you want to learn.',
                         'Tell us about your access, budget and availability.',
                       ][state.step],
                       style: const TextStyle(color: muted, height: 1.4),
@@ -582,13 +583,26 @@ class SurveyPanel extends StatelessWidget {
                                 width: c.maxWidth >= 460
                                     ? (c.maxWidth - 10) / 2
                                     : c.maxWidth,
-                                child: FilterChip(
-                                  showCheckmark: true,
-                                  label: Text(course),
-                                  selected: state.courses.contains(course),
-                                  onSelected: state.busy
-                                      ? null
-                                      : (_) => bloc.add(CourseToggled(course)),
+                                child: Card(
+                                  margin: EdgeInsets.zero,
+                                  child: ListTile(
+                                    leading: Icon(state.courses.contains(course)
+                                        ? Icons.check_circle : Icons.school_outlined,
+                                        color: teal),
+                                    title: Text(course),
+                                    subtitle: Text(state.courses.contains(course) ? 'Selected' : 'View course details'),
+                                    trailing: const Icon(Icons.chevron_right),
+                                    onTap: state.busy ? null : () async {
+                                      final accepted = await Navigator.of(context).push<bool>(
+                                        MaterialPageRoute(builder: (_) => CourseDetailPage(
+                                          course: course, selected: state.courses.contains(course))),
+                                      );
+                                      if (!context.mounted || accepted == null || bloc.isClosed) return;
+                                      if (accepted != bloc.state.courses.contains(course)) {
+                                        bloc.add(CourseToggled(course));
+                                      }
+                                    },
+                                  ),
                                 ),
                               ),
                           ],
