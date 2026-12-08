@@ -205,6 +205,25 @@ class ResearchPostgresTests(unittest.TestCase):
         self.assertEqual(self.count(), 1)
 
 
+    def test_filtered_analytics(self):
+        self.assertEqual(self.client.post("/market-research/responses", json=self.payload).status_code, 201)
+        self.central.return_value = SimpleNamespace(role="super_admin")
+        base = "/market-research/summary"
+        result = self.client.get(base, params={"district": self.payload["district"]}).json()
+        self.assertEqual(result["total"], 1)
+        for values in result["trends"].values():
+            self.assertEqual(sum(values.values()), 1)
+        self.assertEqual(self.client.get(base, params={"end": "2000-01-01"}).json()["total"], 0)
+        self.assertEqual(self.client.get(base, params={"start": "2026-12-08", "end": "2026-12-07"}).status_code, 422)
+        self.assertEqual(self.client.get(base, params={"district": "invalid"}).status_code, 422)
+        from io import BytesIO
+        from openpyxl import load_workbook
+        report = self.client.get("/market-research/reports/xlsx", params={"end": "2000-01-01"})
+        self.assertEqual(report.status_code, 200)
+        rows = list(load_workbook(BytesIO(report.content)).active.values)
+        self.assertIn(("Total responses", 0), rows)
+        self.assertIn(("To: 2000-01-01", None), rows)
+
     def test_recommendation_authorization(self):
         self.assertEqual(self.client.get("/market-research/recommendations").status_code, 401)
         self.central.return_value = SimpleNamespace(role="teacher")
