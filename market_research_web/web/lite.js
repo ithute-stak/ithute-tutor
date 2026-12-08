@@ -24,10 +24,28 @@ async function request(path,body,key){const response=await fetch(api+path,{metho
 function modeChanged(){const online=$('mode').value==='online';$('campus-wrap').hidden=online;$('campus').required=!online;if(online)$('campus').value='';}
 const courseTopics={"Computer literacy":["Using computers, files and folders","Word processing and spreadsheets","Email, internet research and online safety"],"Programming":["Variables, conditions and loops","Functions, problem solving and debugging","Build small programs and practical projects"],"Web development":["HTML and CSS for responsive websites","JavaScript and interactive pages","Web APIs and publishing a website"],"Mobile development":["Mobile interface design","App navigation, forms and data","Build and test a mobile application"],"Cybersecurity":["Passwords, authentication and safe browsing","Network security and threat awareness","Defensive security in authorized practice labs"],"AI":["How artificial intelligence works","Using AI tools responsibly and effectively","Data, basic machine learning and practical AI projects"],"Graphic design":["Colour, typography and layout","Digital illustration and image editing","Design posters, branding and social media graphics"],"Networking":["IP addresses, routers and switches","Wi-Fi and local network setup","Network troubleshooting and security basics"],"Hardware repair":["Computer components and safe handling","Diagnosing common hardware problems","Maintenance, upgrades and troubleshooting"],"Digital business":["Online business models and digital marketing","E-commerce and customer management","Digital payments and basic business planning"],"Other":["Explore additional technology learning interests","Help Ithute identify future course offerings"]};
 let managedCourses={};
+function renderCourseContent(source){
+ const container=document.createElement('section');
+ container.id='managed-course-content';
+ for(const line of source.split('\n')){
+  const heading=line.startsWith('# ')?1:line.startsWith('## ')?2:0;
+  const p=document.createElement(heading===1?'h2':heading===2?'h3':'p');
+  const value=heading?line.slice(heading+1):line.startsWith('- ')?'• '+line.slice(2):line;
+  let end=0;
+  for(const match of value.matchAll(/\*\*([^*]+)\*\*|\*([^*]+)\*/g)){
+   p.append(document.createTextNode(value.slice(end,match.index)));
+   const span=document.createElement(match[1]?'strong':'em');span.textContent=match[1]||match[2];p.append(span);end=match.index+match[0].length;
+  }
+  p.append(document.createTextNode(value.slice(end)));container.append(p);
+ }
+ return container;
+}
 function exploreCourse(input,button){
  const dialog=$('course-detail');
  $('course-title').textContent=managedCourses[input.value]?.label||input.value; originals.delete($('course-title').firstChild);
  $('course-topics').replaceChildren(...(managedCourses[input.value]?.topics||courseTopics[input.value]||['Course content will be developed based on student interest.']).map(topic=>{const li=document.createElement('li');li.textContent=topic;return li;}));
+ document.getElementById('managed-course-content')?.remove();
+ if(managedCourses[input.value]?.content) $('course-topics').before(renderCourseContent(managedCourses[input.value].content));
  $('course-accept').onclick=()=>{input.checked=true;update();dialog.close();};
  $('course-reject').onclick=()=>{input.checked=false;update();dialog.close();};
  function update(){button.setAttribute('aria-pressed',String(input.checked));button.querySelector('span').textContent=input.checked?'✓ ':'';}
