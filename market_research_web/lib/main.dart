@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
 import 'course_detail.dart';
+import 'course_settings.dart';
 import 'contact_panel.dart';
 import 'campus_ranking.dart';
 import 'site_assessment.dart';
@@ -589,13 +590,13 @@ class SurveyPanel extends StatelessWidget {
                                     leading: Icon(state.courses.contains(course)
                                         ? Icons.check_circle : Icons.school_outlined,
                                         color: teal),
-                                    title: Text(course),
+                                    title: Text(((state.options['course_details'] as Map?)?[course] as Map?)?['label']?.toString() ?? course),
                                     subtitle: Text(state.courses.contains(course) ? 'Selected' : 'View course details'),
                                     trailing: const Icon(Icons.chevron_right),
                                     onTap: state.busy ? null : () async {
                                       final accepted = await Navigator.of(context).push<bool>(
                                         MaterialPageRoute(builder: (_) => CourseDetailPage(
-                                          course: course, selected: state.courses.contains(course))),
+                                          course: ((state.options['course_details'] as Map?)?[course] as Map?)?['label']?.toString() ?? course, topics: (((state.options['course_details'] as Map?)?[course] as Map?)?['topics'] as List?)?.cast<String>(), selected: state.courses.contains(course))),
                                       );
                                       if (!context.mounted || accepted == null || bloc.isClosed) return;
                                       if (accepted != bloc.state.courses.contains(course)) {
@@ -801,6 +802,7 @@ class _DashboardState extends State<Dashboard> {
     ('Campus planning', Icons.location_city_outlined, 'Campus ranking and site feasibility'),
     ('Contacts', Icons.contacts_outlined, 'Consenting prospective students'),
     ('Reports', Icons.description_outlined, 'Download research reports'),
+    ('Survey Settings', Icons.settings_outlined, 'Manage course selections and learning topics'),
   ];
   @override
   void dispose() {
@@ -903,6 +905,8 @@ class _DashboardState extends State<Dashboard> {
         ]);
       case 5:
         return const ContactDirectory();
+      case 7:
+        return const CourseSettings();
       default:
         return Wrap(spacing: 12, runSpacing: 8, children: [
                   for (final kind in ['pdf', 'xlsx'])
@@ -954,7 +958,7 @@ class _DashboardState extends State<Dashboard> {
                 label: const Text('Account / sign out')),
             ]),
             const SizedBox(height: 12),
-            if (selected != 5) ...[filters(context,state), const SizedBox(height:12)],
+            if (selected != 5 && selected != 7) ...[filters(context,state), const SizedBox(height:12)],
             if (selected == 4) const Text('Demand charts use selected filters; site assessments and campus recommendations use all-time data.'),
             if (state.loading) const LinearProgressIndicator(),
             if (state.error != null) Padding(padding: const EdgeInsets.all(12), child: Text(state.error!)),
