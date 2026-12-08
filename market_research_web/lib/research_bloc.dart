@@ -253,11 +253,14 @@ class DashboardState {
 class DashboardCubit extends Cubit<DashboardState> {
   DashboardCubit(this.repository) : super(const DashboardState());
   final ResearchRepository repository;
-  Future<void> refresh() async {
+  Map<String, String> filters = {};
+  String get filterQuery => filters.isEmpty ? '' : '?${Uri(queryParameters: filters).query}';
+  Future<void> refresh({Map<String, String>? scope}) async {
     if (state.loading) return;
+    if (scope != null) filters = Map.unmodifiable(scope);
     emit(const DashboardState(loading: true));
     try {
-      final result = await repository.get('summary');
+      final result = await repository.get('summary$filterQuery');
       if (!isClosed) emit(DashboardState(summary: result));
     } on ResearchFailure catch (e) {
       if (!isClosed)

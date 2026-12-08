@@ -11,11 +11,19 @@ from xml.sax.saxutils import escape
 LABELS = {"ready_campus": "Ready to attend campus", "campus": "Preferred physical campuses", "district": "District demand", "courses": "Course interest", "mode": "Learning mode", "budget": "Monthly tuition", "schedule": "Schedule", "device": "Device access", "internet": "Internet access", "readiness": "Enrolment readiness"}
 
 def report_rows(summary):
+    filters = summary.get("filters", {})
+    yield ("From: " + (filters.get("start") or "All dates"), "")
+    yield ("To: " + (filters.get("end") or "All dates"), "")
+    yield ("District: " + (filters.get("district") or "All districts"), "")
     yield ("Total responses", summary["total"])
     yield ("Contact opt-ins", summary["contact_opt_ins"])
     for key, label in LABELS.items():
         yield (label, "")
         yield from sorted(summary[key].items(), key=lambda item: (-item[1], item[0]))
+
+    for period, values in summary.get("trends", {}).items():
+        yield (period.title() + " responses", "")
+        yield from sorted(values.items())
 
 def export(summary, kind):
     out = BytesIO()

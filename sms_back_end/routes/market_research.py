@@ -1,5 +1,7 @@
 """Public Ithute School research, isolated from admissions and school records."""
 import json
+from datetime import date, timedelta
+from collections import Counter
 from typing import Literal
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Query
@@ -63,11 +65,40 @@ def require_research_admin(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(403, "Platform administrator required")
     return user
 
-@router.get("/summary", dependencies=[Depends(require_research_admin)])
-def summary(response: Response, db: Session = Depends(get_db)):
+def filtered_summary(response: Response, db: Session, start: date | None, end: date | None, district: str | None):
+    if start and end and start > end:
+        raise HTTPException(422, "Start date must not follow end date")
+    if district and district not in DISTRICTS:
+        raise HTTPException(422, "Invalid district")
     response.headers["Cache-Control"] = "no-store"
-    rows = db.execute(text("SELECT answers FROM ithute_market_research")).scalars().all()
-    return {**aggregate(rows), "contact_opt_ins": db.execute(text("SELECT count(*) FROM ithute_market_research_contacts")).scalar_one()}
+    clauses, params = [], {}
+    local_day = "(r.created_at AT TIME ZONE 'Africa/Maseru')::date"
+    if start:
+        clauses.append(local_day + " >= :start")
+        params["start"] = start
+    if end:
+        clauses.append(local_day + " <= :end")
+        params["end"] = end
+    if district:
+        clauses.append("r.answers->>'district' = :district")
+        params["district"] = district
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    rows = db.execute(text("SELECT r.answers, " + local_day + " AS day, c.response_id IS NOT NULL AS opted_in FROM ithute_market_research r LEFT JOIN ithute_market_research_contacts c ON c.response_id=r.id" + where), params).mappings().all()
+    trends = {key: Counter() for key in ("daily", "weekly", "monthly")}
+    for row in rows:
+        day = row["day"]
+        trends["daily"][day.isoformat()] += 1
+        trends["weekly"][(day - timedelta(days=day.weekday())).isoformat()] += 1
+        trends["monthly"][day.strftime("%Y-%m")] += 1
+    return {**aggregate([row["answers"] for row in rows]),
+            "contact_opt_ins": sum(row["opted_in"] for row in rows),
+            "filters": {"start": start.isoformat() if start else None, "end": end.isoformat() if end else None, "district": district},
+            "trends": {key: dict(sorted(value.items())) for key, value in trends.items()}}
+
+
+@router.get("/summary", dependencies=[Depends(require_research_admin)])
+def summary(response: Response, db: Session = Depends(get_db), start: date | None = None, end: date | None = None, district: str | None = None):
+    return filtered_summary(response, db, start, end, district)
 
 
 @router.post("/contacts", status_code=201)
@@ -109,9 +140,9 @@ def remove_contact(response_id: UUID, db: Session = Depends(get_db)):
 
 
 @router.get("/reports/{kind}", dependencies=[Depends(require_research_admin)])
-def report(kind: Literal["pdf", "xlsx"], response: Response, db: Session = Depends(get_db)):
+def report(kind: Literal["pdf", "xlsx"], response: Response, db: Session = Depends(get_db), start: date | None = None, end: date | None = None, district: str | None = None):
     from routes.market_research_reports import export
-    return export(summary(response, db), kind)
+    return export(filtered_summary(response, db, start, end, district), kind)
 
 
 @router.get("/recommendations", dependencies=[Depends(require_research_admin)])

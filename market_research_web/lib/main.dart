@@ -714,6 +714,50 @@ class Dashboard extends StatefulWidget {
 
 class _DashboardState extends State<Dashboard> {
   int selected = 0;
+  String period = 'daily';
+  Future<void> chooseDates() async {
+    final now = DateTime.now();
+    final range = await showDateRangePicker(context: context,
+      firstDate: DateTime(2020), lastDate: DateTime(now.year, now.month, now.day));
+    if (!mounted || range == null) return;
+    final cubit = context.read<DashboardCubit>();
+    String day(DateTime d) => d.toIso8601String().substring(0,10);
+    await cubit.refresh(scope: {...cubit.filters, 'start':day(range.start), 'end':day(range.end)});
+  }
+  Widget filters(BuildContext context, DashboardState state) {
+    final cubit = context.read<DashboardCubit>();
+    final scope = cubit.filters;
+    return Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+      OutlinedButton.icon(onPressed: state.loading ? null : chooseDates,
+        icon: const Icon(Icons.date_range), label: Text(scope['start'] == null ? 'All dates' : "${scope['start']} – ${scope['end']}")),
+      SizedBox(width: 220, child: DropdownButtonFormField<String>(
+        key: ValueKey(scope['district']),
+        initialValue: scope['district'] ?? '', isExpanded: true,
+        decoration: const InputDecoration(labelText:'Research district'),
+        items: [const DropdownMenuItem(value:'',child:Text('All districts')),
+          for (final d in ContactDirectory.districts) DropdownMenuItem(value:d,child:Text(d))],
+        onChanged: state.loading ? null : (v) {
+          final next = {...scope};
+          if (v == null || v.isEmpty) { next.remove('district'); } else { next['district'] = v; }
+          cubit.refresh(scope: next);
+        })),
+      if (scope.isNotEmpty) TextButton(onPressed: state.loading ? null : () => cubit.refresh(scope: {}), child: const Text('Clear filters')),
+    ]);
+  }
+  Widget trends(Map<String,dynamic> data) {
+    final values = Map<String,dynamic>.from((data['trends'] as Map?)?[period] as Map? ?? {});
+    final entries = values.entries.toList();
+    final recent = entries.length > 12 ? entries.sublist(entries.length - 12) : entries;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Wrap(spacing:8, children: [
+        for (final p in ['daily','weekly','monthly'])
+          ChoiceChip(label:Text(p), selected:period==p, onSelected:(_) => setState(()=>period=p)),
+      ]),
+      const SizedBox(height:8),
+      const Text('Latest 12 periods with responses (weeks start Monday).'),
+      RankingCard(title:'Response trends', values:Map.fromEntries(recent), chronological:true),
+    ]);
+  }
   final scroll = ScrollController();
   static const sections = [
     ('Overview', Icons.dashboard_outlined, 'Key research indicators'),
@@ -804,6 +848,7 @@ class _DashboardState extends State<Dashboard> {
             style: TextStyle(color: muted, fontSize: 12)),
           const SizedBox(height: 16),
           rankings(data, [('courses', 'Popular courses'), ('district', 'District demand')]),
+          const SizedBox(height:16), trends(data),
         ]);
       case 1:
         return Column(children: [
@@ -832,7 +877,7 @@ class _DashboardState extends State<Dashboard> {
                       label: Text('Download ${kind.toUpperCase()}'),
                       onPressed: () async {
                         try {
-                          if (await launchUrl(Uri.base.resolve('/api/market-research/reports/$kind'), webOnlyWindowName: '_blank')) return;
+                          if (await launchUrl(Uri.base.resolve('/api/market-research/reports/$kind${context.read<DashboardCubit>().filterQuery}'), webOnlyWindowName: '_blank')) return;
                         } catch (_) {}
                         if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open report download.')));
                       },
@@ -875,6 +920,8 @@ class _DashboardState extends State<Dashboard> {
                 label: const Text('Account / sign out')),
             ]),
             const SizedBox(height: 12),
+            if (selected != 5) ...[filters(context,state), const SizedBox(height:12)],
+            if (selected == 4) const Text('Demand charts use selected filters; site assessments and campus recommendations use all-time data.'),
             if (state.loading) const LinearProgressIndicator(),
             if (state.error != null) Padding(padding: const EdgeInsets.all(12), child: Text(state.error!)),
             if (state.summary != null) section(context, state.summary!),
@@ -898,14 +945,15 @@ class _DashboardState extends State<Dashboard> {
 }
 
 class RankingCard extends StatelessWidget {
-  const RankingCard({super.key, required this.title, required this.values});
+  const RankingCard({super.key, required this.title, required this.values, this.chronological = false});
   final String title;
   final Map<String, dynamic> values;
+  final bool chronological;
   @override
   Widget build(BuildContext context) {
     final entries = values.entries.toList()
-      ..sort((a, b) => (b.value as num).compareTo(a.value as num));
-    final max = entries.isEmpty ? 1 : (entries.first.value as num).toDouble();
+      ..sort((a, b) => chronological ? a.key.compareTo(b.key) : (b.value as num).compareTo(a.value as num));
+    final max = entries.fold<double>(1, (m,e) => (e.value as num) > m ? (e.value as num).toDouble() : m);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
