@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ithute_market_research/main.dart';
@@ -24,6 +25,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Ithute School'), findsOneWidget);
       expect(find.text('Shape your future with Ithute.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      final bloc = tester.element(find.byType(SurveyPanel)).read<ResearchBloc>();
+      bloc.add(const AnswerChanged('district', 'Leribe'));
+      bloc.add(const AnswerChanged('town', 'Hlotse'));
+      bloc.add(const AnswerChanged('mode', 'online'));
+      await tester.pumpAndSettle();
+      bloc.add(const StepChanged(1));
+      await tester.pumpAndSettle();
+      expect(find.byType(HeroPanel), findsNothing);
+      bloc.add(const CourseToggled('AI'));
+      await tester.pumpAndSettle();
+      bloc.add(const StepChanged(2));
+      await tester.pumpAndSettle();
+      expect(find.byType(HeroPanel), findsNothing);
+      bloc.add(const StepChanged(1));
+      await tester.pumpAndSettle();
+      bloc.add(const StepChanged(0));
+      await tester.pumpAndSettle();
+      expect(find.byType(HeroPanel), findsOneWidget);
+      expect(bloc.state.courses, contains('AI'));
       expect(tester.takeException(), isNull);
     });
   }
