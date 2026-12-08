@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
 import 'course_content.dart';
@@ -23,7 +24,9 @@ class _CourseSettingsState extends State<CourseSettings> {
     } catch (_) {if(mounted) setState(()=>error='Could not load course settings.');}
     finally {if(mounted) setState(()=>busy=false);}
   }
+  bool get canEdit => MediaQuery.sizeOf(context).width >= 900 && defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS;
   Future<void> edit([Map? item]) async {
+    if (!canEdit) return;
     final label=TextEditingController(text:item?['label']?.toString()??'');
     final topics=TextEditingController(text:(item?['topics'] as List?)?.join('\n')??'');
     final content=TextEditingController(text:item?['content']?.toString()??'');
@@ -41,7 +44,7 @@ class _CourseSettingsState extends State<CourseSettings> {
         FilledButton(onPressed:(){if(form.currentState!.validate()) Navigator.pop(ctx,{'label':label.text.trim(),'topics':topics.text.split('\n').map((v)=>v.trim()).where((v)=>v.isNotEmpty).toList(),'content':content.text,'active':active});},child:const Text('Save course'))],
     )));
     label.dispose(); topics.dispose(); content.dispose();
-    if(!mounted || payload==null) return;
+    if(!mounted || payload==null || !canEdit) return;
     setState(()=>busy=true);
     try {
       final repo=context.read<ResearchRepository>();
@@ -56,9 +59,10 @@ class _CourseSettingsState extends State<CourseSettings> {
   Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
     const Text('Manage public course choices. Existing survey responses are retained when a course is hidden or renamed.'),
     const SizedBox(height:12),
-    Wrap(spacing:8,children:[FilledButton.icon(onPressed:busy?null:()=>edit(),icon:const Icon(Icons.add),label:const Text('Add course')),OutlinedButton(onPressed:busy?null:load,child:const Text('Reload'))]),
+    if (!canEdit) const Text('Read-only on mobile. Use a computer to edit courses.'),
+    Wrap(spacing:8,children:[if(canEdit) FilledButton.icon(onPressed:busy?null:()=>edit(),icon:const Icon(Icons.add),label:const Text('Add course')),OutlinedButton(onPressed:busy?null:load,child:const Text('Reload'))]),
     if(busy) const LinearProgressIndicator(),
     if(error!=null) Text(error!),
-    for(final item in items) Card(child:ListTile(title:Text(item['label'].toString()),subtitle:Text('${item['active']==true?'Active':'Hidden'} • ${(item['topics'] as List).length} topics'),trailing:IconButton(tooltip:'Edit course',icon:const Icon(Icons.edit_outlined),onPressed:busy?null:()=>edit(item as Map)))),
+    for(final item in items) Card(child:ListTile(title:Text(item['label'].toString()),subtitle:Text('${item['active']==true?'Active':'Hidden'} • ${(item['topics'] as List).length} topics'),trailing:canEdit?IconButton(tooltip:'Edit course',icon:const Icon(Icons.edit_outlined),onPressed:busy?null:()=>edit(item as Map)):null)),
   ]);
 }
