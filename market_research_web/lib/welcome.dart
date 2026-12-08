@@ -46,6 +46,13 @@ class _FirstVisitState extends State<FirstVisit> {
     final motion = MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 250);
     return Scaffold(
       backgroundColor: const Color(0xfff4f8f7),
+      appBar: AppBar(
+        backgroundColor: const Color(0xff102c35),
+        foregroundColor: Colors.white,
+        flexibleSpace: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: [Color(0xff102c35), Color(0xff12665e)]))),
+        title: const Row(children: [Icon(Icons.school_rounded, color: Color(0xffb9f4e1)), SizedBox(width: 10), Text('Ithute School', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800))]),
+        actions: [TextButton(onPressed: finishing ? null : finish, style: TextButton.styleFrom(foregroundColor: Colors.white), child: const Text('Skip')), const SizedBox(width: 8)],
+      ),
       body: SafeArea(child: LayoutBuilder(builder: (context, constraints) {
         final wide = constraints.maxWidth >= 850;
         final art = Container(
@@ -78,13 +85,6 @@ class _FirstVisitState extends State<FirstVisit> {
           if (step > 0) TextButton(onPressed: finishing ? null : () => setState(() => step--), child: const Text('Back')),
         ]);
         return SingleChildScrollView(padding: EdgeInsets.all(wide ? 40 : 20), child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1080), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Row(children: [
-            const Icon(Icons.school_rounded, color: Color(0xff087f75)),
-            const SizedBox(width: 8),
-            const Expanded(child: Text('Ithute School', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
-            TextButton(onPressed: finishing ? null : finish, child: const Text('Skip')),
-          ]),
-          const SizedBox(height: 24),
           if (wide) Row(children: [Expanded(child: art), const SizedBox(width: 48), Expanded(child: copy)]) else ...[art, const SizedBox(height: 24), copy],
         ]))));
       })),
