@@ -11,7 +11,7 @@ class Survey(BaseModel):
     district: str
     town: str = Field(min_length=2, max_length=100)
     campus: str
-    courses: list[str] = Field(min_length=1, max_length=11)
+    courses: list[str] = Field(min_length=1, max_length=100)
     mode: Literal["online", "physical", "hybrid"]
     budget: Literal["under200", "200-399", "400-599", "600-999", "1000+", "unsure"]
     schedule: Literal["weekday", "evening", "weekend", "flexible"]

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
 
@@ -43,7 +44,7 @@ class SiteAssessmentPanel extends StatelessWidget {
       const SizedBox(height:12),
       Wrap(spacing:8,runSpacing:8,children:[
         OutlinedButton(onPressed:busy?null:()=>cubit.load(),child:const Text('Load assessments')),
-        FilledButton.icon(onPressed:busy?null:()async{
+        if(MediaQuery.sizeOf(context).width >= 900 && defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS) FilledButton.icon(onPressed:busy?null:()async{
           final result=await showDialog<Map<String,dynamic>>(context:context,builder:(_)=>const SiteForm());
           if(result!=null&&context.mounted)await cubit.save(result);
         },icon:const Icon(Icons.add_location_alt_outlined),label:const Text('Add site assessment')),
