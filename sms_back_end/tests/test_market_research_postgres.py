@@ -38,6 +38,9 @@ class ResearchPostgresTests(unittest.TestCase):
         spec = spec_from_file_location("admin_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261207_admin.py")
         cls.admin_migration = module_from_spec(spec)
         spec.loader.exec_module(cls.admin_migration)
+        spec = spec_from_file_location("catalog_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261208_catalog.py")
+        cls.catalog_migration = module_from_spec(spec)
+        spec.loader.exec_module(cls.catalog_migration)
         cls.engine = create_engine(os.environ["RESEARCH_TEST_DATABASE_URL"])
         with cls.engine.begin() as conn:
             # Refuse to touch an existing table; this database must be disposable.
@@ -48,11 +51,13 @@ class ResearchPostgresTests(unittest.TestCase):
                 cls.contacts_migration.upgrade()
                 cls.sites_migration.upgrade()
                 cls.admin_migration.upgrade()
+                cls.catalog_migration.upgrade()
 
     @classmethod
     def tearDownClass(cls):
         with cls.engine.begin() as conn:
             with Operations.context(MigrationContext.configure(conn)):
+                cls.catalog_migration.downgrade()
                 cls.admin_migration.downgrade()
                 cls.sites_migration.downgrade()
                 cls.contacts_migration.downgrade()
