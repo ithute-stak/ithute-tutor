@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'course_content.dart';
 
 const courseTopics = <String, List<String>>{
   'Computer literacy': ['Using computers, files and folders', 'Word processing and spreadsheets', 'Email, internet research and online safety'],
@@ -15,10 +16,11 @@ const courseTopics = <String, List<String>>{
 };
 
 class CourseDetailPage extends StatelessWidget {
-  const CourseDetailPage({super.key, required this.course, required this.selected, this.topics});
+  const CourseDetailPage({super.key, required this.course, required this.selected, this.topics, this.content = ''});
   final String course;
   final bool selected;
   final List<String>? topics;
+  final String content;
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Course details')),
@@ -28,6 +30,7 @@ class CourseDetailPage extends StatelessWidget {
         Text(course, style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
         const SizedBox(height: 12),
         const Text('Explore the proposed learning topics before choosing this course.'),
+        if (content.isNotEmpty) CourseContent(source: content),
         const SizedBox(height: 24),
         Text('What you could learn', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 12),
