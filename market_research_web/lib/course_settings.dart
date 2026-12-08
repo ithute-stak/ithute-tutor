@@ -55,6 +55,17 @@ class _CourseSettingsState extends State<CourseSettings> {
       if(mounted) await load();
     } catch (_) {if(mounted) setState((){busy=false;error='Could not save course. Check the name, topics and active status.';});}
   }
+  void view(Map item) {
+    showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(item['label'].toString()),
+      content:SizedBox(width:520,child:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        CourseContent(source:item['content']?.toString()??''),
+        const Text('Learning topics',style:TextStyle(fontWeight:FontWeight.bold)),
+        for(final topic in item['topics'] as List) Text('• $topic'),
+      ]))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))],
+    ));
+  }
   @override
   Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
     const Text('Manage public course choices. Existing survey responses are retained when a course is hidden or renamed.'),
@@ -63,6 +74,6 @@ class _CourseSettingsState extends State<CourseSettings> {
     Wrap(spacing:8,children:[if(canEdit) FilledButton.icon(onPressed:busy?null:()=>edit(),icon:const Icon(Icons.add),label:const Text('Add course')),OutlinedButton(onPressed:busy?null:load,child:const Text('Reload'))]),
     if(busy) const LinearProgressIndicator(),
     if(error!=null) Text(error!),
-    for(final item in items) Card(child:ListTile(title:Text(item['label'].toString()),subtitle:Text('${item['active']==true?'Active':'Hidden'} • ${(item['topics'] as List).length} topics'),trailing:canEdit?IconButton(tooltip:'Edit course',icon:const Icon(Icons.edit_outlined),onPressed:busy?null:()=>edit(item as Map)):null)),
+    for(final item in items) Card(child:ListTile(onTap:()=>view(item as Map),title:Text(item['label'].toString()),subtitle:Text('${item['active']==true?'Active':'Hidden'} • ${(item['topics'] as List).length} topics'),trailing:canEdit?IconButton(tooltip:'Edit course',icon:const Icon(Icons.edit_outlined),onPressed:busy?null:()=>edit(item as Map)):const Icon(Icons.visibility_outlined))),
   ]);
 }
