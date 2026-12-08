@@ -24,6 +24,17 @@ class CourseDetailPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Course details')),
+    bottomNavigationBar: SafeArea(top: false, child: Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+      child: Center(heightFactor: 1, child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          FilledButton.icon(onPressed: () => Navigator.pop(context, true), icon: const Icon(Icons.check), label: const Text('Accept course')),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(onPressed: () => Navigator.pop(context, false), icon: const Icon(Icons.close), label: const Text('Reject course')),
+        ]),
+      )),
+    )),
     body: SafeArea(child: Center(child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 760),
       child: ListView(padding: const EdgeInsets.all(20), children: [
@@ -39,9 +50,6 @@ class CourseDetailPage extends StatelessWidget {
         const SizedBox(height: 16),
         const Text('These are proposed topics for market research. Final curriculum, fees and duration are not yet confirmed.'),
         const SizedBox(height: 24),
-        FilledButton.icon(onPressed: () => Navigator.pop(context, true), icon: const Icon(Icons.check), label: const Text('Accept course')),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(onPressed: () => Navigator.pop(context, false), icon: const Icon(Icons.close), label: const Text('Reject course')),
         if (selected) const Padding(padding: EdgeInsets.only(top: 12), child: Text('This course is currently selected. Rejecting it will remove it from your selections.')),
       ]),
     ))),
