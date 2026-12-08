@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ithute_market_research/welcome.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -12,6 +14,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({FirstVisit.preferenceKey: true});
       final requests = <String>[];
       final repo = ResearchRepository(client: MockClient((request) async {
         requests.add(request.url.path);
@@ -21,6 +24,9 @@ void main() {
       }));
       await tester.pumpWidget(TutorApp(repository: repo));
       await tester.pumpAndSettle();
+      final appBar = tester.widget<AppBar>(find.byType(AppBar));
+      expect(appBar.flexibleSpace, isA<DecoratedBox>());
+      expect(Theme.of(tester.element(find.byType(AppBar))).appBarTheme.backgroundColor, ink);
       await tester.tap(find.text('Admin'));
       await tester.pumpAndSettle();
       expect(find.text('Total responses'), findsOneWidget);
