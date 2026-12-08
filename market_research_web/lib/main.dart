@@ -731,6 +731,7 @@ class Dashboard extends StatelessWidget {
                   label: const Text('Refresh'),
                 ),
               ),
+              TextButton(onPressed: () => launchUrl(Uri.base.resolve('/research/admin.html'), webOnlyWindowName: '_self'), child: const Text('Administrator sign in / sign out')),
               if (state.loading) const LinearProgressIndicator(),
               if (state.error != null)
                 Padding(
