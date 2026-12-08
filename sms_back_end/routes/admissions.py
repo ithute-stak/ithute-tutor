@@ -5,8 +5,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
-from database.multi_tenant_school_management.models import ParentStudent, Student, StudentEnrollment
+from database.multi_tenant_school_management.models import ParentStudent, Student, StudentEnrollment, Person
 from database.multi_tenant_school_management.models.classes import Class
 from database.multi_tenant_school_management.models.school_class import SchoolClass
 from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication, StudentDocument
@@ -199,3 +200,65 @@ def review_document(
     db.commit()
     db.refresh(document)
     return document
+
+
+class AdmissionStudentLink(BaseModel):
+    student_id: UUID
+
+
+@router.post("/applications/{application_id}/enrol")
+def link_enrolled_student(
+    application_id: UUID,
+    payload: AdmissionStudentLink,
+    db: Session = Depends(get_db),
+    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+):
+    application = db.query(AdmissionApplication).filter(
+        AdmissionApplication.id == application_id,
+        AdmissionApplication.school_id == context.school_id,
+    ).with_for_update().first()
+    if application is None:
+        raise HTTPException(404, "Admission application not found")
+    if application.enrolled_student_id and application.enrolled_student_id != payload.student_id:
+        raise HTTPException(409, "Application already linked to another learner")
+    if application.status not in ("accepted", "enrolled"):
+        raise HTTPException(409, "Application must be accepted first")
+    student = db.query(Student).join(StudentEnrollment, StudentEnrollment.student_id == Student.id).filter(
+        Student.id == payload.student_id,
+        StudentEnrollment.school_id == context.school_id,
+        StudentEnrollment.is_current.is_(True),
+        StudentEnrollment.status == "active",
+    ).with_for_update(of=Student).first()
+    if student is None:
+        raise HTTPException(404, "Active student not found in this school")
+    if application.enrolled_student_id == student.id and application.status == "enrolled":
+        return {"student_id": student.id, "admission_number": student.admission_number, "status": "enrolled"}
+    if application.status != "accepted":
+        raise HTTPException(409, "Historical enrolment requires manual reconciliation")
+    person = db.get(Person, student.id)
+    if not person or (person.first_name.strip().casefold(), person.last_name.strip().casefold()) != (
+        application.applicant_first_name.strip().casefold(), application.applicant_last_name.strip().casefold()
+    ) or (application.date_of_birth and person.date_of_birth != application.date_of_birth):
+        raise HTTPException(422, "Student identity does not match the application")
+    enrollment = db.query(StudentEnrollment).filter(
+        StudentEnrollment.student_id == student.id,
+        StudentEnrollment.school_id == context.school_id,
+        StudentEnrollment.is_current.is_(True),
+        StudentEnrollment.status == "active",
+    ).first()
+    if application.desired_class_id and enrollment.class_id != application.desired_class_id:
+        raise HTTPException(422, "Enrolled class does not match the application")
+    if application.desired_grade_id:
+        classroom = db.get(Class, enrollment.class_id) if enrollment.class_id else None
+        if not classroom or classroom.grade_id != application.desired_grade_id:
+            raise HTTPException(422, "Enrolled grade does not match the application")
+    application.enrolled_student_id = student.id
+    application.status = "enrolled"
+    application.reviewed_by = context.user_id
+    application.reviewed_at = datetime.now(timezone.utc)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Student already linked to an application in this school") from exc
+    return {"student_id": student.id, "admission_number": student.admission_number, "status": "enrolled"}
