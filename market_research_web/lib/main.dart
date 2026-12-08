@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
 import 'course_detail.dart';
@@ -948,6 +949,7 @@ class _DashboardState extends State<Dashboard> {
               fontWeight: FontWeight.w800, color: ink)),
             const SizedBox(height: 6),
             Text(sections[selected].$3, style: const TextStyle(color: muted)),
+            if (!wide || defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS) const Padding(padding: EdgeInsets.only(top:8),child:Text('Read-only dashboard. Use a computer to make changes.')),
             const SizedBox(height: 16),
             Wrap(spacing: 8, runSpacing: 8, children: [
               OutlinedButton.icon(onPressed: state.loading ? null :
