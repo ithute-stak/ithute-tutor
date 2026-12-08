@@ -39,3 +39,22 @@ class AdmissionFoundationTests(unittest.TestCase):
             create_application(payload, db, SimpleNamespace(school_id=uuid4()))
         self.assertEqual(error.exception.status_code, 422)
         db.add.assert_not_called()
+
+    def test_link_requires_accepted_application(self):
+        from routes.admissions import AdmissionStudentLink, link_enrolled_student
+        db = MagicMock()
+        db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = SimpleNamespace(status="submitted", enrolled_student_id=None)
+        with self.assertRaises(HTTPException) as error:
+            link_enrolled_student(uuid4(), AdmissionStudentLink(student_id=uuid4()), db, SimpleNamespace(school_id=uuid4()))
+        self.assertEqual(error.exception.status_code, 409)
+        db.commit.assert_not_called()
+
+    def test_link_rejects_student_outside_active_school(self):
+        from routes.admissions import AdmissionStudentLink, link_enrolled_student
+        db = MagicMock()
+        db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = SimpleNamespace(status="accepted", enrolled_student_id=None)
+        db.query.return_value.join.return_value.filter.return_value.with_for_update.return_value.first.return_value = None
+        with self.assertRaises(HTTPException) as error:
+            link_enrolled_student(uuid4(), AdmissionStudentLink(student_id=uuid4()), db, SimpleNamespace(school_id=uuid4()))
+        self.assertEqual(error.exception.status_code, 404)
+        db.commit.assert_not_called()
