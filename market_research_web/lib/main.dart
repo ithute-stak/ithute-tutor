@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
+import 'welcome.dart';
 import 'course_detail.dart';
 import 'course_settings.dart';
 import 'contact_panel.dart';
@@ -95,7 +96,9 @@ class TutorApp extends StatelessWidget {
             ),
           ),
         ),
-        home: const ResearchPage(),
+        home: Uri.base.queryParameters['view'] == 'admin'
+            ? const ResearchPage()
+            : const FirstVisit(child: ResearchPage()),
       ),
     ),
   );
