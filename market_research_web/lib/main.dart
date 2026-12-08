@@ -67,6 +67,12 @@ class ResearchPage extends StatefulWidget {
 
 class _ResearchPageState extends State<ResearchPage> {
   bool admin = Uri.base.queryParameters['view'] == 'admin';
+  final surveyScroll = ScrollController();
+  @override
+  void dispose() {
+    surveyScroll.dispose();
+    super.dispose();
+  }
   @override
   void initState() {
     super.initState();
@@ -107,7 +113,13 @@ class _ResearchPageState extends State<ResearchPage> {
         const SizedBox(width: 8),
       ],
     ),
-    body: admin ? const SafeArea(child: Dashboard()) : SafeArea(
+    body: admin ? const SafeArea(child: Dashboard()) : BlocListener<ResearchBloc, ResearchState>(
+      listenWhen: (previous, current) => previous.step != current.step ||
+          (previous.status != current.status && current.status == ResearchStatus.success),
+      listener: (context, state) {
+        if (surveyScroll.hasClients) surveyScroll.jumpTo(0);
+      },
+      child: SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) {
           final wide = constraints.maxWidth >= 1000;
@@ -115,6 +127,7 @@ class _ResearchPageState extends State<ResearchPage> {
               ? Duration.zero
               : const Duration(milliseconds: 300);
           return SingleChildScrollView(
+            controller: surveyScroll,
             padding: EdgeInsets.symmetric(
               horizontal: constraints.maxWidth < 480 ? 14 : 28,
               vertical: 24,
@@ -130,6 +143,12 @@ class _ResearchPageState extends State<ResearchPage> {
                           key: const ValueKey('survey'),
                           builder: (context, state) {
                             final form = SurveyPanel(state: state);
+                            if (state.step != 0 || state.status == ResearchStatus.success) {
+                              return Center(child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 760),
+                                child: form,
+                              ));
+                            }
                             return wide
                                 ? Row(
                                     crossAxisAlignment:
@@ -160,6 +179,7 @@ class _ResearchPageState extends State<ResearchPage> {
           );
         },
       ),
+    ),
     ),
   );
 }
