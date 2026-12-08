@@ -50,6 +50,16 @@ class TutorApp extends StatelessWidget {
             surface: Colors.white,
           ),
           scaffoldBackgroundColor: canvas,
+          appBarTheme: const AppBarTheme(
+            backgroundColor: ink,
+            foregroundColor: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            iconTheme: IconThemeData(color: Colors.white),
+            actionsIconTheme: IconThemeData(color: Colors.white),
+            titleTextStyle: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800),
+          ),
           inputDecorationTheme: InputDecorationTheme(
             filled: true,
             fillColor: const Color(0xfff8fbfa),
@@ -130,24 +140,24 @@ class _ResearchPageState extends State<ResearchPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      backgroundColor: Colors.white,
-      surfaceTintColor: Colors.white,
       titleSpacing: 16,
+      flexibleSpace: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: [ink, Color(0xff12665e)]))),
       title: const Row(
         children: [
-          Icon(Icons.school_rounded, color: teal),
+          Icon(Icons.school_rounded, color: Color(0xffb9f4e1)),
           SizedBox(width: 10),
           Flexible(
             child: Text(
               'Ithute School',
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontWeight: FontWeight.w800, color: ink),
+              style: TextStyle(fontWeight: FontWeight.w800, color: Colors.white),
             ),
           ),
         ],
       ),
       actions: [
         TextButton.icon(
+          style: TextButton.styleFrom(foregroundColor: Colors.white, backgroundColor: Colors.white12),
           onPressed: () {
             setState(() => admin = !admin);
             if (admin) context.read<DashboardCubit>().refresh();
