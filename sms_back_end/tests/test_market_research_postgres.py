@@ -175,6 +175,21 @@ class ResearchPostgresTests(unittest.TestCase):
         directory = self.client.get("/market-research/contacts").json()
         self.assertEqual(directory["total"], 1)
         self.assertEqual(directory["items"][0]["phone"], "+26612345678")
+        for params, expected in [
+            ({"q": "test STUDENT"}, 1),
+            ({"q": "12345678"}, 1),
+            ({"q": "%"}, 0),
+            ({"district": self.payload["district"]}, 1),
+            ({"district": "Unknown"}, 0),
+            ({"q": "missing", "district": self.payload["district"]}, 0),
+        ]:
+            filtered = self.client.get("/market-research/contacts", params=params)
+            self.assertEqual(filtered.status_code, 200)
+            self.assertEqual(filtered.json()["total"], expected)
+            self.assertEqual(len(filtered.json()["items"]), expected)
+        paged = self.client.get("/market-research/contacts", params={"q": "test", "offset": 1}).json()
+        self.assertEqual(paged["total"], 1)
+        self.assertEqual(paged["items"], [])
         self.assertEqual(self.client.get("/market-research/summary").json()["contact_opt_ins"], 1)
         pdf = self.client.get("/market-research/reports/pdf")
         self.assertEqual(pdf.status_code, 200)

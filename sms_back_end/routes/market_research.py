@@ -88,13 +88,17 @@ def opt_in(request: Request, payload: ContactOptIn, db: Session = Depends(get_db
 
 
 @router.get("/contacts", dependencies=[Depends(require_research_admin)])
-def contacts(response: Response, db: Session = Depends(get_db), limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+def contacts(response: Response, db: Session = Depends(get_db), limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
+             q: str = Query("", max_length=120), district: str = Query("", max_length=100)):
     response.headers["Cache-Control"] = "no-store"
+    params = {"limit": limit, "offset": offset, "q": q.strip().lower(), "district": district.strip()}
+    source = """ FROM ithute_market_research_contacts c JOIN ithute_market_research r ON r.id=c.response_id
+      WHERE (:q = '' OR strpos(lower(c.full_name), :q) > 0 OR strpos(c.phone, :q) > 0)
+        AND (:district = '' OR r.answers->>'district' = :district)"""
     rows = db.execute(text("""SELECT c.response_id, c.full_name, c.phone, c.created_at,
-      r.answers->>'district' AS district, r.answers->>'campus' AS campus
-      FROM ithute_market_research_contacts c JOIN ithute_market_research r ON r.id=c.response_id
-      ORDER BY c.created_at DESC, c.response_id LIMIT :limit OFFSET :offset"""), {"limit": limit, "offset": offset}).mappings().all()
-    return {"items": [dict(row) for row in rows], "total": db.execute(text("SELECT count(*) FROM ithute_market_research_contacts")).scalar_one()}
+      r.answers->>'district' AS district, r.answers->>'campus' AS campus""" + source +
+      " ORDER BY c.created_at DESC, c.response_id LIMIT :limit OFFSET :offset"), params).mappings().all()
+    return {"items": [dict(row) for row in rows], "total": db.execute(text("SELECT count(*)" + source), params).scalar_one()}
 
 
 @router.delete("/contacts/{response_id}", dependencies=[Depends(require_research_admin)], status_code=204)
