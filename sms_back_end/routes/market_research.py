@@ -201,3 +201,7 @@ def create_course(payload: CourseEdit, request: Request, db: Session = Depends(g
 def edit_course(key: str, payload: CourseEdit, request: Request, db: Session = Depends(get_db)):
     same_origin(request)
     return save_course(db,payload,key)
+
+
+from routes.public_registration import router as registration_router
+router.include_router(registration_router)
