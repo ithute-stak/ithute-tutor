@@ -6,6 +6,7 @@ import 'welcome.dart';
 import 'course_detail.dart';
 import 'course_settings.dart';
 import 'intake_settings.dart';
+import 'registration.dart';
 import 'contact_panel.dart';
 import 'campus_ranking.dart';
 import 'site_assessment.dart';
@@ -107,7 +108,9 @@ class TutorApp extends StatelessWidget {
             ),
           ),
         ),
-        home: Uri.base.queryParameters['view'] == 'admin'
+        home: Uri.base.queryParameters['view'] == 'registration'
+            ? const RegistrationPage()
+            : Uri.base.queryParameters['view'] == 'admin'
             ? const ResearchPage()
             : const FirstVisit(child: ResearchPage()),
       ),
@@ -157,6 +160,10 @@ class _ResearchPageState extends State<ResearchPage> {
         ],
       ),
       actions: [
+        if (!admin) TextButton(
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RegistrationPage())),
+          child: const Text('Apply', style: TextStyle(color: Colors.white)),
+        ),
         TextButton.icon(
           style: TextButton.styleFrom(foregroundColor: Colors.white, backgroundColor: Colors.white12),
           onPressed: () {
