@@ -5,6 +5,7 @@ import 'research_bloc.dart';
 import 'welcome.dart';
 import 'course_detail.dart';
 import 'course_settings.dart';
+import 'intake_settings.dart';
 import 'contact_panel.dart';
 import 'campus_ranking.dart';
 import 'site_assessment.dart';
@@ -885,6 +886,7 @@ class _DashboardState extends State<Dashboard> {
     ('Contacts', Icons.contacts_outlined, 'Consenting prospective students'),
     ('Reports', Icons.description_outlined, 'Download research reports'),
     ('Survey Settings', Icons.settings_outlined, 'Manage course selections and learning topics'),
+    ('Course Intakes', Icons.calendar_month_outlined, 'Manage formal registration periods and tuition'),
   ];
   @override
   void dispose() {
@@ -989,6 +991,8 @@ class _DashboardState extends State<Dashboard> {
         return const ContactDirectory();
       case 7:
         return const CourseSettings();
+      case 8:
+        return const IntakeSettings();
       default:
         return Wrap(spacing: 12, runSpacing: 8, children: [
                   for (final kind in ['pdf', 'xlsx'])
@@ -1041,7 +1045,7 @@ class _DashboardState extends State<Dashboard> {
                 label: const Text('Account / sign out')),
             ]),
             const SizedBox(height: 12),
-            if (selected != 5 && selected != 7) ...[filters(context,state), const SizedBox(height:12)],
+            if (selected != 5 && selected < 7) ...[filters(context,state), const SizedBox(height:12)],
             if (selected == 4) const Text('Demand charts use selected filters; site assessments and campus recommendations use all-time data.'),
             if (state.loading) const LinearProgressIndicator(),
             if (state.error != null) Padding(padding: const EdgeInsets.all(12), child: Text(state.error!)),
