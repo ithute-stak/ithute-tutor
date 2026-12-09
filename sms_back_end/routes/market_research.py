@@ -205,3 +205,6 @@ def edit_course(key: str, payload: CourseEdit, request: Request, db: Session = D
 
 from routes.public_registration import router as registration_router
 router.include_router(registration_router)
+
+from routes.registration_admin import router as registration_admin_router
+router.include_router(registration_admin_router, dependencies=[Depends(require_research_admin)])
