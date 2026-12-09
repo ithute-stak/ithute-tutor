@@ -14,6 +14,7 @@ import 'district_heatmap.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'core/theme/ithute_theme.dart';
+import 'core/layout/admin_sidebar.dart';
 export 'core/theme/ithute_theme.dart';
 
 void main() => runApp(const TutorApp());
@@ -998,13 +999,7 @@ class _DashboardState extends State<Dashboard> {
       ]);
       if (!wide) return content;
       return Row(children: [
-        NavigationRail(
-          extended: true, minExtendedWidth: 224,
-          selectedIndex: selected, onDestinationSelected: select,
-          backgroundColor: Colors.white,
-          destinations: [for (final item in sections)
-            NavigationRailDestination(icon: Icon(item.$2), label: Text(item.$1))],
-        ),
+        AdminSidebar(sections: sections, selected: selected, onSelected: select),
         const VerticalDivider(width: 1),
         Expanded(child: content),
       ]);
