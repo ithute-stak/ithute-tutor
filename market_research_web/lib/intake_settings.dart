@@ -116,7 +116,7 @@ class _IntakeEditorState extends State<_IntakeEditor> {
   Widget build(BuildContext context)=>AlertDialog(
     title:Text(widget.item==null?'New intake':'Edit intake'),
     content:SizedBox(width:520,child:SingleChildScrollView(child:Form(key:form,child:Column(mainAxisSize:MainAxisSize.min,children:[
-      DropdownButtonFormField<String>(value:course,isExpanded:true,decoration:const InputDecoration(labelText:'Course'),items:[
+      DropdownButtonFormField<String>(initialValue:course,isExpanded:true,decoration:const InputDecoration(labelText:'Course'),items:[
         for(final c in widget.courses) DropdownMenuItem(value:c['key'].toString(),child:Text(c['label'].toString())),
       ],onChanged:widget.item!=null?null:(v)=>setState(()=>course=v),validator:(v)=>v==null?'Select a course':null),
       const SizedBox(height:12),
