@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'shared/widgets/tutor_brand.dart';
 
 class FirstVisit extends StatefulWidget {
   const FirstVisit({super.key, required this.child});
@@ -50,7 +51,7 @@ class _FirstVisitState extends State<FirstVisit> {
         backgroundColor: const Color(0xff102c35),
         foregroundColor: Colors.white,
         flexibleSpace: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: [Color(0xff102c35), Color(0xff12665e)]))),
-        title: const Row(children: [Icon(Icons.school_rounded, color: Color(0xffb9f4e1)), SizedBox(width: 10), Flexible(child: Text('Ithute School', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)))]),
+        title: const TutorBrand(),
         actions: [TextButton(onPressed: finishing ? null : finish, style: TextButton.styleFrom(foregroundColor: Colors.white), child: const Text('Skip')), const SizedBox(width: 8)],
       ),
       body: SafeArea(child: LayoutBuilder(builder: (context, constraints) {

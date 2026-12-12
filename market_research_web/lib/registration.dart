@@ -7,6 +7,7 @@ import 'research_bloc.dart';
 import 'core/theme/ithute_theme.dart';
 import 'features/registration/registration_widgets.dart';
 import 'shared/widgets/panel.dart';
+import 'shared/widgets/tutor_brand.dart';
 
 String registrationKey() {
   final random = Random.secure();
@@ -113,7 +114,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Ithute School'),
+      title: const TutorBrand(),
       flexibleSpace: const DecoratedBox(
         decoration: BoxDecoration(
           gradient: LinearGradient(colors: [ink, Color(0xff12665e)]),

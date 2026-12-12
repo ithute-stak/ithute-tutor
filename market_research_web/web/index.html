@@ -4,48 +4,28 @@
   <base href="$FLUTTER_BASE_HREF">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#092e38">
   <meta name="description" content="Help shape Ithute School in Lesotho.">
-  <title>Ithute School | Shape your future</title>
-  <style>
-    body { margin: 0; font-family: system-ui, sans-serif; }
-    #startup { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; background: #f5f8fc; color: #17324d; text-align: center; padding: 24px; }
-    #startup h1 { font-size: 26px; margin: 16px 0 8px; }
-    #startup p { color: #475569; max-width: 320px; }
-    .spinner { width: 40px; height: 40px; margin: auto; border: 4px solid #dbe5ef; border-top-color: #176b78; border-radius: 50%; animation: spin .9s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
-    #retry { padding: 12px 24px; border: 0; border-radius: 8px; background: #176b78; color: white; font: inherit; cursor: pointer; }
-  </style>
+  <title>Ithute Tutor</title>
+  <link rel="icon" type="image/svg+xml" href="brand/ithute-tutor.svg">
+  <link rel="stylesheet" href="brand/identity.css">
+  <link rel="stylesheet" href="brand/startup.css">
+  <noscript><style>#startup-message, .track { display: none; }</style></noscript>
 </head>
 <body>
-  <div id="startup"><div role="status" aria-live="polite">
-    <div class="spinner" aria-hidden="true"></div>
-    <h1>Ithute School</h1>
-    <p id="startup-message">Preparing your learning journey…</p>
-    <button id="retry" hidden onclick="location.reload()">Try again</button>
-    <noscript>Please enable JavaScript to use this portal.</noscript>
-  </div></div>
-  <script>
-    (function () {
-      if ("serviceWorker" in navigator) {
-        navigator.serviceWorker.getRegistrations().then(registrations => Promise.all(registrations.filter(r => new URL(r.scope).pathname === "/research/").map(r => r.unregister()))).catch(() => {});
-      }
-      const startup = document.getElementById('startup');
-      const message = document.getElementById('startup-message');
-      const retry = document.getElementById('retry');
-      function delayed() {
-        if (!startup.isConnected) return;
-        message.textContent = 'This is taking longer than expected. Please check your connection or try again.';
-        retry.hidden = false;
-      }
-      const timer = setTimeout(delayed, 20000);
-      window.addEventListener('flutter-first-frame', function () {
-        clearTimeout(timer);
-        startup.remove();
-      }, {once: true});
-      window.addEventListener('ithute-startup-error', delayed);
-    })();
-  </script>
-  <script src="flutter_bootstrap.js?v=20261208-welcome1" async onerror="window.dispatchEvent(new Event('ithute-startup-error'))"></script>
+  <div id="startup" class="tutor-stage">
+    <div>
+      <h1 class="tutor-brand">
+        <img src="brand/ithute-tutor.svg" width="160" height="160" alt="" fetchpriority="high">
+        <strong>Ithute <span>Tutor</span></strong>
+      </h1>
+      <div class="track" aria-hidden="true"></div>
+      <p id="startup-message" role="status" aria-live="polite">Opening the school survey…</p>
+      <button id="retry" type="button" hidden>Try again</button>
+      <noscript>Enable JavaScript to open Ithute Tutor.</noscript>
+    </div>
+  </div>
+  <script src="brand/startup.js"></script>
+  <script src="flutter_bootstrap.js?v=20261212-tutor" async onerror="window.dispatchEvent(new Event('ithute-startup-error'))"></script>
 </body>
 </html>

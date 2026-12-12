@@ -26,7 +26,7 @@ void main() {
       );
       await tester.pumpWidget(TutorApp(repository: repo));
       await tester.pumpAndSettle();
-      expect(find.text('Ithute School'), findsOneWidget);
+      expect(find.text('Ithute Tutor', findRichText: true), findsOneWidget);
       expect(find.text('Shape your future with Ithute.'), findsOneWidget);
       expect(tester.takeException(), isNull);
       final bloc = tester.element(find.byType(SurveyPanel)).read<ResearchBloc>();

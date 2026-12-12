@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" role="img" aria-label="Ithute Tutor">
+  <title>Ithute Tutor</title>
+  <defs>
+    <linearGradient id="left" x2=".85" y2="1">
+      <stop stop-color="#e2fffa"/>
+      <stop offset="1" stop-color="#83f4d5"/>
+    </linearGradient>
+    <linearGradient id="right" x1=".9" x2=".2" y2="1">
+      <stop stop-color="#52efc3"/>
+      <stop offset="1" stop-color="#0eb6ac"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".6" y2="1">
+      <stop stop-color="#ffe6a1"/>
+      <stop offset="1" stop-color="#ffb648"/>
+    </linearGradient>
+  </defs>
+  <!-- The cap and learner share the book's centre line. -->
+  <path fill="url(#gold)" d="M115 30h5v13l3 7a2 2 0 0 1-2 3h-7a2 2 0 0 1-2-3l3-7Z"/>
+  <path fill="url(#left)" d="M77 11a9 9 0 0 1 6 0l42 15q4 1.5 0 3L83 44a9 9 0 0 1-6 0L35 29q-4-1.5 0-3Z"/>
+  <circle cx="80" cy="65" r="15.5" fill="url(#gold)"/>
+  <path fill="url(#left)" d="M22 57q0-5 5-4c16 4 31 13 43 29q6 8 6 18v35c-13-17-29-27-50-31q-4-1-4-5Z"/>
+  <path fill="url(#right)" d="M138 57q0-5-5-4c-16 4-31 13-43 29q-6 8-6 18v35c13-17 29-27 50-31q4-1 4-5Z"/>
+  <path fill="url(#right)" d="M15 73v37c22 3 43 14 57 34-19-13-39-20-63-21q-5 0-5-5V75q0-5 5-4Z"/>
+  <path fill="url(#left)" d="M145 73v37c-22 3-43 14-57 34 19-13 39-20 63-21q5 0 5-5V75q0-5-5-4Z"/>
+</svg>

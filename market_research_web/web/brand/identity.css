@@ -1,0 +1,56 @@
+@font-face {
+  font-family: "DM Sans";
+  font-weight: 400;
+  font-display: swap;
+  src: url("../admin/dm-sans-400.woff") format("woff");
+}
+@font-face {
+  font-family: "DM Sans";
+  font-weight: 700;
+  font-display: swap;
+  src: url("../admin/dm-sans-700.woff") format("woff");
+}
+
+/* The same book, wordmark and page curves frame both entry points. */
+.tutor-stage {
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  overflow: hidden;
+  color: #f8fffe;
+  background:
+    radial-gradient(ellipse at 50% 42%, #137b7877, transparent 51%),
+    linear-gradient(145deg, #0c4d51 0%, #092e38 43%, #062833 66%, #085854);
+  font-family: "DM Sans", system-ui, sans-serif;
+}
+.tutor-stage::before, .tutor-stage::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  width: 110%;
+  height: 95%;
+  border-radius: 50%;
+  background: repeating-radial-gradient(ellipse closest-side, transparent 0 3%, #7efbe235 3.05% 3.15%, transparent 3.2% 3.35%);
+  mask-image: radial-gradient(ellipse closest-side, transparent 45%, black 95%);
+}
+.tutor-stage::before { top: -56%; right: -46%; transform: rotate(28deg); }
+.tutor-stage::after { bottom: -56%; left: -46%; transform: rotate(28deg); }
+.tutor-brand {
+  display: flex;
+  flex-direction: column;
+  gap: .34em;
+  align-items: center;
+  font-size: clamp(2.35rem, 5.5vw, 4.5rem);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -.06em;
+  white-space: nowrap;
+}
+.tutor-brand img {
+  width: 2.65em;
+  height: 2.65em;
+  filter: drop-shadow(0 10px 25px #000f193b);
+}
+.tutor-brand strong { font-weight: inherit; }
+.tutor-brand span { color: #71edcf; }

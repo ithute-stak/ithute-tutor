@@ -4,6 +4,7 @@ import '../../core/theme/ithute_theme.dart';
 import '../../research_bloc.dart';
 import '../../registration.dart';
 import '../dashboard/dashboard_page.dart';
+import '../../shared/widgets/tutor_brand.dart';
 import 'survey_panel.dart';
 import 'hero_panel.dart';
 
@@ -41,22 +42,7 @@ class _ResearchPageState extends State<ResearchPage> {
           gradient: LinearGradient(colors: [ink, Color(0xff12665e)]),
         ),
       ),
-      title: const Row(
-        children: [
-          Icon(Icons.school_rounded, color: Color(0xffb9f4e1)),
-          SizedBox(width: 10),
-          Flexible(
-            child: Text(
-              'Ithute School',
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                color: Colors.white,
-              ),
-            ),
-          ),
-        ],
-      ),
+      title: const TutorBrand(),
       actions: [
         if (!admin)
           TextButton(
