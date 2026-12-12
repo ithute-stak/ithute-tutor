@@ -208,3 +208,6 @@ router.include_router(registration_router)
 
 from routes.registration_admin import router as registration_admin_router
 router.include_router(registration_admin_router, dependencies=[Depends(require_research_admin)])
+
+from routes.registration_review import review_router
+router.include_router(review_router(require_research_admin))
