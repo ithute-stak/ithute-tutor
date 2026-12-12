@@ -32,8 +32,9 @@ class TutorBrand extends StatelessWidget {
           style: TextStyle(
             color: Colors.white,
             fontSize: 20,
+            fontFamily: 'DM Sans',
             letterSpacing: -.6,
-            fontWeight: FontWeight.w800,
+            fontWeight: FontWeight.w700,
           ),
         ),
       ],
