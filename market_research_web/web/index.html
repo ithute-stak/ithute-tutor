@@ -25,7 +25,7 @@
       <noscript>Enable JavaScript to open Ithute Tutor.</noscript>
     </div>
   </div>
-  <script src="brand/startup.js"></script>
+  <script src="brand/startup.js" onerror="window.addEventListener('flutter-first-frame', () => document.getElementById('startup')?.remove(), {once:true})"></script>
   <script src="flutter_bootstrap.js?v=20261212-tutor" async onerror="window.dispatchEvent(new Event('ithute-startup-error'))"></script>
 </body>
 </html>

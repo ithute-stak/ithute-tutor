@@ -8,6 +8,7 @@ body { margin: 0; }
   text-align: center;
   overflow-y: auto;
 }
+#startup::before, #startup::after { position: fixed; }
 #startup h1 { margin: 0; }
 #startup-message, #startup noscript {
   color: #cae7e5;

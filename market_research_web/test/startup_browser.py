@@ -43,6 +43,7 @@ def run(browser):
         expect(page.get_by_role("status")).to_contain_text(message)
         assert page.evaluate("document.querySelector('.tutor-brand img').naturalWidth > 0")
         assert page.evaluate("document.querySelector('#startup').scrollWidth <= innerWidth")
+        assert page.evaluate("document.querySelector('#startup').scrollHeight <= innerHeight")
         if folder := os.environ.get("SCREENSHOT_DIR"):
             page.screenshot(path=Path(folder) / f"startup-{width}.jpg", type="jpeg", quality=84)
         page.evaluate("window.dispatchEvent(new Event('flutter-first-frame'))")
