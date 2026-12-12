@@ -2,7 +2,10 @@
 import os
 import unittest
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from routes.public_registration import limiter as registration_limiter
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -41,6 +44,12 @@ class ResearchPostgresTests(unittest.TestCase):
         spec = spec_from_file_location("catalog_migration", Path(__file__).resolve().parents[1] / "alembic/versions/market20261208_catalog.py")
         cls.catalog_migration = module_from_spec(spec)
         spec.loader.exec_module(cls.catalog_migration)
+        cls.registration_migrations = []
+        for name in ("market20261209_registration", "market20261212_review"):
+            spec = spec_from_file_location(name, Path(__file__).resolve().parents[1] / f"alembic/versions/{name}.py")
+            migration = module_from_spec(spec)
+            spec.loader.exec_module(migration)
+            cls.registration_migrations.append(migration)
         cls.engine = create_engine(os.environ["RESEARCH_TEST_DATABASE_URL"])
         with cls.engine.begin() as conn:
             # Refuse to touch an existing table; this database must be disposable.
@@ -52,11 +61,15 @@ class ResearchPostgresTests(unittest.TestCase):
                 cls.sites_migration.upgrade()
                 cls.admin_migration.upgrade()
                 cls.catalog_migration.upgrade()
+                for migration in cls.registration_migrations:
+                    migration.upgrade()
 
     @classmethod
     def tearDownClass(cls):
         with cls.engine.begin() as conn:
             with Operations.context(MigrationContext.configure(conn)):
+                for migration in reversed(cls.registration_migrations):
+                    migration.downgrade()
                 cls.catalog_migration.downgrade()
                 cls.admin_migration.downgrade()
                 cls.sites_migration.downgrade()
@@ -66,10 +79,14 @@ class ResearchPostgresTests(unittest.TestCase):
 
     def setUp(self):
         with self.engine.begin() as conn:
+            conn.execute(text("DELETE FROM ithute_registration_history"))
+            conn.execute(text("DELETE FROM ithute_registration_applications"))
+            conn.execute(text("DELETE FROM ithute_registration_intakes"))
             conn.execute(text("DELETE FROM ithute_market_research"))
             conn.execute(text("DELETE FROM ithute_market_sites"))
         limiter.reset()
         admin_limiter.reset()
+        registration_limiter.reset()
         with self.engine.begin() as conn:
             conn.execute(text("DELETE FROM ithute_research_admins"))
         self.central = patch("routes.market_research.central_research_user", wraps=__import__("routes.market_research", fromlist=["central_research_user"]).central_research_user).start()
@@ -89,6 +106,110 @@ class ResearchPostgresTests(unittest.TestCase):
     def count(self):
         with self.engine.connect() as conn:
             return conn.execute(text("SELECT count(*) FROM ithute_market_research")).scalar_one()
+
+    reg = "/market-research/registration"
+    queue = reg + "/admin/applications"
+    origin = {"Origin": "https://tutor.ithute.co.ls"}
+
+    def create_intake(self, capacity=2):
+        self.central.return_value = SimpleNamespace(role="super_admin", email="reviewer@example.test")
+        response = self.client.post(self.reg + "/admin/intakes", headers=self.origin, json={
+            "course_key": "AI", "label": "Autumn", "capacity": capacity, "tuition_maloti": "350",
+            "opens_at": "2020-01-01T00:00:00Z", "closes_at": "2099-01-01T00:00:00Z",
+            "applications_open": True})
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()["id"]
+
+    def apply(self, intake, first="Kea", phone="50000001"):
+        key = str(uuid4())
+        response = self.client.post(self.reg + "/applications", headers={"Idempotency-Key": key},
+            json={"intake_id": intake, "first_name": first, "last_name": "Test",
+                  "phone": phone, "adult": True, "consent": True})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["reference"], key)
+        return key
+
+    def decide(self, key, status, revision=0, **extra):
+        return self.client.post(f"{self.queue}/{key}/decision", headers=self.origin,
+            json={"status": status, "revision": revision, **extra})
+
+    def test_application_review_permissions_and_history(self):
+        self.assertEqual(self.client.get(self.queue).status_code, 401)
+        key = self.apply(self.create_intake())
+        url = f"{self.queue}/{key}"
+        self.central.return_value = SimpleNamespace(role="teacher")
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.decide(key, "rejected").status_code, 403)
+        self.central.return_value = SimpleNamespace(role="super_admin", email="reviewer@example.test")
+        body = {"status": "accepted", "revision": 0}
+        self.assertEqual(self.client.post(url+"/decision", json=body).status_code, 403)
+        self.assertEqual(self.client.post(url+"/decision", headers={**self.origin, "User-Agent": "iPhone"},
+                                         json=body).status_code, 403)
+        self.assertEqual(self.decide(key, "withdrawn").status_code, 409)
+        self.assertEqual(self.decide(key, "accepted", reviewer="someone").status_code, 422)
+        self.assertEqual(self.decide(key, "under_review").status_code, 200)
+        self.assertEqual(self.decide(key, "rejected").status_code, 409)
+        self.assertEqual(self.decide(key, "rejected", 1, note="  Wrong intake  ").status_code, 200)
+        self.assertEqual(self.decide(key, "accepted", 2).status_code, 409)
+        result = self.client.get(url, headers={"User-Agent": "iPhone"})
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        item = result.json()
+        self.assertEqual(item["revision"], 2)
+        self.assertEqual(item["phone"], "50000001")
+        self.assertEqual(item["actions"], ["under_review"])
+        self.assertEqual([h["status"] for h in item["history"]], ["rejected", "under_review"])
+        self.assertEqual(item["history"][0]["note"], "Wrong intake")
+        self.assertEqual(item["history"][0]["reviewer"], "reviewer@example.test")
+        self.assertEqual(self.count(), 0)
+
+    def test_queue_search_duplicates_and_capacity_floor(self):
+        intake = self.create_intake()
+        first = self.apply(intake)
+        duplicate = self.apply(intake, "KEA", "+26650000001")
+        sibling = self.apply(intake, "Mpho")
+        other = self.apply(self.create_intake())
+        self.assertEqual(self.decide(first, "accepted").status_code, 200)
+        self.assertEqual(self.decide(duplicate, "accepted").status_code, 409)
+        self.assertEqual(self.client.get(f"{self.queue}/{duplicate}").json()["history"], [])
+        self.assertEqual(self.decide(sibling, "accepted").status_code, 200)
+        self.assertEqual(self.decide(other, "accepted").status_code, 200)
+        for capacity in (None, 1):
+            result = self.client.put(f"{self.reg}/admin/intakes/{intake}", headers=self.origin,
+                json={"course_key": "AI", "label": "Autumn", "capacity": capacity})
+            self.assertEqual(result.status_code, 409)
+        for term, expected in (("kea TEST", 2), (sibling, 1), ("50000001", 3), ("%", 0)):
+            response = self.client.get(self.queue, params={"q": term, "intake_id": intake})
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(response.json()["total"], expected)
+        page = self.client.get(self.queue, params={"intake_id": intake, "status": "accepted",
+                                                  "limit": 1, "offset": 1}).json()
+        self.assertEqual(page["total"], 2)
+        self.assertEqual(page["counts"]["submitted"], 1)
+        self.assertEqual(page["items"][0]["id"], sibling)
+        self.assertNotIn("phone", page["items"][0])
+        self.assertEqual(self.client.get(self.queue, params={"status": "bogus"}).status_code, 422)
+
+    def test_concurrent_last_place_and_waitlist_promotion(self):
+        intake = self.create_intake(1)
+        keys = [self.apply(intake, name) for name in ("Mpho", "Kea")]
+        barrier = Barrier(2)
+
+        def accept(key):
+            barrier.wait(timeout=10)
+            return self.decide(key, "accepted").status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(accept, keys))
+        self.assertEqual(sorted(results), [200, 409])
+        winner, waiting = keys[results.index(200)], keys[results.index(409)]
+        self.assertEqual(self.decide(waiting, "waitlisted").status_code, 200)
+        self.assertEqual(self.decide(waiting, "accepted", 1).status_code, 409)
+        self.assertEqual(self.decide(winner, "withdrawn", 1).status_code, 200)
+        self.assertEqual(self.decide(waiting, "accepted", 1).status_code, 200)
+        final = self.client.get(self.queue).json()
+        self.assertEqual(final["intakes"][0]["accepted"], 1)
+        self.assertEqual(final["counts"]["withdrawn"], 1)
+        self.assertEqual(final["counts"]["accepted"], 1)
 
     def test_public_options_and_durable_submission(self):
         self.assertEqual(len(self.client.get("/market-research/options").json()["districts"]), 10)

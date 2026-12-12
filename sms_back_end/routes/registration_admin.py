@@ -58,6 +58,10 @@ def save_intake(db, payload: IntakeEdit, intake_id: UUID | None = None):
             raise HTTPException(404, "Intake not found")
         if current[0] != payload.course_key:
             raise HTTPException(409, "An intake's course cannot be changed")
+        occupied = db.execute(text("""SELECT count(*) FROM ithute_registration_applications
+            WHERE intake_id=:id AND status='accepted'"""), values).scalar_one()
+        if occupied and (payload.capacity is None or payload.capacity < occupied):
+            raise HTTPException(409, f"Capacity cannot be less than {occupied} accepted places.")
         db.execute(text("""UPDATE ithute_registration_intakes SET label=:label,
             applications_open=:applications_open,opens_at=:opens_at,closes_at=:closes_at,
             capacity=:capacity,tuition_maloti=:tuition_maloti WHERE id=:id"""), values)

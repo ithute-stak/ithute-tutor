@@ -48,6 +48,13 @@ class _IntakeSettingsState extends State<IntakeSettings> {
         : repo.client.put(repo.endpoint('registration/admin/intakes/${item['id']}'), headers: headers, body: body))
         .timeout(const Duration(seconds:20));
       if (response.statusCode != 200 && response.statusCode != 201) {
+        if (response.statusCode == 409 && mounted) {
+          setState(() {
+            busy = false;
+            error = 'Check the intake. Capacity must cover all accepted places.';
+          });
+          return;
+        }
         throw ResearchFailure(response.statusCode);
       }
       if (mounted) await load();

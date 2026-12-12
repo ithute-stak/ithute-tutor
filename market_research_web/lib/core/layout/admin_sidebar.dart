@@ -32,13 +32,13 @@ class AdminSidebar extends StatelessWidget {
           ),
         ),
         for (var i = 0; i < sections.length; i++) ...[
-          if (i == 1 || i == 7 || i == 8)
+          if (i == 1 || i == 3 || i == 9)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 20, 12, 8),
               child: Text(
-                i == 1
+                i == 3
                     ? 'RESEARCH & INSIGHTS'
-                    : i == 7
+                    : i == 9
                     ? 'CONFIGURATION'
                     : 'ADMISSIONS',
                 style: const TextStyle(
