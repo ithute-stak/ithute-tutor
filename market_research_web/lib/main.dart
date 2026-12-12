@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
+import 'features/dashboard/dashboard_bloc.dart';
 import 'welcome.dart';
 import 'registration.dart';
 import 'core/theme/ithute_theme.dart';
@@ -33,8 +34,11 @@ class TutorApp extends StatelessWidget {
           },
         ),
         BlocProvider(
-          create: (context) =>
-              DashboardCubit(context.read<ResearchRepository>()),
+          create: (context) {
+            final bloc=DashboardBloc(context.read<ResearchRepository>());
+            if(Uri.base.queryParameters['view']=='admin')bloc.add(const DashboardOpened());
+            return bloc;
+          },
         ),
       ],
       child: MaterialApp(

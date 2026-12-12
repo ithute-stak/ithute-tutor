@@ -133,46 +133,55 @@ String reviewError(Object error) {
   return 'Could not confirm the latest application data. Refresh before trying again.';
 }
 
+sealed class QueueEvent { const QueueEvent(); }
+class QueueRequested extends QueueEvent {
+  const QueueRequested([this.offset]);
+  final int? offset;
+}
+class QueueFiltered extends QueueEvent {
+  const QueueFiltered({this.search,this.intakeId});
+  final String? search,intakeId;
+}
+class StatusSelected extends QueueEvent {
+  const StatusSelected(this.status);
+  final ApplicationStatus? status;
+}
+class QueueCleared extends QueueEvent { const QueueCleared(); }
+
 class QueueState {
-  const QueueState({this.page, this.loading = false, this.error});
+  const QueueState({this.page,this.loading=false,this.error,this.term='',this.intake='',this.status,this.offset=0});
   final QueuePage? page;
   final bool loading;
   final String? error;
+  final String term,intake;
+  final ApplicationStatus? status;
+  final int offset;
+  bool get filtered=>term.isNotEmpty||intake.isNotEmpty||status!=null;
 }
 
-/// A queue belongs to one open dashboard section. Leaving it drops applicant data.
-class ApplicationsCubit extends Cubit<QueueState> {
-  ApplicationsCubit(this.api) : super(const QueueState());
+/// The queue is scoped to the open section. Discard late replies from older searches.
+class ApplicationsBloc extends Bloc<QueueEvent,QueueState> {
+  ApplicationsBloc(this.api):super(const QueueState()) {
+    on<QueueEvent>(_load);
+  }
   final ApplicationApi api;
-  String term = '', intake = '';
-  ApplicationStatus? status;
-  int _request = 0;
-
-  Future<void> filter({String? search, String? intakeId}) {
-    term = search?.trim() ?? term;
-    intake = intakeId ?? intake;
-    return load(0);
-  }
-
-  Future<void> select(ApplicationStatus? value) {
-    status = value;
-    return load(0);
-  }
-
-  Future<void> clear() {
-    term = intake = '';
-    return select(null);
-  }
-
-  Future<void> load([int? offset]) async {
-    final request = ++_request;
-    final previous = state.page;
-    emit(QueueState(page: previous, loading: true));
-    try {
-      final page = await api.list(term, intake, status, offset ?? previous?.offset ?? 0);
-      if (!isClosed && request == _request) emit(QueueState(page: page));
-    } catch (error) {
-      if (!isClosed && request == _request) emit(QueueState(error: reviewError(error)));
+  int _generation=0;
+  Future<void> _load(QueueEvent event,Emitter<QueueState> emit) async{
+    final ticket=++_generation;
+    final clear=event is QueueCleared;
+    final term=clear?'':event is QueueFiltered?event.search?.trim()??state.term:state.term;
+    final intake=clear?'':event is QueueFiltered?event.intakeId??state.intake:state.intake;
+    final status=clear?null:event is StatusSelected?event.status:state.status;
+    final offset=event is QueueRequested?event.offset??state.offset:0;
+    QueueState next({QueuePage? page,bool loading=false,String? error})=>QueueState(
+      term:term,intake:intake,status:status,offset:page!=null&&!loading?page.offset:offset,
+      page:page,loading:loading,error:error);
+    emit(next(page:state.page,loading:true));
+    try{
+      final page=await api.list(term,intake,status,offset);
+      if(!emit.isDone && ticket==_generation)emit(next(page:page));
+    }catch(error){
+      if(!emit.isDone && ticket==_generation)emit(next(error:reviewError(error)));
     }
   }
 }

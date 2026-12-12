@@ -33,10 +33,25 @@ void main() {
       await tester.tap(find.text('Admin'));
       await tester.pumpAndSettle();
       expect(find.text('Total responses'), findsOneWidget);
+      final top=find.byType(AppBar);
+      final refresh=find.descendant(of:top,matching:find.byIcon(Icons.refresh_rounded));
+      expect(refresh,findsOneWidget);
+      expect(find.descendant(of:top,matching:find.byIcon(Icons.manage_accounts_outlined)),findsOneWidget);
+      expect(find.text('Account / sign out'),width<760?findsNothing:findsOneWidget);
+      if(width>=900){
+        final initial=requests.length;
+        await tester.tap(find.byTooltip('Collapse sidebar'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Student Applications'),findsOneWidget);
+        expect(find.text('Student Applications'),findsNothing);
+        await tester.tap(find.byTooltip('Expand sidebar'));
+        await tester.pumpAndSettle();
+        expect(requests.length,initial);
+      }
       expect(find.text('Download PDF'), findsNothing);
       expect(requests.any((p) => p.endsWith('/contacts') || p.endsWith('/sites') || p.endsWith('/recommendations')), isFalse);
       if (width < 900) {
-        await tester.tap(find.byType(DropdownButtonFormField<int>));
+        await tester.tap(find.byTooltip('Open navigation'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Reports').last);
       } else {
@@ -48,7 +63,7 @@ void main() {
       expect(find.text('Total responses'), findsNothing);
       expect(requests.any((p) => p.endsWith('/applications')), isFalse);
       if (width < 900) {
-        await tester.tap(find.byType(DropdownButtonFormField<int>));
+        await tester.tap(find.byTooltip('Open navigation'));
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text('Student Applications').last);
         await tester.pumpAndSettle();
@@ -58,6 +73,12 @@ void main() {
       expect(find.text('No applications yet'), findsOneWidget);
       expect(find.text('Research district'), findsNothing);
       expect(requests.last, endsWith('/registration/admin/applications'));
+      final count=requests.length;
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(requests.length,count+1);
+      expect(requests.last,endsWith('/registration/admin/applications'));
+      expect(find.byTooltip('Refresh applications'),findsNothing);
       expect(tester.takeException(), isNull);
     });
   }

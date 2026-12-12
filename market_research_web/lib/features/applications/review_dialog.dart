@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../core/theme/ithute_theme.dart';
 import 'application_data.dart';
+import 'review_bloc.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'review_widgets.dart';
 
 bool canMakeDecision(BuildContext context) =>
@@ -18,33 +20,22 @@ class ReviewDialog extends StatefulWidget {
 }
 
 class _ReviewDialogState extends State<ReviewDialog> {
-  late Future<ReviewDetails> details;
-  bool saving = false;
-  String? failure;
-  ApplicationStatus? selected;
-  final note = TextEditingController();
-
+  late final ReviewBloc bloc=ReviewBloc(widget.api,widget.id)..add(const ReviewRequested());
+  final note=TextEditingController();
   @override
-  void initState() {
-    super.initState();
-    details = widget.api.details(widget.id);
-  }
-
-  @override
-  void dispose() {
+  void dispose(){
     note.dispose();
+    bloc.close();
     super.dispose();
   }
 
-  void reload() => setState(() {
-    selected = null;
-    failure = null;
-    details = widget.api.details(widget.id);
-  });
-
-  Future<void> save(ReviewDetails item) async {
-    final action = selected;
-    if (action == null || saving || !canMakeDecision(context)) return;
+  void reload(){
+    note.clear();
+    bloc.add(const ReviewRequested());
+  }
+  Future<void> save(ReviewDetails item) async{
+    final action=bloc.state.selected;
+    if(action==null || bloc.state.saving || !canMakeDecision(context))return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -63,17 +54,7 @@ class _ReviewDialogState extends State<ReviewDialog> {
       ),
     );
     if (!mounted || confirmed != true || !canMakeDecision(context)) return;
-    setState(() => saving = true);
-    try {
-      await widget.api.decide(item, action, note.text);
-      if (mounted) Navigator.pop(context, action);
-    } catch (error) {
-      if (mounted)
-        setState(() {
-          saving = false;
-          failure = reviewError(error);
-        });
-    }
+    bloc.add(DecisionConfirmed(action,note.text));
   }
 
   Widget problem(String message) => Column(
@@ -89,7 +70,14 @@ class _ReviewDialogState extends State<ReviewDialog> {
   );
 
   @override
-  Widget build(BuildContext context) => PopScope(
+  Widget build(BuildContext context)  => BlocConsumer<ReviewBloc,ReviewState>(bloc:bloc,
+    listenWhen:(_,s)=>s.saved,
+    listener:(context,s)=>Navigator.pop(context,s.selected),
+    builder:(context,state){
+      final saving=state.saving;
+      final selected=state.selected;
+      final failure=state.error;
+      return PopScope(
     canPop: !saving,
     child: Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 22),
@@ -122,13 +110,9 @@ class _ReviewDialogState extends State<ReviewDialog> {
             Flexible(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(22),
-                child: FutureBuilder<ReviewDetails>(
-                  future: details,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState != ConnectionState.done)
-                      return const LinearProgressIndicator();
-                    if (snapshot.hasError) return problem(reviewError(snapshot.error!));
-                    final item = snapshot.requireData;
+                child: Builder(builder:(context){
+                    final item=state.item;
+                    if(item==null)return state.error==null?const LinearProgressIndicator():problem(state.error!);
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -163,7 +147,7 @@ class _ReviewDialogState extends State<ReviewDialog> {
                                     ),
                                   ),
                               ],
-                              onChanged: saving ? null : (v) => setState(() => selected = v),
+                              onChanged: saving ? null : (v)=>bloc.add(DecisionSelected(v)),
                             ),
                             const SizedBox(height: 12),
                             TextField(
@@ -202,6 +186,7 @@ class _ReviewDialogState extends State<ReviewDialog> {
       ),
     ),
   );
+  });
 }
 
 class _Profile extends StatelessWidget {
