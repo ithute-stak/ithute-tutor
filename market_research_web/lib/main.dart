@@ -39,7 +39,7 @@ class TutorApp extends StatelessWidget {
       ],
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
-        title: 'Ithute School',
+        title: 'Ithute Tutor',
         theme: buildIthuteTheme(),
         home: Uri.base.queryParameters['view'] == 'registration'
             ? const RegistrationPage()

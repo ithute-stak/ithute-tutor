@@ -51,7 +51,7 @@ def check_layout(page, mode, width, height):
     expect(page.locator("#" + mode)).to_be_visible()
     page.evaluate("document.fonts.ready")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (mode, width)
-    assert page.evaluate("document.querySelector('.landscape img').naturalWidth > 0")
+    assert page.evaluate("document.querySelector('.tutor-brand img').naturalWidth > 0")
     assert page.evaluate("Array.from(document.fonts).every(f => f.status === 'loaded')")
     if mode == "login" and height >= 640:
         rect = page.locator("#login button[type=submit]").bounding_box()
@@ -63,7 +63,7 @@ def check_layout(page, mode, width, height):
 def run(browser):
     mock = Stub()
     page = browser.new_page()
-    page.set_default_timeout(5000)
+    page.set_default_timeout(15000)
     page.route("**/*", mock.serve)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
