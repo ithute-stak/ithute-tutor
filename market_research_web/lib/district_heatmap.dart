@@ -8,9 +8,14 @@ const districtTiles = <String, (int,int)>{
   "Mohale's Hoek": (1,5), 'Quthing': (2,6),
 };
 
-class DistrictSelectionCubit extends Cubit<String?> {
-  DistrictSelectionCubit():super(null);
-  void select(String district)=>emit(state==district?null:district);
+class DistrictSelectionBloc extends Bloc<DistrictTapped,String?> {
+  DistrictSelectionBloc():super(null){
+    on<DistrictTapped>((e,emit)=>emit(state==e.name?null:e.name));
+  }
+}
+class DistrictTapped{
+  const DistrictTapped(this.name);
+  final String name;
 }
 
 class DistrictHeatmap extends StatelessWidget {
@@ -19,12 +24,12 @@ class DistrictHeatmap extends StatelessWidget {
   int count(String district)=>(counts[district] as num?)?.toInt()??0;
   @override
   Widget build(BuildContext context)=>BlocProvider(
-    create:(_)=>DistrictSelectionCubit(),
-    child:BlocBuilder<DistrictSelectionCubit,String?>(builder:(context,selected){
+    create:(_)=>DistrictSelectionBloc(),
+    child:BlocBuilder<DistrictSelectionBloc,String?>(builder:(context,selected){
       final total=districtTiles.keys.fold<int>(0,(sum,d)=>sum+count(d));
       final peak=districtTiles.keys.fold<int>(0,(max,d)=>count(d)>max?count(d):max);
       final theme=Theme.of(context);
-      final cubit=context.read<DistrictSelectionCubit>();
+      final bloc=context.read<DistrictSelectionBloc>();
       return Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         const Text('Lesotho district demand',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
         Text('$total survey responses · select a district to explore'),
@@ -38,7 +43,7 @@ class DistrictHeatmap extends StatelessWidget {
             for(final entry in districtTiles.entries)
               Positioned(left:entry.value.$1*(tile+4),top:entry.value.$2*(h+4),width:tile,height:h,
                 child:Semantics(button:true,selected:selected==entry.key,label:'${entry.key}: ${count(entry.key)} responses',child:InkWell(
-                  borderRadius:BorderRadius.circular(10),onTap:()=>cubit.select(entry.key),
+                  borderRadius:BorderRadius.circular(10),onTap:()=>bloc.add(DistrictTapped(entry.key)),
                   child:AnimatedContainer(duration:const Duration(milliseconds:200),padding:const EdgeInsets.all(3),
                     decoration:BoxDecoration(color:Color.lerp(theme.colorScheme.surfaceContainerHighest, const Color(0xff087f75),peak==0?0:count(entry.key)/peak),borderRadius:BorderRadius.circular(10),border:Border.all(color:selected==entry.key?theme.colorScheme.primary:theme.colorScheme.outlineVariant,width:selected==entry.key?3:1)),
                     child:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[

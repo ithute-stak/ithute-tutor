@@ -1,3 +1,5 @@
+import 'features/dashboard/dashboard_bloc.dart';
+import 'features/dashboard/section_refresh.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
@@ -8,45 +10,54 @@ class CampusState {
   final Map<String,dynamic>? data;
   final bool loading,error;
 }
-class CampusCubit extends Cubit<CampusState> {
-  CampusCubit(this.repo):super(const CampusState());
-  final ResearchRepository repo;
-  void change({int? demand,int? readiness,int? affordability,int? fee}){
-    if(state.loading)return;
-    emit(CampusState(demand:demand??state.demand,readiness:readiness??state.readiness,affordability:affordability??state.affordability,fee:fee??state.fee));
+sealed class CampusEvent{const CampusEvent();}
+class ScenarioChanged extends CampusEvent{
+  const ScenarioChanged({this.demand,this.readiness,this.affordability,this.fee});
+  final int? demand,readiness,affordability,fee;
+}
+class RankingsRequested extends CampusEvent{const RankingsRequested();}
+class CampusBloc extends Bloc<CampusEvent,CampusState>{
+  CampusBloc(this.repo):super(const CampusState()){
+    on<ScenarioChanged>((e,emit){
+      if(state.loading)return;
+      emit(CampusState(demand:e.demand??state.demand,readiness:e.readiness??state.readiness,
+        affordability:e.affordability??state.affordability,fee:e.fee??state.fee));
+    });
+    on<RankingsRequested>(_calculate);
   }
-  Future<void> calculate() async {
+  final ResearchRepository repo;
+  Future<void> _calculate(RankingsRequested event,Emitter<CampusState> emit)async{
     final s=state;
     if(s.loading||s.demand+s.readiness+s.affordability==0)return;
     emit(CampusState(demand:s.demand,readiness:s.readiness,affordability:s.affordability,fee:s.fee,loading:true));
     try {
       final data=await repo.get('recommendations?demand=${s.demand}&readiness=${s.readiness}&affordability=${s.affordability}&fee=${s.fee}');
-      if(!isClosed)emit(CampusState(demand:s.demand,readiness:s.readiness,affordability:s.affordability,fee:s.fee,data:data));
+      if(!emit.isDone)emit(CampusState(demand:s.demand,readiness:s.readiness,affordability:s.affordability,fee:s.fee,data:data));
     } catch (_) {
-      if(!isClosed)emit(CampusState(demand:s.demand,readiness:s.readiness,affordability:s.affordability,fee:s.fee,error:true));
+      if(!emit.isDone)emit(CampusState(demand:s.demand,readiness:s.readiness,affordability:s.affordability,fee:s.fee,error:true));
     }
   }
 }
 class CampusRanking extends StatelessWidget {
   const CampusRanking({super.key});
   @override
-  Widget build(BuildContext context)=>BlocProvider(create:(context)=>CampusCubit(context.read<ResearchRepository>()),child:BlocBuilder<CampusCubit,CampusState>(builder:(context,s){
-    final cubit=context.read<CampusCubit>();
+  Widget build(BuildContext context)=>BlocProvider(create:(context)=>CampusBloc(context.read<ResearchRepository>()),child:BlocBuilder<CampusBloc,CampusState>(builder:(context,s){
+    final bloc=context.read<CampusBloc>();
     final data=s.data;
     Widget weight(String label,int value,ValueChanged<int> change)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       Text('$label · $value points'),
       Slider(value:value.toDouble(),min:0,max:100,divisions:20,onChanged:s.loading?null:(v)=>change(v.round())),
     ]);
-    return Card(child: Padding(padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    return SectionRefresh(section:Section.campus,onRefresh:()=>bloc.add(const RankingsRequested()),child:Card(child: Padding(padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       const Text('Campus decision lab',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
       const Text('Compare campus demand using actual survey responses. Rankings are provisional; transport and operating costs are not yet measured.'),
       const SizedBox(height:12),
-      weight('Demand',s.demand,(v)=>cubit.change(demand:v)),
-      weight('Enrolment readiness',s.readiness,(v)=>cubit.change(readiness:v)),
-      weight('Tuition affordability',s.affordability,(v)=>cubit.change(affordability:v)),
-      DropdownButtonFormField<int>(initialValue:s.fee,decoration:const InputDecoration(labelText:'Proposed monthly tuition'),items:[for(final fee in [200,400,600,1000]) DropdownMenuItem(value:fee,child:Text('M$fee'))],onChanged:s.loading?null:(v)=>cubit.change(fee:v)),
+      weight('Demand',s.demand,(v)=>bloc.add(ScenarioChanged(demand:v))),
+      weight('Enrolment readiness',s.readiness,(v)=>bloc.add(ScenarioChanged(readiness:v))),
+      weight('Tuition affordability',s.affordability,(v)=>bloc.add(ScenarioChanged(affordability:v))),
+      DropdownButtonFormField<int>(initialValue:s.fee,decoration:const InputDecoration(labelText:'Proposed monthly tuition'),items:[for(final fee in [200,400,600,1000]) DropdownMenuItem(value:fee,child:Text('M$fee'))],onChanged:s.loading?null:(v)=>bloc.add(ScenarioChanged(fee:v))),
       const SizedBox(height:12),
-      FilledButton(onPressed:s.loading||s.demand+s.readiness+s.affordability==0?null:cubit.calculate,child:Text(s.loading?'Calculating…':'Calculate campus rankings')),
+      FilledButton(onPressed:s.loading||s.demand+s.readiness+s.affordability==0?null:()=>bloc.add(const RankingsRequested()),child:Text(s.loading?'Calculating…':'Calculate campus rankings')),
       if(s.error)const Text('Unable to calculate. Please retry.'),
       if(s.loading)const LinearProgressIndicator(),
       if(data!=null)...[
@@ -64,6 +75,6 @@ class CampusRanking extends StatelessWidget {
         const Text('District reach',style:TextStyle(fontWeight:FontWeight.bold)),
         for(final entry in (data['districts'] as Map).entries) Text('${entry.key}: ${entry.value}'),
       ],
-    ])));
+    ]))));
   }));
 }

@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -9,14 +7,7 @@ import 'features/registration/registration_widgets.dart';
 import 'shared/widgets/panel.dart';
 import 'shared/widgets/tutor_brand.dart';
 
-String registrationKey() {
-  final random = Random.secure();
-  final bytes = List.generate(16, (_) => random.nextInt(256));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
-}
+import 'features/registration/registration_bloc.dart';
 
 class RegistrationPage extends StatefulWidget {
   const RegistrationPage({super.key});
@@ -29,90 +20,32 @@ class _RegistrationPageState extends State<RegistrationPage> {
   final first = TextEditingController(),
       last = TextEditingController(),
       phone = TextEditingController();
-  List<dynamic> intakes = [];
-  Map? selected;
-  bool loading = true, sending = false, adult = false, consent = false;
-  String? error, reference, key, previousBody;
-  @override
-  void initState() {
-    super.initState();
-    load();
-  }
+  late final RegistrationBloc bloc=RegistrationBloc(context.read<ResearchRepository>())..add(const IntakesRequested());
 
   @override
   void dispose() {
+    bloc.close();
     first.dispose();
     last.dispose();
     phone.dispose();
     super.dispose();
   }
 
-  Future<void> load() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
-    try {
-      final data = await context.read<ResearchRepository>().get(
-        'registration/intakes',
-      );
-      if (mounted) setState(() => intakes = data['items'] as List);
-    } catch (_) {
-      if (mounted)
-        setState(
-          () => error = 'Could not load available intakes. Please try again.',
-        );
-    } finally {
-      if (mounted) setState(() => loading = false);
-    }
-  }
-
-  Future<void> submit() async {
-    if (sending || !form.currentState!.validate() || !adult || !consent) return;
-    final body = jsonEncode({
-      'intake_id': selected!['id'],
-      'first_name': first.text.trim(),
-      'last_name': last.text.trim(),
-      'phone': phone.text.trim(),
-      'adult': adult,
-      'consent': consent,
-    });
-    if (previousBody != body || key == null) {
-      key = registrationKey();
-      previousBody = body;
-    }
-    setState(() {
-      sending = true;
-      error = null;
-    });
-    try {
-      final repo = context.read<ResearchRepository>();
-      final r = await repo.client
-          .post(
-            repo.endpoint('registration/applications'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Idempotency-Key': key!,
-            },
-            body: body,
-          )
-          .timeout(const Duration(seconds: 20));
-      if (r.statusCode != 201) throw ResearchFailure(r.statusCode);
-      final data = jsonDecode(r.body) as Map;
-      if (mounted) setState(() => reference = data['reference'] as String);
-    } catch (_) {
-      if (mounted)
-        setState(
-          () => error =
-              'Application not confirmed. Retry with the same details, or check whether the intake is still open.',
-        );
-    } finally {
-      if (mounted) setState(() => sending = false);
-    }
+  void submit(){
+    if(form.currentState?.validate()==true)bloc.add(RegistrationSubmitted(first.text,last.text,phone.text));
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context)=>BlocConsumer<RegistrationBloc,RegistrationState>(
+    bloc:bloc,
+    listenWhen:(_,next)=>next.returning,
+    listener:(context,_){
+      if(Navigator.canPop(context)){Navigator.pop(context);}
+      else{launchUrl(Uri.base.resolve('/research/'),webOnlyWindowName:'_self');}
+    },
+    builder:(context,state){
+      final RegistrationState(:intakes,:selected,:loading,:sending,:adult,:consent,:error,:reference)=state;
+      return Scaffold(
     appBar: AppBar(
       title: const TutorBrand(),
       flexibleSpace: const DecoratedBox(
@@ -124,10 +57,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
         TextButton(
           onPressed: sending
               ? null
-              : () => launchUrl(
-                  Uri.base.resolve('/research/'),
-                  webOnlyWindowName: '_self',
-                ),
+              :()=>bloc.add(const ReturnToSurvey()),
           child: const Text('Survey', style: TextStyle(color: Colors.white)),
         ),
         const SizedBox(width: 8),
@@ -186,14 +116,11 @@ class _RegistrationPageState extends State<RegistrationPage> {
                     intake: item as Map,
                     onSelected: loading
                         ? null
-                        : () => setState(() {
-                            selected = item;
-                            error = null;
-                          }),
+                        :()=>bloc.add(IntakeSelected(item)),
                   ),
                 const SizedBox(height: 16),
                 OutlinedButton.icon(
-                  onPressed: loading ? null : load,
+                  onPressed: loading ? null : ()=>bloc.add(const IntakesRequested()),
                   icon: const Icon(Icons.refresh),
                   label: const Text('Refresh available intakes'),
                 ),
@@ -207,13 +134,10 @@ class _RegistrationPageState extends State<RegistrationPage> {
                   adult: adult,
                   consent: consent,
                   sending: sending,
-                  onAdult: (value) => setState(() => adult = value),
-                  onConsent: (value) => setState(() => consent = value),
+                  onAdult: (value) => bloc.add(AgreementChanged(adult:value)),
+                  onConsent: (value) => bloc.add(AgreementChanged(consent:value)),
                   onSubmit: submit,
-                  onBack: () => setState(() {
-                    selected = null;
-                    error = null;
-                  }),
+                  onBack:()=>bloc.add(const IntakeSelected(null)),
                 ),
               if (error != null) ...[
                 const SizedBox(height: 16),
@@ -235,4 +159,5 @@ class _RegistrationPageState extends State<RegistrationPage> {
       ),
     ),
   );
+});
 }

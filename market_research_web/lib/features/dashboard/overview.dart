@@ -1,3 +1,4 @@
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter/material.dart';
 import '../../shared/widgets/metric_card.dart';
 import '../../shared/widgets/distribution_card.dart';
@@ -5,19 +6,22 @@ import '../../shared/widgets/ranking_card.dart';
 import '../../shared/widgets/response_chart.dart';
 import '../../core/theme/ithute_theme.dart';
 
-class DashboardOverview extends StatefulWidget {
+class PeriodSelected{
+  const PeriodSelected(this.period);
+  final String period;
+}
+class TrendBloc extends Bloc<PeriodSelected,String>{
+  TrendBloc():super('daily'){
+    on<PeriodSelected>((event,emit)=>emit(event.period));
+  }
+}
+
+class DashboardOverview extends StatelessWidget {
   const DashboardOverview({super.key, required this.data});
   final Map<String, dynamic> data;
 
-  @override
-  State<DashboardOverview> createState() => _DashboardOverviewState();
-}
-
-class _DashboardOverviewState extends State<DashboardOverview> {
-  String period = 'daily';
-
   Map<String, dynamic> counts(String key) =>
-      Map<String, dynamic>.from(widget.data[key] as Map? ?? {});
+      Map<String, dynamic>.from(data[key] as Map? ?? {});
 
   @override
   Widget build(BuildContext context) {
@@ -27,13 +31,13 @@ class _DashboardOverviewState extends State<DashboardOverview> {
     final metrics = [
       MetricCard(
         label: 'Total responses',
-        value: (widget.data['total'] ?? 0).toString(),
+        value: (data['total'] ?? 0).toString(),
         icon: Icons.poll_outlined,
         featured: true,
       ),
       MetricCard(
         label: 'Contact opt-ins',
-        value: (widget.data['contact_opt_ins'] ?? 0).toString(),
+        value: (data['contact_opt_ins'] ?? 0).toString(),
         icon: Icons.people_outline,
         accent: const Color(0xff4167b0),
       ),
@@ -86,13 +90,13 @@ class _DashboardOverviewState extends State<DashboardOverview> {
           ],
         ),
         const SizedBox(height: 20),
-        ResponseChart(
+        BlocProvider(create:(_)=>TrendBloc(),child:BlocBuilder<TrendBloc,String>(builder:(context,period)=>ResponseChart(
           values: Map<String, dynamic>.from(
-            (widget.data['trends'] as Map?)?[period] as Map? ?? {},
+            (data['trends'] as Map?)?[period] as Map? ?? {},
           ),
           period: period,
-          onPeriodChanged: (value) => setState(() => period = value),
-        ),
+          onPeriodChanged: (value) => context.read<TrendBloc>().add(PeriodSelected(value)),
+        ))),
         const SizedBox(height: 16),
         LayoutBuilder(
           builder: (context, c) {

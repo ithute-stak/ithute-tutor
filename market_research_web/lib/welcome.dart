@@ -1,47 +1,50 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'shared/widgets/tutor_brand.dart';
 
-class FirstVisit extends StatefulWidget {
-  const FirstVisit({super.key, required this.child});
-  final Widget child;
-  static const preferenceKey = 'ithute_welcome_seen_v1';
-  @override
-  State<FirstVisit> createState() => _FirstVisitState();
+enum WelcomeEvent {started, back, next, finish}
+typedef WelcomeState=({bool? seen,int step,bool finishing});
+class WelcomeBloc extends Bloc<WelcomeEvent,WelcomeState>{
+  WelcomeBloc():super((seen:null,step:0,finishing:false)){
+    on<WelcomeEvent>((event,emit) async{
+      if(state.finishing||state.seen==true)return;
+      if(event==WelcomeEvent.started){
+        bool seen=false;
+        try{seen=(await SharedPreferences.getInstance()).getBool(FirstVisit.preferenceKey)??false;}catch(_){}
+        if(!emit.isDone)emit((seen:seen,step:0,finishing:false));
+        return;
+      }
+      if(state.seen==null)return;
+      if(event==WelcomeEvent.finish||event==WelcomeEvent.next && state.step==2){
+        emit((seen:false,step:state.step,finishing:true));
+        try{await (await SharedPreferences.getInstance()).setBool(FirstVisit.preferenceKey,true);}catch(_){}
+        if(!emit.isDone)emit((seen:true,step:state.step,finishing:false));
+        return;
+      }
+      final next=event==WelcomeEvent.back?state.step-1:state.step+1;
+      if(next>=0&&next<=2)emit((seen:false,step:next,finishing:false));
+    });
+  }
 }
 
-class _FirstVisitState extends State<FirstVisit> {
-  bool? seen;
-  int step = 0;
-  bool finishing = false;
+class FirstVisit extends StatelessWidget{
+  const FirstVisit({super.key,required this.child});
+  final Widget child;
+  static const preferenceKey='ithute_welcome_seen_v1';
   static const slides = [
     (Icons.auto_awesome_rounded, 'Your future starts here.', 'Discover Ithute School', 'We are building a new way to learn practical technology skills in Lesotho. Your interests will help shape our school.'),
     (Icons.terminal_rounded, 'Find your next skill.', 'Explore the possibilities', 'Discover programming, artificial intelligence, digital business and more. Read about each course and choose what interests you.'),
     (Icons.location_on_outlined, 'Help us come closer.', 'Shape our first campus', 'Tell us where you live, how you prefer to learn and what fits your budget. The survey is anonymous and no payment is required.'),
   ];
   @override
-  void initState() {
-    super.initState();
-    load();
-  }
-  Future<void> load() async {
-    bool value = false;
-    try {
-      value = (await SharedPreferences.getInstance()).getBool(FirstVisit.preferenceKey) ?? false;
-    } catch (_) {}
-    if (mounted) setState(() => seen = value);
-  }
-  Future<void> finish() async {
-    if (finishing) return;
-    setState(() => finishing = true);
-    try {
-      await (await SharedPreferences.getInstance()).setBool(FirstVisit.preferenceKey, true);
-    } catch (_) {}
-    if (mounted) setState(() => seen = true);
-  }
-  @override
-  Widget build(BuildContext context) {
-    if (seen == true) return widget.child;
+  Widget build(BuildContext context)=>BlocProvider(
+    create:(_)=>WelcomeBloc()..add(WelcomeEvent.started),
+    child:BlocBuilder<WelcomeBloc,WelcomeState>(builder:(context,state){
+    final (:seen,:step,:finishing)=state;
+    final bloc=context.read<WelcomeBloc>();
+    void finish()=>bloc.add(WelcomeEvent.finish);
+    if (seen == true) return child;
     if (seen == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     final slide = slides[step];
     final motion = MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 250);
@@ -82,13 +85,13 @@ class _FirstVisitState extends State<FirstVisit> {
             Text(slide.$4, style: const TextStyle(fontSize: 16, height: 1.6, color: Color(0xff53676b))),
           ])),
           const SizedBox(height: 30),
-          FilledButton(onPressed: finishing ? null : () { if (step == 2) { finish(); } else { setState(() => step++); } }, child: Text(step == 2 ? 'Start survey' : 'Next')),
-          if (step > 0) TextButton(onPressed: finishing ? null : () => setState(() => step--), child: const Text('Back')),
+          FilledButton(onPressed: finishing ? null : ()=>bloc.add(WelcomeEvent.next), child: Text(step == 2 ? 'Start survey' : 'Next')),
+          if (step > 0) TextButton(onPressed: finishing ? null : ()=>bloc.add(WelcomeEvent.back), child: const Text('Back')),
         ]);
         return SingleChildScrollView(padding: EdgeInsets.all(wide ? 40 : 20), child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1080), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (wide) Row(children: [Expanded(child: art), const SizedBox(width: 48), Expanded(child: copy)]) else ...[art, const SizedBox(height: 24), copy],
         ]))));
       })),
     );
-  }
+  }));
 }

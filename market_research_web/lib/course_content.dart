@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'features/settings/settings_bloc.dart';
 
 /// Restricted Markdown: no executable HTML, external embeds or links.
 class CourseContent extends StatelessWidget {
@@ -30,7 +32,6 @@ class HybridCourseEditor extends StatefulWidget {
   State<HybridCourseEditor> createState()=>_HybridCourseEditorState();
 }
 class _HybridCourseEditorState extends State<HybridCourseEditor>{
-  bool preview=false;
   void format(String before,String after){
     final c=widget.controller;
     final selection=c.selection;
@@ -39,10 +40,10 @@ class _HybridCourseEditorState extends State<HybridCourseEditor>{
     final selected=c.text.substring(start,end);
     final insertion=before+selected+after;
     c.value=TextEditingValue(text:c.text.replaceRange(start,end,insertion),selection:TextSelection.collapsed(offset:start+insertion.length));
-    setState(()=>preview=false);
+    context.read<EditorBloc>().add(const PreviewChanged(false));
   }
   @override
-  Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+  Widget build(BuildContext context){ final preview=context.select((EditorBloc b)=>b.state.preview);return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
     const Text('Course information page',style:TextStyle(fontWeight:FontWeight.bold)),
     Wrap(spacing:4,children:[
       IconButton(tooltip:'Bold',onPressed:()=>format('**','**'),icon:const Icon(Icons.format_bold)),
@@ -51,9 +52,10 @@ class _HybridCourseEditorState extends State<HybridCourseEditor>{
       TextButton(onPressed:()=>format('\n## ',''),child:const Text('H2')),
       IconButton(tooltip:'Bullet list',onPressed:()=>format('\n- ',''),icon:const Icon(Icons.format_list_bulleted)),
       IconButton(tooltip:'Numbered list',onPressed:()=>format('\n1. ',''),icon:const Icon(Icons.format_list_numbered)),
-      TextButton.icon(onPressed:()=>setState(()=>preview=!preview),icon:Icon(preview?Icons.edit:Icons.visibility),label:Text(preview?'Edit':'Preview')),
+      TextButton.icon(onPressed:()=>context.read<EditorBloc>().add(PreviewChanged(!preview)),icon:Icon(preview?Icons.edit:Icons.visibility),label:Text(preview?'Edit':'Preview')),
     ]),
     if(preview) Container(padding:const EdgeInsets.all(12),decoration:BoxDecoration(border:Border.all(color:Colors.grey),borderRadius:BorderRadius.circular(8)),child:CourseContent(source:widget.controller.text))
     else TextFormField(controller:widget.controller,minLines:6,maxLines:12,maxLength:20000,decoration:const InputDecoration(hintText:'Write the course introduction, requirements, outcomes and other details. Markdown supported.')),
   ]);
+}
 }

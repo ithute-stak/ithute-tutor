@@ -120,7 +120,7 @@ class _ReviewDialogState extends State<ReviewDialog> {
                         if (canMakeDecision(context) && item.actions.isNotEmpty) ...[
                           const SizedBox(height: 18),
                           if (failure != null)
-                            problem(failure!)
+                            problem(failure)
                           else ...[
                             if (!item.places.available &&
                                 item.actions.contains(ApplicationStatus.accepted))

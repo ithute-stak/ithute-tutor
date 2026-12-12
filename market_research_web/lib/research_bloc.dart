@@ -36,6 +36,21 @@ class ResearchRepository {
     if (r.statusCode != 201) throw ResearchFailure(r.statusCode);
   }
 
+  Future<void> saveSettings(String path,Map<String,dynamic> payload,{String? id}) async {
+    final headers={'Content-Type':'application/json'};
+    final body=jsonEncode(payload);
+    final response=await (id==null?client.post(endpoint(path),headers:headers,body:body)
+      :client.put(endpoint('$path/${Uri.encodeComponent(id)}'),headers:headers,body:body)).timeout(const Duration(seconds:20));
+    if(response.statusCode!=200 && response.statusCode!=201)throw ResearchFailure(response.statusCode);
+  }
+
+  Future<String> submitRegistration(String body,String key) async {
+    final response=await client.post(endpoint('registration/applications'),
+      headers:{'Content-Type':'application/json','Idempotency-Key':key},body:body).timeout(const Duration(seconds:20));
+    if(response.statusCode!=201) throw ResearchFailure(response.statusCode);
+    return (jsonDecode(response.body) as Map)['reference'] as String;
+  }
+
   void close() => client.close();
 }
 
