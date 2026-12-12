@@ -6,13 +6,14 @@ import '../../shared/widgets/ranking_card.dart';
 import '../../shared/widgets/response_chart.dart';
 import '../../core/theme/ithute_theme.dart';
 
-class PeriodSelected{
+class PeriodSelected {
   const PeriodSelected(this.period);
   final String period;
 }
-class TrendBloc extends Bloc<PeriodSelected,String>{
-  TrendBloc():super('daily'){
-    on<PeriodSelected>((event,emit)=>emit(event.period));
+
+class TrendBloc extends Bloc<PeriodSelected, String> {
+  TrendBloc() : super('daily') {
+    on<PeriodSelected>((event, emit) => emit(event.period));
   }
 }
 
@@ -20,8 +21,7 @@ class DashboardOverview extends StatelessWidget {
   const DashboardOverview({super.key, required this.data});
   final Map<String, dynamic> data;
 
-  Map<String, dynamic> counts(String key) =>
-      Map<String, dynamic>.from(data[key] as Map? ?? {});
+  Map<String, dynamic> counts(String key) => Map<String, dynamic>.from(data[key] as Map? ?? {});
 
   @override
   Widget build(BuildContext context) {
@@ -62,15 +62,14 @@ class DashboardOverview extends StatelessWidget {
             final columns = c.maxWidth >= 900
                 ? 4
                 : c.maxWidth >= 350
-                ? 2
-                : 1;
+                    ? 2
+                    : 1;
             final width = (c.maxWidth - (columns - 1) * 12) / columns;
             return Wrap(
               spacing: 12,
               runSpacing: 12,
               children: [
-                for (final metric in metrics)
-                  SizedBox(width: width, child: metric),
+                for (final metric in metrics) SizedBox(width: width, child: metric),
               ],
             );
           },
@@ -90,19 +89,21 @@ class DashboardOverview extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 20),
-        BlocProvider(create:(_)=>TrendBloc(),child:BlocBuilder<TrendBloc,String>(builder:(context,period)=>ResponseChart(
-          values: Map<String, dynamic>.from(
-            (data['trends'] as Map?)?[period] as Map? ?? {},
-          ),
-          period: period,
-          onPeriodChanged: (value) => context.read<TrendBloc>().add(PeriodSelected(value)),
-        ))),
+        BlocProvider(
+            create: (_) => TrendBloc(),
+            child: BlocBuilder<TrendBloc, String>(
+                builder: (context, period) => ResponseChart(
+                      values: Map<String, dynamic>.from(
+                        (data['trends'] as Map?)?[period] as Map? ?? {},
+                      ),
+                      period: period,
+                      onPeriodChanged: (value) =>
+                          context.read<TrendBloc>().add(PeriodSelected(value)),
+                    ))),
         const SizedBox(height: 16),
         LayoutBuilder(
           builder: (context, c) {
-            final width = c.maxWidth >= 700
-                ? (c.maxWidth - 16) / 2
-                : c.maxWidth;
+            final width = c.maxWidth >= 700 ? (c.maxWidth - 16) / 2 : c.maxWidth;
             return Wrap(
               spacing: 16,
               runSpacing: 16,

@@ -18,7 +18,9 @@ enum ApplicationStatus {
 }
 
 class IntakePlaces {
-  IntakePlaces(Json json) : capacity = json['capacity'], accepted = json['accepted'];
+  IntakePlaces(Json json)
+      : capacity = json['capacity'],
+        accepted = json['accepted'];
 
   final int? capacity;
   final int accepted;
@@ -29,12 +31,12 @@ class IntakePlaces {
 
 class ApplicationSummary {
   ApplicationSummary(Json json)
-    : id = json['id'],
-      name = "${json['first_name']} ${json['last_name']}",
-      course = json['course'],
-      intake = json['intake'],
-      submitted = DateTime.parse(json['created_at']),
-      status = ApplicationStatus.parse(json['status']);
+      : id = json['id'],
+        name = "${json['first_name']} ${json['last_name']}",
+        course = json['course'],
+        intake = json['intake'],
+        submitted = DateTime.parse(json['created_at']),
+        status = ApplicationStatus.parse(json['status']);
   final String id, name, course, intake;
   final DateTime submitted;
   final ApplicationStatus status;
@@ -42,15 +44,15 @@ class ApplicationSummary {
 
 class ReviewDetails extends ApplicationSummary {
   ReviewDetails(Json json)
-    : revision = json['revision'],
-      phone = json['phone'],
-      places = IntakePlaces(json),
-      fee = double.tryParse(json['tuition_maloti'].toString()),
-      consent = json['consent'] == true && json['adult'] == true,
-      consentVersion = json['consent_version'],
-      actions = (json['actions'] as List).cast<String>().map(ApplicationStatus.parse).toList(),
-      history = (json['history'] as List).cast<Json>(),
-      super(json);
+      : revision = json['revision'],
+        phone = json['phone'],
+        places = IntakePlaces(json),
+        fee = double.tryParse(json['tuition_maloti'].toString()),
+        consent = json['consent'] == true && json['adult'] == true,
+        consentVersion = json['consent_version'],
+        actions = (json['actions'] as List).cast<String>().map(ApplicationStatus.parse).toList(),
+        history = (json['history'] as List).cast<Json>(),
+        super(json);
   final int revision;
   final String phone, consentVersion;
   final IntakePlaces places;
@@ -64,11 +66,11 @@ const pageSize = 20;
 
 class QueuePage {
   QueuePage(Json json)
-    : items = (json['items'] as List).cast<Json>().map(ApplicationSummary.new).toList(),
-      counts = Map<String, int>.from(json['counts']),
-      intakes = (json['intakes'] as List).cast<Json>(),
-      offset = json['offset'],
-      total = json['total'];
+      : items = (json['items'] as List).cast<Json>().map(ApplicationSummary.new).toList(),
+        counts = Map<String, int>.from(json['counts']),
+        intakes = (json['intakes'] as List).cast<Json>(),
+        offset = json['offset'],
+        total = json['total'];
   final List<ApplicationSummary> items;
   final Map<String, int> counts;
   final List<Json> intakes;
@@ -133,55 +135,87 @@ String reviewError(Object error) {
   return 'Could not confirm the latest application data. Refresh before trying again.';
 }
 
-sealed class QueueEvent { const QueueEvent(); }
+sealed class QueueEvent {
+  const QueueEvent();
+}
+
 class QueueRequested extends QueueEvent {
   const QueueRequested([this.offset]);
   final int? offset;
 }
+
 class QueueFiltered extends QueueEvent {
-  const QueueFiltered({this.search,this.intakeId});
-  final String? search,intakeId;
+  const QueueFiltered({this.search, this.intakeId});
+  final String? search, intakeId;
 }
+
 class StatusSelected extends QueueEvent {
   const StatusSelected(this.status);
   final ApplicationStatus? status;
 }
-class QueueCleared extends QueueEvent { const QueueCleared(); }
+
+class QueueCleared extends QueueEvent {
+  const QueueCleared();
+}
 
 class QueueState {
-  const QueueState({this.page,this.loading=false,this.error,this.term='',this.intake='',this.status,this.offset=0});
+  const QueueState(
+      {this.page,
+      this.loading = false,
+      this.error,
+      this.term = '',
+      this.intake = '',
+      this.status,
+      this.offset = 0});
   final QueuePage? page;
   final bool loading;
   final String? error;
-  final String term,intake;
+  final String term, intake;
   final ApplicationStatus? status;
   final int offset;
-  bool get filtered=>term.isNotEmpty||intake.isNotEmpty||status!=null;
+  bool get filtered => term.isNotEmpty || intake.isNotEmpty || status != null;
 }
 
 /// The queue is scoped to the open section. Discard late replies from older searches.
-class ApplicationsBloc extends Bloc<QueueEvent,QueueState> {
-  ApplicationsBloc(this.api):super(const QueueState()) {
+class ApplicationsBloc extends Bloc<QueueEvent, QueueState> {
+  ApplicationsBloc(this.api) : super(const QueueState()) {
     on<QueueEvent>(_load);
   }
   final ApplicationApi api;
-  int _generation=0;
-  Future<void> _load(QueueEvent event,Emitter<QueueState> emit) async{
-    final ticket=++_generation;
-    final clear=event is QueueCleared;
-    final term=clear?'':event is QueueFiltered?event.search?.trim()??state.term:state.term;
-    final intake=clear?'':event is QueueFiltered?event.intakeId??state.intake:state.intake;
-    final status=clear?null:event is StatusSelected?event.status:state.status;
-    final offset=event is QueueRequested?event.offset??state.offset:0;
-    QueueState next({QueuePage? page,bool loading=false,String? error})=>QueueState(
-      term:term,intake:intake,status:status,offset:page!=null&&!loading?page.offset:offset,
-      page:page,loading:loading,error:error);
-    emit(next(page:state.page,loading:true));
-    try{
-      final page=await api.list(term,intake,status,offset);
-      if(!emit.isDone && ticket==_generation)emit(next(page:page));
-    }catch(error){
-      if(!emit.isDone && ticket==_generation)emit(next(error:reviewError(error)));
+  int _generation = 0;
+  Future<void> _load(QueueEvent event, Emitter<QueueState> emit) async {
+    final ticket = ++_generation;
+    final clear = event is QueueCleared;
+    final term = clear
+        ? ''
+        : event is QueueFiltered
+            ? event.search?.trim() ?? state.term
+            : state.term;
+    final intake = clear
+        ? ''
+        : event is QueueFiltered
+            ? event.intakeId ?? state.intake
+            : state.intake;
+    final status = clear
+        ? null
+        : event is StatusSelected
+            ? event.status
+            : state.status;
+    final offset = event is QueueRequested ? event.offset ?? state.offset : 0;
+    QueueState next({QueuePage? page, bool loading = false, String? error}) => QueueState(
+        term: term,
+        intake: intake,
+        status: status,
+        offset: page != null && !loading ? page.offset : offset,
+        page: page,
+        loading: loading,
+        error: error);
+    emit(next(page: state.page, loading: true));
+    try {
+      final page = await api.list(term, intake, status, offset);
+      if (!emit.isDone && ticket == _generation) emit(next(page: page));
+    } catch (error) {
+      if (!emit.isDone && ticket == _generation) emit(next(error: reviewError(error)));
     }
   }
 }

@@ -22,7 +22,7 @@ class Dashboard extends StatefulWidget {
 }
 
 class _DashboardState extends State<Dashboard> {
-  void send(DashboardEvent event)=>context.read<DashboardBloc>().add(event);
+  void send(DashboardEvent event) => context.read<DashboardBloc>().add(event);
   Future<void> chooseDates() async {
     final now = DateTime.now();
     final range = await showDateRangePicker(
@@ -34,10 +34,10 @@ class _DashboardState extends State<Dashboard> {
     final bloc = context.read<DashboardBloc>();
     String day(DateTime d) => d.toIso8601String().substring(0, 10);
     send(FiltersChanged({
-        ...bloc.state.filters,
-        'start': day(range.start),
-        'end': day(range.end),
-      }));
+      ...bloc.state.filters,
+      'start': day(range.start),
+      'end': day(range.end),
+    }));
   }
 
   Widget filters(BuildContext context, DashboardState state) {
@@ -51,9 +51,7 @@ class _DashboardState extends State<Dashboard> {
           onPressed: state.loading ? null : chooseDates,
           icon: const Icon(Icons.date_range),
           label: Text(
-            scope['start'] == null
-                ? 'All dates'
-                : "${scope['start']} – ${scope['end']}",
+            scope['start'] == null ? 'All dates' : "${scope['start']} – ${scope['end']}",
             textAlign: TextAlign.center,
           ),
         ),
@@ -98,8 +96,7 @@ class _DashboardState extends State<Dashboard> {
     super.dispose();
   }
 
-  Widget rankings(Map<String, dynamic> data, List<(String, String)> items) =>
-      LayoutBuilder(
+  Widget rankings(Map<String, dynamic> data, List<(String, String)> items) => LayoutBuilder(
         builder: (context, c) {
           final w = c.maxWidth >= 700 ? (c.maxWidth - 12) / 2 : c.maxWidth;
           return Wrap(
@@ -173,11 +170,11 @@ class _DashboardState extends State<Dashboard> {
           spacing: 12,
           runSpacing: 8,
           children: [
-            for (final kind in [Destination.pdf,Destination.xlsx])
+            for (final kind in [Destination.pdf, Destination.xlsx])
               OutlinedButton.icon(
                 icon: const Icon(Icons.download),
                 label: Text('Download ${kind.name.toUpperCase()}'),
-                onPressed: () =>send(NavigationRequested(kind)),
+                onPressed: () => send(NavigationRequested(kind)),
               ),
           ],
         );
@@ -185,40 +182,63 @@ class _DashboardState extends State<Dashboard> {
   }
 
   @override
-  Widget build(BuildContext context) => BlocConsumer<DashboardBloc,DashboardState>(
-    listenWhen:(old,next)=>old.section!=next.section,
-    listener:(_,__){if(scroll.hasClients)scroll.jumpTo(0);},
-    builder:(context,state){
-      final selected=state.section;
-      final wide=MediaQuery.sizeOf(context).width>=desktopWidth;
-      final (_,_,description)=selected.info;
-      return Row(crossAxisAlignment:CrossAxisAlignment.stretch, children:[
-        if(wide)const AdminSidebar() else const SizedBox.shrink(),
-        if(wide)const VerticalDivider(width:1) else const SizedBox.shrink(),
-        Expanded(child:SingleChildScrollView(
-          controller:scroll, padding:EdgeInsets.all(wide?28:14),
-          child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-            Text(selected.info.$1,style:TextStyle(fontSize:wide?30:25,fontFamily:'DM Sans',fontWeight:FontWeight.w700,color:ink)),
-            const SizedBox(height:4),
-            Text(description,style:const TextStyle(color:muted)),
-            if(!wide||defaultTargetPlatform==TargetPlatform.android||defaultTargetPlatform==TargetPlatform.iOS)
-              const Padding(padding:EdgeInsets.only(top:10),child:Text('Read-only dashboard. Use a computer to make changes.',style:TextStyle(color:muted,fontSize:13))),
-            const SizedBox(height:22),
-            if(selected.usesSummary)...[
-              IthutePanel(padding:const EdgeInsets.all(12),child:filters(context,state)),
-              const SizedBox(height:16),
-            ],
-            if(selected==Section.campus)const Text('The charts use your filters. Campus recommendations and site assessments cover all dates.'),
-            if(state.loading)const LinearProgressIndicator(),
-            if(state.error!=null)IthutePanel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-              Text(state.error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
-              const SizedBox(height:12),
-              OutlinedButton.icon(onPressed:()=>send(const RefreshRequested()),icon:const Icon(Icons.refresh),label:const Text('Try again')),
-            ])),
-            if(state.summary!=null) KeyedSubtree(key:ValueKey(selected),child:section(selected,state.summary!)),
-          ]),
-        )),
-      ]);
-    },
-  );
+  Widget build(BuildContext context) => BlocConsumer<DashboardBloc, DashboardState>(
+        listenWhen: (old, next) => old.section != next.section,
+        listener: (_, __) {
+          if (scroll.hasClients) scroll.jumpTo(0);
+        },
+        builder: (context, state) {
+          final selected = state.section;
+          final wide = MediaQuery.sizeOf(context).width >= desktopWidth;
+          final (_, _, description) = selected.info;
+          return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (wide) const AdminSidebar() else const SizedBox.shrink(),
+            if (wide) const VerticalDivider(width: 1) else const SizedBox.shrink(),
+            Expanded(
+                child: SingleChildScrollView(
+              controller: scroll,
+              padding: EdgeInsets.all(wide ? 28 : 14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text(selected.info.$1,
+                    style: TextStyle(
+                        fontSize: wide ? 30 : 25,
+                        fontFamily: 'DM Sans',
+                        fontWeight: FontWeight.w700,
+                        color: ink)),
+                const SizedBox(height: 4),
+                Text(description, style: const TextStyle(color: muted)),
+                if (!wide ||
+                    defaultTargetPlatform == TargetPlatform.android ||
+                    defaultTargetPlatform == TargetPlatform.iOS)
+                  const Padding(
+                      padding: EdgeInsets.only(top: 10),
+                      child: Text('Read-only dashboard. Use a computer to make changes.',
+                          style: TextStyle(color: muted, fontSize: 13))),
+                const SizedBox(height: 22),
+                if (selected.usesSummary) ...[
+                  IthutePanel(padding: const EdgeInsets.all(12), child: filters(context, state)),
+                  const SizedBox(height: 16),
+                ],
+                if (selected == Section.campus)
+                  const Text(
+                      'The charts use your filters. Campus recommendations and site assessments cover all dates.'),
+                if (state.loading) const LinearProgressIndicator(),
+                if (state.error != null)
+                  IthutePanel(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(state.error!,
+                        style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                        onPressed: () => send(const RefreshRequested()),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Try again')),
+                  ])),
+                if (state.summary != null)
+                  KeyedSubtree(key: ValueKey(selected), child: section(selected, state.summary!)),
+              ]),
+            )),
+          ]);
+        },
+      );
 }
