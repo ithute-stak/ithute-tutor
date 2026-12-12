@@ -118,11 +118,14 @@ void main() {
     final repo = ResearchRepository(client: MockClient((request) async {
       calls.add(request.url);
       expect(request.method, 'GET');
+      if (request.url.path.endsWith('/options')) {
+        return http.Response('{"districts":[],"campuses":[],"courses":[]}', 200);
+      }
       return http.Response(
           '{"items":[],"counts":{},"intakes":[],"offset":0,"total":0,"ranking":[],"shortlist":[],"districts":{}}',
           200);
     }));
-    await tester.pumpWidget(TutorApp(repository: repo, autoLoad: false));
+    await tester.pumpWidget(TutorApp(repository: repo));
     await tester.pumpAndSettle();
     Future<void> tap(Finder target) async {
       await tester.ensureVisible(target);
