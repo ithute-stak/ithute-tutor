@@ -12,6 +12,7 @@ import '../../district_heatmap.dart';
 import '../../course_settings.dart';
 import '../../intake_settings.dart';
 import 'overview.dart';
+import '../applications/applications_page.dart';
 import '../../shared/widgets/ranking_card.dart';
 import '../../shared/widgets/panel.dart';
 
@@ -125,6 +126,11 @@ class _DashboardState extends State<Dashboard> {
       Icons.calendar_month_outlined,
       'Manage formal registration periods and tuition',
     ),
+    (
+      'Student Applications',
+      Icons.assignment_ind_outlined,
+      'Review applicants and manage places by course intake',
+    ),
   ];
   @override
   void dispose() {
@@ -205,6 +211,8 @@ class _DashboardState extends State<Dashboard> {
         return const CourseSettings();
       case 8:
         return const IntakeSettings();
+      case 9:
+        return ApplicationsPage(openIntakes: () => select(8));
       default:
         return Wrap(
           spacing: 12,
@@ -300,7 +308,7 @@ class _DashboardState extends State<Dashboard> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        OutlinedButton.icon(
+                        if (selected != 9) OutlinedButton.icon(
                           onPressed: state.loading
                               ? null
                               : () => context.read<DashboardCubit>().refresh(),
