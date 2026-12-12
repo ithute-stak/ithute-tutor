@@ -57,7 +57,7 @@ def check_layout(page, mode, width, height):
         rect = page.locator("#login button[type=submit]").bounding_box()
         assert rect["y"] + rect["height"] <= height, (width, height, rect)
     if folder := os.environ.get("SCREENSHOT_DIR"):
-        page.screenshot(path=Path(folder) / f"{mode}-{width}.jpg", quality=82, full_page=True)
+        page.screenshot(path=Path(folder) / f"{mode}-{width}.jpg", type="jpeg", quality=78, full_page=True)
 
 
 def run(browser):
