@@ -23,22 +23,22 @@ const person = {
   'created_at': '2026-12-12T10:00:00Z',
 };
 Json page({String status = 'submitted'}) => {
-  'items': [
-    {...person, 'status': status},
-  ],
-  'offset': 0,
-  'total': 1,
-  'counts': {status: 1},
-  'intakes': [
-    {
-      'id': 'intake-1',
-      'label': 'Autumn',
-      'course': 'Programming',
-      'capacity': 10,
-      'accepted': 0,
-    },
-  ],
-};
+      'items': [
+        {...person, 'status': status},
+      ],
+      'offset': 0,
+      'total': 1,
+      'counts': {status: 1},
+      'intakes': [
+        {
+          'id': 'intake-1',
+          'label': 'Autumn',
+          'course': 'Programming',
+          'capacity': 10,
+          'accepted': 0,
+        },
+      ],
+    };
 
 http.Response ok(Json json) =>
     http.Response(jsonEncode(json), 200, headers: {'content-type': 'application/json'});
@@ -52,13 +52,14 @@ void main() {
         return ok(page(status: 'accepted'));
       }),
     );
-    final cubit = ApplicationsCubit(ApplicationApi(repo));
-    final first = cubit.filter(search: 'first');
-    await cubit.filter(search: 'second');
+    final bloc = ApplicationsBloc(ApplicationApi(repo));
+    final ready = bloc.stream.firstWhere((s) => !s.loading && s.term == 'second');
+    bloc.add(const QueueFiltered(search: 'first'));
+    bloc.add(const QueueFiltered(search: 'second'));
+    await ready;
     delayed.complete(ok(page()));
-    await first;
-    expect(cubit.state.page!.items.first.status, ApplicationStatus.accepted);
-    await cubit.close();
+    await bloc.close();
+    expect(bloc.state.page!.items.first.status, ApplicationStatus.accepted);
     repo.close();
   });
 

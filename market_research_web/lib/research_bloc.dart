@@ -7,9 +7,7 @@ class ResearchRepository {
   final http.Client client;
   Uri endpoint(String path) => Uri.base.resolve('/api/market-research/$path');
   Future<Map<String, dynamic>> get(String path) async {
-    final r = await client
-        .get(endpoint(path))
-        .timeout(const Duration(seconds: 15));
+    final r = await client.get(endpoint(path)).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) throw ResearchFailure(r.statusCode);
     return Map<String, dynamic>.from(jsonDecode(r.body) as Map);
   }
@@ -27,13 +25,40 @@ class ResearchRepository {
   }
 
   Future<void> registerContact(Map<String, dynamic> payload) async {
-    final r = await client.post(endpoint('contacts'), headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload)).timeout(const Duration(seconds: 20));
+    final r = await client
+        .post(endpoint('contacts'),
+            headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 20));
     if (r.statusCode != 201) throw ResearchFailure(r.statusCode);
   }
 
   Future<void> saveSite(Map<String, dynamic> payload) async {
-    final r = await client.post(endpoint('sites'), headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload)).timeout(const Duration(seconds: 20));
+    final r = await client
+        .post(endpoint('sites'),
+            headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 20));
     if (r.statusCode != 201) throw ResearchFailure(r.statusCode);
+  }
+
+  Future<void> saveSettings(String path, Map<String, dynamic> payload, {String? id}) async {
+    final headers = {'Content-Type': 'application/json'};
+    final body = jsonEncode(payload);
+    final response = await (id == null
+            ? client.post(endpoint(path), headers: headers, body: body)
+            : client.put(endpoint('$path/${Uri.encodeComponent(id)}'),
+                headers: headers, body: body))
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200 && response.statusCode != 201)
+      throw ResearchFailure(response.statusCode);
+  }
+
+  Future<String> submitRegistration(String body, String key) async {
+    final response = await client
+        .post(endpoint('registration/applications'),
+            headers: {'Content-Type': 'application/json', 'Idempotency-Key': key}, body: body)
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 201) throw ResearchFailure(response.statusCode);
+    return (jsonDecode(response.body) as Map)['reference'] as String;
   }
 
   void close() => client.close();
@@ -64,8 +89,7 @@ class ResearchState {
   final bool consent;
   final int step;
   final String? error, reference;
-  bool get busy =>
-      status == ResearchStatus.loading || status == ResearchStatus.submitting;
+  bool get busy => status == ResearchStatus.loading || status == ResearchStatus.submitting;
   ResearchState copy({
     ResearchStatus? status,
     Map<String, dynamic>? options,
@@ -75,29 +99,27 @@ class ResearchState {
     int? step,
     String? error,
     String? reference,
-  }) => ResearchState(
-    status: status ?? this.status,
-    options: options ?? this.options,
-    answers: answers ?? this.answers,
-    courses: courses ?? this.courses,
-    consent: consent ?? this.consent,
-    step: step ?? this.step,
-    error: error,
-    reference: reference ?? this.reference,
-  );
+  }) =>
+      ResearchState(
+        status: status ?? this.status,
+        options: options ?? this.options,
+        answers: answers ?? this.answers,
+        courses: courses ?? this.courses,
+        consent: consent ?? this.consent,
+        step: step ?? this.step,
+        error: error,
+        reference: reference ?? this.reference,
+      );
   bool validStep(int index) {
     bool has(String key) => (answers[key] ?? '').trim().isNotEmpty;
     return switch (index) {
-      0 =>
-        has('district') &&
-            (answers['town'] ?? '').trim().length >= 2 &&
-            (answers['town'] ?? '').trim().length <= 100 &&
-            has('mode') &&
-            (answers['mode'] == 'online' || has('campus')),
+      0 => has('district') &&
+          (answers['town'] ?? '').trim().length >= 2 &&
+          (answers['town'] ?? '').trim().length <= 100 &&
+          has('mode') &&
+          (answers['mode'] == 'online' || has('campus')),
       1 => courses.isNotEmpty,
-      2 =>
-        ['budget', 'schedule', 'device', 'internet', 'readiness'].every(has) &&
-            consent,
+      2 => ['budget', 'schedule', 'device', 'internet', 'readiness'].every(has) && consent,
       _ => false,
     };
   }
@@ -164,8 +186,7 @@ class ResearchBloc extends Bloc<ResearchEvent, ResearchState> {
     on<AnswerChanged>((event, emit) {
       if (state.busy || state.status == ResearchStatus.success) return;
       final values = {...state.answers, event.key: event.value};
-      if (event.key == 'mode' && event.value != state.answers['mode'])
-        values.remove('campus');
+      if (event.key == 'mode' && event.value != state.answers['mode']) values.remove('campus');
       emit(state.copy(answers: Map.unmodifiable(values)));
     });
     on<CourseToggled>((event, emit) {
@@ -183,8 +204,7 @@ class ResearchBloc extends Bloc<ResearchEvent, ResearchState> {
           state.status == ResearchStatus.success ||
           event.step < 0 ||
           event.step > 2 ||
-          event.step > state.step + 1)
-        return;
+          event.step > state.step + 1) return;
       if (event.step > state.step && !state.validStep(state.step)) {
         emit(state.copy(error: 'Complete this step before continuing.'));
         return;
@@ -241,43 +261,4 @@ class ResearchBloc extends Bloc<ResearchEvent, ResearchState> {
     });
   }
   final ResearchRepository repository;
-}
-
-class DashboardState {
-  const DashboardState({this.loading = false, this.summary, this.error});
-  final bool loading;
-  final Map<String, dynamic>? summary;
-  final String? error;
-}
-
-class DashboardCubit extends Cubit<DashboardState> {
-  DashboardCubit(this.repository) : super(const DashboardState());
-  final ResearchRepository repository;
-  Map<String, String> filters = {};
-  String get filterQuery => filters.isEmpty ? '' : '?${Uri(queryParameters: filters).query}';
-  Future<void> refresh({Map<String, String>? scope}) async {
-    if (state.loading) return;
-    if (scope != null) filters = Map.unmodifiable(scope);
-    emit(const DashboardState(loading: true));
-    try {
-      final result = await repository.get('summary$filterQuery');
-      if (!isClosed) emit(DashboardState(summary: result));
-    } on ResearchFailure catch (e) {
-      if (!isClosed)
-        emit(
-          DashboardState(
-            error: e.status == 401 || e.status == 403
-                ? 'Sign in to Tutor as a platform administrator, then retry.'
-                : 'Dashboard unavailable. Retry shortly.',
-          ),
-        );
-    } catch (_) {
-      if (!isClosed)
-        emit(
-          const DashboardState(
-            error: 'Dashboard unavailable. Check your connection.',
-          ),
-        );
-    }
-  }
 }

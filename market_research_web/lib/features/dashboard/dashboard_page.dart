@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'dashboard_bloc.dart';
 import '../../core/theme/ithute_theme.dart';
 import '../../core/layout/admin_sidebar.dart';
-import '../../research_bloc.dart';
 import '../../contact_panel.dart';
 import '../../campus_ranking.dart';
 import '../../site_assessment.dart';
@@ -23,7 +22,7 @@ class Dashboard extends StatefulWidget {
 }
 
 class _DashboardState extends State<Dashboard> {
-  int selected = 0;
+  void send(DashboardEvent event) => context.read<DashboardBloc>().add(event);
   Future<void> chooseDates() async {
     final now = DateTime.now();
     final range = await showDateRangePicker(
@@ -32,20 +31,17 @@ class _DashboardState extends State<Dashboard> {
       lastDate: DateTime(now.year, now.month, now.day),
     );
     if (!mounted || range == null) return;
-    final cubit = context.read<DashboardCubit>();
+    final bloc = context.read<DashboardBloc>();
     String day(DateTime d) => d.toIso8601String().substring(0, 10);
-    await cubit.refresh(
-      scope: {
-        ...cubit.filters,
-        'start': day(range.start),
-        'end': day(range.end),
-      },
-    );
+    send(FiltersChanged({
+      ...bloc.state.filters,
+      'start': day(range.start),
+      'end': day(range.end),
+    }));
   }
 
   Widget filters(BuildContext context, DashboardState state) {
-    final cubit = context.read<DashboardCubit>();
-    final scope = cubit.filters;
+    final scope = state.filters;
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -55,9 +51,7 @@ class _DashboardState extends State<Dashboard> {
           onPressed: state.loading ? null : chooseDates,
           icon: const Icon(Icons.date_range),
           label: Text(
-            scope['start'] == null
-                ? 'All dates'
-                : "${scope['start']} – ${scope['end']}",
+            scope['start'] == null ? 'All dates' : "${scope['start']} – ${scope['end']}",
             textAlign: TextAlign.center,
           ),
         ),
@@ -82,13 +76,13 @@ class _DashboardState extends State<Dashboard> {
                     } else {
                       next['district'] = v;
                     }
-                    cubit.refresh(scope: next);
+                    send(FiltersChanged(next));
                   },
           ),
         ),
         if (scope.isNotEmpty)
           TextButton(
-            onPressed: state.loading ? null : () => cubit.refresh(scope: {}),
+            onPressed: state.loading ? null : () => send(const FiltersChanged({})),
             child: const Text('Clear filters'),
           ),
       ],
@@ -96,55 +90,13 @@ class _DashboardState extends State<Dashboard> {
   }
 
   final scroll = ScrollController();
-  static const sections = [
-    ('Overview', Icons.dashboard_outlined, 'Key research indicators'),
-    (
-      'Student Applications',
-      Icons.assignment_ind_outlined,
-      'Review applicants and manage places by course intake',
-    ),
-    (
-      'Course Intakes',
-      Icons.calendar_month_outlined,
-      'Manage formal registration periods and tuition',
-    ),
-    (
-      'District analysis',
-      Icons.map_outlined,
-      'Geographical demand across Lesotho',
-    ),
-    ('Courses', Icons.school_outlined, 'Learning interests and access'),
-    (
-      'Student interest',
-      Icons.groups_outlined,
-      'Readiness, affordability and schedules',
-    ),
-    (
-      'Campus planning',
-      Icons.location_city_outlined,
-      'Campus ranking and site feasibility',
-    ),
-    ('Contacts', Icons.contacts_outlined, 'Consenting prospective students'),
-    ('Reports', Icons.description_outlined, 'Download research reports'),
-    (
-      'Survey Settings',
-      Icons.settings_outlined,
-      'Manage course selections and learning topics',
-    ),
-  ];
   @override
   void dispose() {
     scroll.dispose();
     super.dispose();
   }
 
-  void select(int value) {
-    if (scroll.hasClients) scroll.jumpTo(0);
-    setState(() => selected = value);
-  }
-
-  Widget rankings(Map<String, dynamic> data, List<(String, String)> items) =>
-      LayoutBuilder(
+  Widget rankings(Map<String, dynamic> data, List<(String, String)> items) => LayoutBuilder(
         builder: (context, c) {
           final w = c.maxWidth >= 700 ? (c.maxWidth - 12) / 2 : c.maxWidth;
           return Wrap(
@@ -166,15 +118,15 @@ class _DashboardState extends State<Dashboard> {
         },
       );
 
-  Widget section(BuildContext context, Map<String, dynamic> data) {
+  Widget section(Section selected, Map<String, dynamic> data) {
     switch (selected) {
-      case 0:
+      case Section.overview:
         return DashboardOverview(data: data);
-      case 1:
-        return ApplicationsPage(openIntakes: () => select(2));
-      case 2:
+      case Section.applications:
+        return ApplicationsPage(openIntakes: () => send(const SectionSelected(Section.intakes)));
+      case Section.intakes:
         return const IntakeSettings();
-      case 3:
+      case Section.districts:
         return Column(
           children: [
             DistrictHeatmap(
@@ -184,20 +136,20 @@ class _DashboardState extends State<Dashboard> {
             rankings(data, [('district', 'District demand')]),
           ],
         );
-      case 4:
+      case Section.courses:
         return rankings(data, [
           ('courses', 'Popular courses'),
           ('mode', 'Learning preference'),
           ('device', 'Device access'),
           ('internet', 'Internet access'),
         ]);
-      case 5:
+      case Section.interests:
         return rankings(data, [
           ('readiness', 'Enrolment readiness'),
           ('budget', 'Monthly tuition'),
           ('schedule', 'Schedule'),
         ]);
-      case 6:
+      case Section.campus:
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -209,36 +161,20 @@ class _DashboardState extends State<Dashboard> {
             const SiteAssessmentPanel(),
           ],
         );
-      case 7:
+      case Section.contacts:
         return const ContactDirectory();
-      case 9:
+      case Section.settings:
         return const CourseSettings();
-      default:
+      case Section.reports:
         return Wrap(
           spacing: 12,
           runSpacing: 8,
           children: [
-            for (final kind in ['pdf', 'xlsx'])
+            for (final kind in [Destination.pdf, Destination.xlsx])
               OutlinedButton.icon(
                 icon: const Icon(Icons.download),
-                label: Text('Download ${kind.toUpperCase()}'),
-                onPressed: () async {
-                  try {
-                    if (await launchUrl(
-                      Uri.base.resolve(
-                        '/api/market-research/reports/$kind${context.read<DashboardCubit>().filterQuery}',
-                      ),
-                      webOnlyWindowName: '_blank',
-                    ))
-                      return;
-                  } catch (_) {}
-                  if (context.mounted)
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Could not open report download.'),
-                      ),
-                    );
-                },
+                label: Text('Download ${kind.name.toUpperCase()}'),
+                onPressed: () => send(NavigationRequested(kind)),
               ),
           ],
         );
@@ -246,140 +182,63 @@ class _DashboardState extends State<Dashboard> {
   }
 
   @override
-  Widget build(
-    BuildContext context,
-  ) => BlocBuilder<DashboardCubit, DashboardState>(
-    builder: (context, state) => LayoutBuilder(
-      builder: (context, c) {
-        final wide = c.maxWidth >= 900;
-        final content = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!wide)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
-                child: DropdownButtonFormField<int>(
-                  key: ValueKey(selected),
-                  initialValue: selected,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Dashboard section',
-                  ),
-                  items: [
-                    for (var i = 0; i < sections.length; i++)
-                      DropdownMenuItem(value: i, child: Text(sections[i].$1)),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) select(value);
-                  },
-                ),
-              ),
+  Widget build(BuildContext context) => BlocConsumer<DashboardBloc, DashboardState>(
+        listenWhen: (old, next) => old.section != next.section,
+        listener: (_, __) {
+          if (scroll.hasClients) scroll.jumpTo(0);
+        },
+        builder: (context, state) {
+          final selected = state.section;
+          final wide = MediaQuery.sizeOf(context).width >= desktopWidth;
+          final (_, _, description) = selected.info;
+          return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (wide) const AdminSidebar() else const SizedBox.shrink(),
+            if (wide) const VerticalDivider(width: 1) else const SizedBox.shrink(),
             Expanded(
-              child: SingleChildScrollView(
-                controller: scroll,
-                padding: EdgeInsets.all(wide ? 28 : 14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      sections[selected].$1,
-                      style: const TextStyle(
-                        fontSize: 30,
-                        fontWeight: FontWeight.w800,
-                        color: ink,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      sections[selected].$3,
-                      style: const TextStyle(color: muted),
-                    ),
-                    if (!wide ||
-                        defaultTargetPlatform == TargetPlatform.android ||
-                        defaultTargetPlatform == TargetPlatform.iOS)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 8),
-                        child: Text(
-                          'Read-only dashboard. Use a computer to make changes.',
-                        ),
-                      ),
-                    const SizedBox(height: 16),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        if (selected != 1)
-                          OutlinedButton.icon(
-                            onPressed: state.loading
-                                ? null
-                                : () => context.read<DashboardCubit>().refresh(),
-                            icon: const Icon(Icons.refresh),
-                            label: const Text('Refresh'),
-                          ),
-                        TextButton.icon(
-                          onPressed: () => launchUrl(
-                            Uri.base.resolve('/research/admin.html'),
-                            webOnlyWindowName: '_self',
-                          ),
-                          icon: const Icon(Icons.manage_accounts_outlined),
-                          label: const Text('Account / sign out'),
-                        ),
-                      ],
-                    ),
+                child: SingleChildScrollView(
+              controller: scroll,
+              padding: EdgeInsets.all(wide ? 28 : 14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text(selected.info.$1,
+                    style: TextStyle(
+                        fontSize: wide ? 30 : 25,
+                        fontFamily: 'DM Sans',
+                        fontWeight: FontWeight.w700,
+                        color: ink)),
+                const SizedBox(height: 4),
+                Text(description, style: const TextStyle(color: muted)),
+                if (!wide ||
+                    defaultTargetPlatform == TargetPlatform.android ||
+                    defaultTargetPlatform == TargetPlatform.iOS)
+                  const Padding(
+                      padding: EdgeInsets.only(top: 10),
+                      child: Text('Read-only dashboard. Use a computer to make changes.',
+                          style: TextStyle(color: muted, fontSize: 13))),
+                const SizedBox(height: 22),
+                if (selected.usesSummary) ...[
+                  IthutePanel(padding: const EdgeInsets.all(12), child: filters(context, state)),
+                  const SizedBox(height: 16),
+                ],
+                if (selected == Section.campus)
+                  const Text(
+                      'The charts use your filters. Campus recommendations and site assessments cover all dates.'),
+                if (state.loading) const LinearProgressIndicator(),
+                if (state.error != null)
+                  IthutePanel(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(state.error!,
+                        style: TextStyle(color: Theme.of(context).colorScheme.error)),
                     const SizedBox(height: 12),
-                    if (selected == 0 || (selected >= 3 && selected <= 6) || selected == 8) ...[
-                      IthutePanel(
-                        padding: const EdgeInsets.all(12),
-                        child: filters(context, state),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-                    if (selected == 6)
-                      const Text(
-                        'Demand charts use selected filters; site assessments and campus recommendations use all-time data.',
-                      ),
-                    if (state.loading) const LinearProgressIndicator(),
-                    if (state.error != null)
-                      IthutePanel(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              state.error!,
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            OutlinedButton.icon(
-                              onPressed: () =>
-                                  context.read<DashboardCubit>().refresh(),
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('Try again'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    if (state.summary != null) section(context, state.summary!),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        );
-        if (!wide) return content;
-        return Row(
-          children: [
-            AdminSidebar(
-              sections: sections,
-              selected: selected,
-              onSelected: select,
-            ),
-            const VerticalDivider(width: 1),
-            Expanded(child: content),
-          ],
-        );
-      },
-    ),
-  );
+                    OutlinedButton.icon(
+                        onPressed: () => send(const RefreshRequested()),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Try again')),
+                  ])),
+                if (state.summary != null)
+                  KeyedSubtree(key: ValueKey(selected), child: section(selected, state.summary!)),
+              ]),
+            )),
+          ]);
+        },
+      );
 }

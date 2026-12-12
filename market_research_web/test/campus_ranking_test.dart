@@ -13,15 +13,19 @@ void main() {
       expect(r.url.queryParameters['demand'], '50');
       return http.Response('{"ranking":[],"shortlist":[]}', 200);
     }));
-    final cubit = CampusCubit(repo);
-    cubit.change(fee: 600, demand:50);
-    await cubit.calculate();
-    expect(cubit.state.data, isNotNull);
-    cubit.change(demand:0, readiness:0, affordability:0);
-    expect(cubit.state.data,isNull);
-    await cubit.calculate();
-    expect(calls,1);
-    await cubit.close();
+    final bloc = CampusBloc(repo);
+    final ready = bloc.stream.firstWhere((s) => s.data != null);
+    bloc.add(const ScenarioChanged(fee: 600, demand: 50));
+    bloc.add(const RankingsRequested());
+    await ready;
+    expect(bloc.state.data, isNotNull);
+    final changed = bloc.stream.firstWhere((s) => s.demand == 0);
+    bloc.add(const ScenarioChanged(demand: 0, readiness: 0, affordability: 0));
+    await changed;
+    expect(bloc.state.data, isNull);
+    bloc.add(const RankingsRequested());
+    await bloc.close();
+    expect(calls, 1);
     repo.close();
   });
 }
