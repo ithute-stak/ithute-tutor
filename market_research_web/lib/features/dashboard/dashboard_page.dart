@@ -99,6 +99,16 @@ class _DashboardState extends State<Dashboard> {
   static const sections = [
     ('Overview', Icons.dashboard_outlined, 'Key research indicators'),
     (
+      'Student Applications',
+      Icons.assignment_ind_outlined,
+      'Review applicants and manage places by course intake',
+    ),
+    (
+      'Course Intakes',
+      Icons.calendar_month_outlined,
+      'Manage formal registration periods and tuition',
+    ),
+    (
       'District analysis',
       Icons.map_outlined,
       'Geographical demand across Lesotho',
@@ -120,16 +130,6 @@ class _DashboardState extends State<Dashboard> {
       'Survey Settings',
       Icons.settings_outlined,
       'Manage course selections and learning topics',
-    ),
-    (
-      'Course Intakes',
-      Icons.calendar_month_outlined,
-      'Manage formal registration periods and tuition',
-    ),
-    (
-      'Student Applications',
-      Icons.assignment_ind_outlined,
-      'Review applicants and manage places by course intake',
     ),
   ];
   @override
@@ -171,6 +171,10 @@ class _DashboardState extends State<Dashboard> {
       case 0:
         return DashboardOverview(data: data);
       case 1:
+        return ApplicationsPage(openIntakes: () => select(2));
+      case 2:
+        return const IntakeSettings();
+      case 3:
         return Column(
           children: [
             DistrictHeatmap(
@@ -180,20 +184,20 @@ class _DashboardState extends State<Dashboard> {
             rankings(data, [('district', 'District demand')]),
           ],
         );
-      case 2:
+      case 4:
         return rankings(data, [
           ('courses', 'Popular courses'),
           ('mode', 'Learning preference'),
           ('device', 'Device access'),
           ('internet', 'Internet access'),
         ]);
-      case 3:
+      case 5:
         return rankings(data, [
           ('readiness', 'Enrolment readiness'),
           ('budget', 'Monthly tuition'),
           ('schedule', 'Schedule'),
         ]);
-      case 4:
+      case 6:
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -205,14 +209,10 @@ class _DashboardState extends State<Dashboard> {
             const SiteAssessmentPanel(),
           ],
         );
-      case 5:
-        return const ContactDirectory();
       case 7:
-        return const CourseSettings();
-      case 8:
-        return const IntakeSettings();
+        return const ContactDirectory();
       case 9:
-        return ApplicationsPage(openIntakes: () => select(8));
+        return const CourseSettings();
       default:
         return Wrap(
           spacing: 12,
@@ -308,13 +308,14 @@ class _DashboardState extends State<Dashboard> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        if (selected != 9) OutlinedButton.icon(
-                          onPressed: state.loading
-                              ? null
-                              : () => context.read<DashboardCubit>().refresh(),
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('Refresh'),
-                        ),
+                        if (selected != 1)
+                          OutlinedButton.icon(
+                            onPressed: state.loading
+                                ? null
+                                : () => context.read<DashboardCubit>().refresh(),
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Refresh'),
+                          ),
                         TextButton.icon(
                           onPressed: () => launchUrl(
                             Uri.base.resolve('/research/admin.html'),
@@ -326,14 +327,14 @@ class _DashboardState extends State<Dashboard> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    if (selected != 5 && selected < 7) ...[
+                    if (selected == 0 || (selected >= 3 && selected <= 6) || selected == 8) ...[
                       IthutePanel(
                         padding: const EdgeInsets.all(12),
                         child: filters(context, state),
                       ),
                       const SizedBox(height: 16),
                     ],
-                    if (selected == 4)
+                    if (selected == 6)
                       const Text(
                         'Demand charts use selected filters; site assessments and campus recommendations use all-time data.',
                       ),
