@@ -45,6 +45,11 @@ extension SectionDisplay on Section {
             Icons.settings_outlined,
             'Manage course selections and learning topics'
           ),
+        Section.administrators => (
+            'Administrators',
+            Icons.admin_panel_settings_outlined,
+            'Staff with access to Ithute Tutor research and admissions'
+          ),
       };
   String? get group => switch (this) {
         Section.applications => 'ADMISSIONS',
@@ -61,6 +66,7 @@ class AdminSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final selected = context.select((DashboardBloc b) => b.state.section);
+    final manage = context.select((DashboardBloc b) => b.state.canManageAdmins);
     final compact = context.select((DashboardBloc b) => b.state.collapsed) && !drawer;
     final motion = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
@@ -90,7 +96,7 @@ class AdminSidebar extends StatelessWidget {
                           icon: const Icon(Icons.close),
                           onPressed: () => Scaffold.of(context).closeDrawer()),
                   ])),
-            for (final section in Section.values) ...[
+            for (final section in Section.values.where((s) => s != Section.administrators || manage)) ...[
               if (section.group != null)
                 if (rail)
                   const Divider(height: 22, indent: 8, endIndent: 8)

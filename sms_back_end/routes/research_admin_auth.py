@@ -34,7 +34,7 @@ def session_account(request, db):
     token = request.cookies.get(COOKIE)
     if not token or len(token) > 128:
         return None
-    return db.execute(text("""SELECT a.email, a.password_hash, a.must_change
+    return db.execute(text("""SELECT a.email, a.password_hash, a.must_change, a.can_manage_admins
         FROM ithute_research_admin_sessions s JOIN ithute_research_admins a ON a.email=s.email
         WHERE s.token_hash=:token AND s.expires_at>now()"""), {"token": digest(token)}).mappings().first()
 

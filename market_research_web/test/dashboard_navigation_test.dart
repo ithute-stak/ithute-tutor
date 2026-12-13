@@ -35,6 +35,7 @@ void main() {
       await tester.tap(find.text('Admin'));
       await tester.pumpAndSettle();
       expect(find.text('Total responses'), findsOneWidget);
+      expect(find.byKey(const ValueKey('nav-administrators')), findsNothing);
       final top = find.byType(AppBar);
       final refresh = find.descendant(of: top, matching: find.byIcon(Icons.refresh_rounded));
       expect(refresh, findsOneWidget);
