@@ -12,6 +12,7 @@ import '../../course_settings.dart';
 import '../../intake_settings.dart';
 import 'overview.dart';
 import '../applications/applications_page.dart';
+import '../administrators/administrators_page.dart';
 import '../../shared/widgets/ranking_card.dart';
 import '../../shared/widgets/panel.dart';
 
@@ -163,6 +164,8 @@ class _DashboardState extends State<Dashboard> {
         );
       case Section.contacts:
         return const ContactDirectory();
+      case Section.administrators:
+        return const AdministratorsPage();
       case Section.settings:
         return const CourseSettings();
       case Section.reports:

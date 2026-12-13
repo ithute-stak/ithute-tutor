@@ -11,10 +11,11 @@ enum Section {
   campus,
   contacts,
   reports,
-  settings;
+  settings,
+  administrators;
 
   bool get usesSummary => switch (this) {
-        applications || intakes || contacts || settings => false,
+        applications || intakes || contacts || settings || administrators => false,
         _ => true,
       };
 }
@@ -75,6 +76,7 @@ class DashboardState {
   final int refreshId;
   final Destination? destination;
 
+  bool get canManageAdmins => summary?['can_manage_admins'] == true;
   String get filterQuery => filters.isEmpty ? '' : '?${Uri(queryParameters: filters).query}';
 
   DashboardState copy(
@@ -116,6 +118,7 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
       emit(state.copy(destination: event.destination));
     });
     on<SectionSelected>((event, emit) {
+      if (event.section == Section.administrators && !state.canManageAdmins) return;
       if (state.admin) emit(state.copy(section: event.section));
     });
     on<FiltersChanged>((event, emit) async {
