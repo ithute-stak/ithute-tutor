@@ -45,7 +45,7 @@ class ResearchPostgresTests(unittest.TestCase):
         cls.catalog_migration = module_from_spec(spec)
         spec.loader.exec_module(cls.catalog_migration)
         cls.registration_migrations = []
-        for name in ("market20261209_registration", "market20261212_review"):
+        for name in ("market20261209_registration", "market20261212_review", "market20261213_admin_access"):
             spec = spec_from_file_location(name, Path(__file__).resolve().parents[1] / f"alembic/versions/{name}.py")
             migration = module_from_spec(spec)
             spec.loader.exec_module(migration)
@@ -62,7 +62,13 @@ class ResearchPostgresTests(unittest.TestCase):
                 cls.admin_migration.upgrade()
                 cls.catalog_migration.upgrade()
                 for migration in cls.registration_migrations:
+                    if migration.revision == "market20261213_admin_access":
+                        conn.execute(text("""INSERT INTO ithute_research_admins(email, password_hash)
+                            VALUES ('bootstrap@example.com', 'fixture')"""))
                     migration.upgrade()
+                cls.bootstrap_access = conn.execute(text(
+                    "SELECT can_manage_admins FROM ithute_research_admins"
+                )).scalar_one()
 
     @classmethod
     def tearDownClass(cls):
@@ -256,6 +262,87 @@ class ResearchPostgresTests(unittest.TestCase):
         self.assertEqual(result["ready_campus"], {"Hlotse": 1})
         self.assertEqual(result["courses"], {"AI": 2, "Programming": 2})
         self.assertNotIn("answers", result)
+
+    def test_account_management_permissions_and_validation(self):
+        self.assertTrue(self.bootstrap_access)
+        path = "/market-research/admin/accounts"
+        data = {"email": "staff@example.com", "temporary_password": "initial-staff-secret"}
+        self.assertEqual(self.client.get(path).status_code, 401)
+        self.assertEqual(self.client.post(path, headers=self.origin, json=data).status_code, 401)
+        self.central.return_value = SimpleNamespace(role="teacher")
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.post(path, headers=self.origin, json=data).status_code, 403)
+        self.central.return_value = SimpleNamespace(role="super_admin", id=101)
+        for headers in ({}, {"Origin": "https://example.org"},
+                        self.origin | {"Sec-CH-UA-Mobile": "?1"},
+                        self.origin | {"User-Agent": "iPhone"}):
+            self.assertEqual(self.client.post(path, headers=headers, json=data).status_code, 403)
+        for change in ({"can_manage_admins": True}, {"email": "invalid"},
+                       {"temporary_password": "short"}, {"temporary_password": " " * 12},
+                       {"temporary_password": "é" * 37}, {"temporary_password": None}):
+            response = self.client.post(path, headers=self.origin, json=data | change)
+            self.assertEqual(response.status_code, 422)
+            self.assertNotIn(data["temporary_password"], response.text)
+        self.assertEqual(self.client.get(path).json(), {"items": []})
+        self.assertEqual(self.client.post(path, headers=self.origin, json=data).status_code, 201)
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(text(
+                "SELECT created_by FROM ithute_research_admins"
+            )).scalar_one(), "platform:101")
+
+    def test_register_tutor_admin_and_first_sign_in(self):
+        # Exercise the same cookie path as the production reverse proxy.
+        proxy = FastAPI()
+        proxy.mount("/api", self.app)
+        base = "/api/market-research/admin"
+        summary = "/api/market-research/summary"
+        path = base + "/accounts"
+
+        def login(email, password, must_change):
+            client = TestClient(proxy, base_url="https://testserver", headers=self.origin)
+            result = client.post(base + "/login", json={"email": email, "password": password})
+            self.assertEqual(result.json(), {"must_change_password": must_change})
+            return client
+
+        with self.engine.begin() as conn:
+            conn.execute(text("""INSERT INTO ithute_research_admins
+                (email, password_hash, can_manage_admins, must_change)
+                VALUES ('owner@example.com', :hash, true, false)"""),
+                {"hash": hash_password("manager-test-password")})
+        owner = login("owner@example.com", "manager-test-password", False)
+        self.assertTrue(owner.get(summary).json()["can_manage_admins"])
+        data = {"email": "  Staff@Example.COM ", "temporary_password": "initial-staff-secret"}
+        created = owner.post(path, json=data)
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json(), {"email": "staff@example.com",
+                         "must_change_password": True, "can_manage_admins": False})
+        self.assertEqual(owner.get(base + "/session").json()["email"], "owner@example.com")
+        self.assertEqual(owner.post(path, json={"email": "staff@example.com",
+                         "temporary_password": "other-test-secret"}).status_code, 409)
+        directory = owner.get(path, headers={"Sec-CH-UA-Mobile": "?1"})
+        self.assertEqual(directory.headers["cache-control"], "no-store")
+        self.assertEqual(directory.json()["items"], [
+            {"email": "owner@example.com", "must_change_password": False, "can_manage_admins": True},
+            created.json()])
+        with self.engine.connect() as conn:
+            row = conn.execute(text("""SELECT created_by, created_at, password_hash
+                FROM ithute_research_admins WHERE email='staff@example.com'""")).one()
+            self.assertEqual(row.created_by, "owner@example.com")
+            self.assertIsNotNone(row.created_at)
+            self.assertNotEqual(row.password_hash, data["temporary_password"])
+
+        staff = login("staff@example.com", data["temporary_password"], True)
+        self.assertEqual(staff.get(summary).status_code, 403)
+        self.assertEqual(staff.get(path).status_code, 403)
+        changed = staff.post(base + "/password", json={
+            "current_password": data["temporary_password"], "new_password": "my-private-test-password"})
+        self.assertEqual(changed.status_code, 200)
+        self.assertFalse(staff.get(summary).json()["can_manage_admins"])
+        self.assertEqual(staff.get(path).status_code, 403)
+        self.assertEqual(staff.post(path, json=data | {"email": "third@example.com"}).status_code, 403)
+        self.assertEqual(staff.post(base + "/login", json={"email": "staff@example.com",
+                         "password": data["temporary_password"]}).status_code, 401)
+        self.assertFalse(owner.get(path).json()["items"][1]["must_change_password"])
 
     def test_local_admin_password_change(self):
         with self.engine.begin() as conn:

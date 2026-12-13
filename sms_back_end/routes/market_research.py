@@ -18,6 +18,7 @@ from routes.research_course_catalog import catalog, CourseEdit, save_course
 
 router = APIRouter(prefix="/market-research", tags=["Market research"])
 limiter = Limiter(key_func=get_remote_address)
+from routes.research_admin_accounts import account_router, can_manage_accounts
 from routes.research_admin_auth import router as admin_router, session_account, same_origin
 router.include_router(admin_router)
 
@@ -105,9 +106,10 @@ def filtered_summary(response: Response, db: Session, start: date | None, end: d
             "trends": {key: dict(sorted(value.items())) for key, value in trends.items()}}
 
 
-@router.get("/summary", dependencies=[Depends(require_research_admin)])
-def summary(response: Response, db: Session = Depends(get_db), start: date | None = None, end: date | None = None, district: str | None = None):
-    return filtered_summary(response, db, start, end, district)
+@router.get("/summary")
+def summary(response: Response, admin=Depends(require_research_admin), db: Session = Depends(get_db), start: date | None = None, end: date | None = None, district: str | None = None):
+    return {**filtered_summary(response, db, start, end, district),
+            "can_manage_admins": can_manage_accounts(admin)}
 
 
 @router.post("/contacts", status_code=201)
@@ -211,3 +213,4 @@ router.include_router(registration_admin_router, dependencies=[Depends(require_r
 
 from routes.registration_review import review_router
 router.include_router(review_router(require_research_admin))
+router.include_router(account_router(require_research_admin))
