@@ -8,6 +8,7 @@ import '../../shared/widgets/panel.dart';
 import '../dashboard/dashboard_bloc.dart';
 import '../dashboard/section_refresh.dart';
 import 'admin_bloc.dart';
+import 'account_row.dart';
 import 'registration_form.dart';
 
 class AdministratorsPage extends StatelessWidget {
@@ -40,7 +41,7 @@ class _Directory extends StatelessWidget {
             AdminRegistrationForm(state: state),
             const SizedBox(height: 16),
           ],
-          if (state.created != null) ...[
+          if (state.created != null || state.notice != null) ...[
             Semantics(
               liveRegion: true,
               child: Container(
@@ -54,7 +55,7 @@ class _Directory extends StatelessWidget {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      '${state.created} registered. Share the temporary password privately. '
+                      state.notice ?? '${state.created} registered. Share the temporary password privately. '
                       'They must change it at first sign-in.',
                       style: const TextStyle(color: ink, height: 1.5),
                     ),
@@ -102,60 +103,12 @@ class _Directory extends StatelessWidget {
                 ),
               for (final account in state.accounts) ...[
                 const Divider(height: 32, color: Color(0xffe0ebe8)),
-                _AccountRow(account),
+                AccountRow(account: account, state: state, desktop: desktop),
               ],
             ]),
           ),
         ]);
       }),
     );
-  }
-}
-
-class _AccountRow extends StatelessWidget {
-  const _AccountRow(this.account);
-  final AdminAccount account;
-
-  @override
-  Widget build(BuildContext context) {
-    final person = Row(children: [
-      CircleAvatar(
-        radius: 20,
-        backgroundColor: const Color(0xffe7f5f1),
-        foregroundColor: teal,
-        child: Icon(account.manager ? Icons.admin_panel_settings_outlined : Icons.person_outline),
-      ),
-      const SizedBox(width: 12),
-      Expanded(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(account.email, style: const TextStyle(fontWeight: FontWeight.w600, color: ink)),
-          const SizedBox(height: 3),
-          Text(account.manager ? 'Account manager' : 'Administrator',
-              style: const TextStyle(color: muted, fontSize: 13)),
-        ]),
-      ),
-    ]);
-    final badge = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      decoration: BoxDecoration(
-        color: account.pending ? const Color(0xfffff3d9) : const Color(0xffe4f6ef),
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Text(account.pending ? 'Password change required' : 'Active',
-          style: TextStyle(
-              color: account.pending ? const Color(0xff86550b) : const Color(0xff096459),
-              fontSize: 12,
-              fontWeight: FontWeight.w700)),
-    );
-    return LayoutBuilder(builder: (context, size) {
-      if (size.maxWidth < 540 || MediaQuery.textScalerOf(context).scale(14) > 18) {
-        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          person,
-          const SizedBox(height: 10),
-          badge,
-        ]);
-      }
-      return Row(children: [Expanded(child: person), const SizedBox(width: 12), badge]);
-    });
   }
 }

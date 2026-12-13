@@ -45,7 +45,8 @@ class ResearchPostgresTests(unittest.TestCase):
         cls.catalog_migration = module_from_spec(spec)
         spec.loader.exec_module(cls.catalog_migration)
         cls.registration_migrations = []
-        for name in ("market20261209_registration", "market20261212_review", "market20261213_admin_access"):
+        for name in ("market20261209_registration", "market20261212_review", "market20261213_admin_access",
+                     "market20261213_staff_status"):
             spec = spec_from_file_location(name, Path(__file__).resolve().parents[1] / f"alembic/versions/{name}.py")
             migration = module_from_spec(spec)
             spec.loader.exec_module(migration)
@@ -94,6 +95,7 @@ class ResearchPostgresTests(unittest.TestCase):
         admin_limiter.reset()
         registration_limiter.reset()
         with self.engine.begin() as conn:
+            conn.execute(text("DELETE FROM ithute_research_admin_access_history"))
             conn.execute(text("DELETE FROM ithute_research_admins"))
         self.central = patch("routes.market_research.central_research_user", wraps=__import__("routes.market_research", fromlist=["central_research_user"]).central_research_user).start()
         self.addCleanup(patch.stopall)
@@ -315,14 +317,16 @@ class ResearchPostgresTests(unittest.TestCase):
         created = owner.post(path, json=data)
         self.assertEqual(created.status_code, 201, created.text)
         self.assertEqual(created.json(), {"email": "staff@example.com",
-                         "must_change_password": True, "can_manage_admins": False})
+                         "must_change_password": True, "can_manage_admins": False,
+                         "access_revision": 0, "suspended": False, "history": []})
         self.assertEqual(owner.get(base + "/session").json()["email"], "owner@example.com")
         self.assertEqual(owner.post(path, json={"email": "staff@example.com",
                          "temporary_password": "other-test-secret"}).status_code, 409)
         directory = owner.get(path, headers={"Sec-CH-UA-Mobile": "?1"})
         self.assertEqual(directory.headers["cache-control"], "no-store")
         self.assertEqual(directory.json()["items"], [
-            {"email": "owner@example.com", "must_change_password": False, "can_manage_admins": True},
+            {"email": "owner@example.com", "must_change_password": False, "can_manage_admins": True,
+             "access_revision": 0, "suspended": False, "history": []},
             created.json()])
         with self.engine.connect() as conn:
             row = conn.execute(text("""SELECT created_by, created_at, password_hash
@@ -343,6 +347,86 @@ class ResearchPostgresTests(unittest.TestCase):
         self.assertEqual(staff.post(base + "/login", json={"email": "staff@example.com",
                          "password": data["temporary_password"]}).status_code, 401)
         self.assertFalse(owner.get(path).json()["items"][1]["must_change_password"])
+
+    def test_suspend_and_restore_revokes_all_sessions_without_affecting_manager(self):
+        proxy = FastAPI()
+        proxy.mount("/api", self.app)
+        admin = "/api/market-research/admin"
+        access = admin + "/accounts/access"
+        payload = {"email": "staff@example.com", "action": "suspend", "revision": 0}
+        with self.engine.begin() as conn:
+            conn.execute(text("""INSERT INTO ithute_research_admins
+                (email, password_hash, can_manage_admins, must_change) VALUES
+                ('owner@example.com', :owner, true, false),
+                ('staff@example.com', :staff, false, false)"""),
+                {"owner": hash_password("manager-test-password"), "staff": hash_password("staff-test-password")})
+
+        def sign_in(name, password):
+            client = TestClient(proxy, base_url="https://testserver", headers=self.origin)
+            result = client.post(admin + "/login", json={"email": name, "password": password})
+            self.assertEqual(result.status_code, 200, result.text)
+            return client
+
+        owner = sign_in("owner@example.com", "manager-test-password")
+        staff = sign_in("staff@example.com", "staff-test-password")
+        other = sign_in("staff@example.com", "staff-test-password")
+        self.assertEqual(staff.post(access, json=payload).status_code, 403)
+        self.assertEqual(owner.post(access, json=payload | {"email": "owner@example.com"}).status_code, 403)
+        suspended = owner.post(access, json=payload)
+        self.assertEqual(suspended.status_code, 200, suspended.text)
+        self.assertTrue(suspended.json()["suspended"])
+        self.assertEqual(suspended.json()["access_revision"], 1)
+        for client in (staff, other):
+            self.assertEqual(client.get(admin + "/session").status_code, 401)
+            self.assertEqual(client.get("/api/market-research/summary").status_code, 401)
+        self.assertEqual(staff.post(admin + "/password", json={"current_password": "staff-test-password",
+                         "new_password": "new-test-password"}).status_code, 401)
+        credentials = {"email": payload["email"], "password": "staff-test-password"}
+        self.assertEqual(staff.post(admin + "/login", json=credentials).status_code, 401)
+        restored = owner.post(access, json=payload | {"action": "reactivate", "revision": 1})
+        self.assertEqual(restored.status_code, 200)
+        self.assertFalse(restored.json()["suspended"])
+        self.assertFalse(restored.json()["can_manage_admins"])
+        self.assertEqual(restored.json()["access_revision"], 2)
+        self.assertEqual(owner.post(access, json=payload).status_code, 409)
+        history = owner.get(admin + "/accounts").json()["items"][1]["history"]
+        self.assertEqual([item["suspended"] for item in history], [False, True])
+        self.assertTrue(all(h["changed_by"] == "owner@example.com" and h["changed_at"] for h in history))
+        self.assertEqual(staff.get(admin + "/session").status_code, 401)
+        self.assertEqual(other.get(admin + "/session").status_code, 401)
+        self.assertEqual(staff.post(admin + "/login", json=credentials).status_code, 200)
+        self.assertEqual(staff.get("/api/market-research/summary").status_code, 200)
+        self.assertEqual(staff.get(admin + "/accounts").status_code, 403)
+
+    def test_access_change_restrictions_and_concurrent_confirmations(self):
+        path = "/market-research/admin/accounts/access"
+        data = {"email": "staff@example.com", "action": "suspend", "revision": 0}
+        self.assertEqual(self.client.post(path, json=data, headers=self.origin).status_code, 401)
+        self.central.return_value = SimpleNamespace(role="super_admin", email="central@example.com")
+        with self.engine.begin() as conn:
+            conn.execute(text("""INSERT INTO ithute_research_admins(email, password_hash, can_manage_admins)
+                VALUES ('owner@example.com','fixture', true), ('staff@example.com','fixture', false)"""))
+        for headers in ({}, {"Origin": "https://example.org"}, self.origin | {"Sec-CH-UA-Mobile": "?1"},
+                        self.origin | {"User-Agent": "iPhone"}):
+            self.assertEqual(self.client.post(path, headers=headers, json=data).status_code, 403)
+        for change, status in (({"email": "owner@example.com"}, 403), ({"email": "missing@example.com"}, 404),
+                               ({"action": "reactivate"}, 409), ({"action": "delete"}, 422),
+                               ({"can_manage_admins": True}, 422), ({"revision": False}, 422)):
+            self.assertEqual(self.client.post(path, headers=self.origin, json=data | change).status_code, status)
+        barrier = Barrier(2)
+
+        def submit(_):
+            with TestClient(self.app) as client:
+                barrier.wait(timeout=10)
+                return client.post(path, headers=self.origin, json=data).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(submit, range(2))), [200, 409])
+        restored = self.client.post(path, headers=self.origin,
+                                    json=data | {"action": "reactivate", "revision": 1}).json()
+        self.assertTrue(restored["must_change_password"])
+        self.assertEqual(len(restored["history"]), 2)
+        self.assertNotIn("password_hash", restored)
 
     def test_local_admin_password_change(self):
         with self.engine.begin() as conn:

@@ -34,9 +34,9 @@ def session_account(request, db):
     token = request.cookies.get(COOKIE)
     if not token or len(token) > 128:
         return None
-    return db.execute(text("""SELECT a.email, a.password_hash, a.must_change, a.can_manage_admins
+    return db.execute(text("""SELECT a.email, a.password_hash, a.must_change, a.can_manage_admins, a.access_revision
         FROM ithute_research_admin_sessions s JOIN ithute_research_admins a ON a.email=s.email
-        WHERE s.token_hash=:token AND s.expires_at>now()"""), {"token": digest(token)}).mappings().first()
+        WHERE s.token_hash=:token AND s.expires_at>now() AND NOT a.suspended"""), {"token": digest(token)}).mappings().first()
 
 def issue(response, db, email):
     token = secrets.token_urlsafe(32)
@@ -53,7 +53,9 @@ def issue(response, db, email):
 def login(request: Request, response: Response, payload: Login, db: Session=Depends(get_db)):
     same_origin(request)
     email=payload.email.strip().lower()
-    row=db.execute(text("SELECT password_hash,must_change FROM ithute_research_admins WHERE email=:email"), {"email":email}).mappings().first()
+    # Lock through session issuance so a concurrent suspension revokes this login too.
+    row = db.execute(text("""SELECT password_hash, must_change FROM ithute_research_admins
+        WHERE email=:email AND NOT suspended FOR UPDATE"""), {"email": email}).mappings().first()
     if len(payload.password.encode())>72 or not row or not verify_password(payload.password,row["password_hash"]):
         raise HTTPException(401,"Invalid credentials")
     issue(response,db,email)
@@ -77,10 +79,12 @@ def change(request: Request,response: Response,payload: Change,db: Session=Depen
     if len(payload.new_password.encode())>72 or verify_password(payload.new_password,row["password_hash"]):
         raise HTTPException(422,"Choose a different password of 12 to 72 bytes")
     result=db.execute(text("""UPDATE ithute_research_admins SET password_hash=:new,must_change=false
-        WHERE email=:email AND password_hash=:old"""),{"new":hash_password(payload.new_password),"email":row["email"],"old":row["password_hash"]})
+        WHERE email=:email AND password_hash=:old AND NOT suspended AND access_revision=:revision"""),
+        {"new": hash_password(payload.new_password), "email": row["email"],
+         "old": row["password_hash"], "revision": row["access_revision"]})
     if result.rowcount!=1:
         db.rollback()
-        raise HTTPException(409,"Password already changed")
+        raise HTTPException(409,"Account changed. Sign in again.")
     db.execute(text("DELETE FROM ithute_research_admin_sessions WHERE email=:email"),{"email":row["email"]})
     issue(response,db,row["email"])
     return {"must_change_password":False}
