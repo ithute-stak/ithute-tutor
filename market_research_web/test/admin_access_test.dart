@@ -14,7 +14,7 @@ import 'package:ithute_market_research/research_bloc.dart';
 const owner = {'email': 'owner@example.com', 'can_manage_admins': true};
 const staff = {'email': 'staff@example.com', 'access_revision': 2, 'suspended': false};
 const paused = {
-  ...staff,
+  'email': 'staff@example.com',
   'suspended': true,
   'access_revision': 3,
   'history': [
