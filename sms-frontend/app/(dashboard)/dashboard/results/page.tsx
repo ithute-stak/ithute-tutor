@@ -92,8 +92,11 @@ function Results({school}:{school:string}){
         <Button>Generate report card</Button>
       </form>
       {card&&<article className="space-y-3"><h3>{card.report_title} · {card.student} · {card.term} · {card.overall_percentage==null?"No scores":card.overall_percentage+"%"} {card.overall_grade}</h3>
-        {card.subjects.map(s=><p key={s.subject_id}>{s.subject} · {s.percentage==null?"No score":s.percentage+"%"} {s.grade}</p>)}
+        {card.template==="detailed" && <p>Subjects reported · {card.subjects.length}</p>}
+        {card.template!=="summary" && card.subjects.map(s=><p key={s.subject_id}>{s.subject} {card.template==="detailed" && "("+s.assessments_count+" scored)"} · {s.percentage==null?"No score":s.percentage+"%"} {s.grade}</p>)}
+        {card.promotion && <p>Promotion recommendation · {card.promotion}</p>}
         {card.report_note && <p>{card.report_note}</p>}
+        {card.signature && <p>{card.signature} _____________________</p>}
         <SchoolDownload url={"/academic/report-cards/"+card.student_id+"/pdf?term_id="+card.term_id} label="Download report" filename={"report-"+card.student_id}/>
       </article>}
     </section>

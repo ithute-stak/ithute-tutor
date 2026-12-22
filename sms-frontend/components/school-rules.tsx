@@ -6,7 +6,9 @@ import { Input } from "@/components/ui/input"
 import { failure } from "@/components/school-services"
 import api from "@/lib/axios-setup"
 
-type Rules = {
+import { AcademicOptions, invalidRules, type AcademicRules } from "./academic-rules"
+
+type Rules = AcademicRules & {
   attendance_days: number[]
   exam_days: number[]
   grades: {minimum:number,label:string}[]
@@ -51,6 +53,8 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
   }
   async function save(e:FormEvent){
     e.preventDefault()
+    const issue=invalidRules(rules)
+    if(issue){setError(issue);return}
     if(grades.some((g,i)=>!g.label.trim() || (i===0 ? g.minimum!==0 : g.minimum<=grades[i-1].minimum)) ||
         new Set(grades.map(g=>g.label.trim().toLowerCase())).size!==grades.length){
       setError("Start at 0%, use increasing minimum scores and give each grade a different label.")
@@ -60,6 +64,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
     try {
       const {data}=await api.put<Configuration>(endpoint,{...config,rules},{headers:{"X-School-ID":school}})
       if(data.school_id!==school)throw Error()
+      window.dispatchEvent(new Event("school-rules-saved"))
       setSaved(data)
       setDraft(data.rules)
       setNotice("Rules saved for "+name+".")
@@ -110,6 +115,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
         <Button type="button" variant="outline" disabled={grades.length>=20 || grades.at(-1)?.minimum===100}
           onClick={()=>change({grades:[...grades,{minimum:(grades.at(-1)?.minimum??-1)+1,label:""}]})}>Add grade</Button>
       </section>
+      <AcademicOptions rules={rules} change={change}/>
     </fieldset>
     {error && <p role="alert" className="text-destructive">{error} <Button variant="link" type="button" onClick={()=>reload(attempt+1)}>Discard and reload</Button></p>}
     <div className="flex flex-wrap items-center gap-3">

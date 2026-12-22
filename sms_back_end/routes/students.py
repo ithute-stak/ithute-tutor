@@ -119,16 +119,13 @@ def _open_enrollment(db: Session, student_id: UUID, school_id: UUID, payload: En
     return enrollment
 
 
+@router.post("/reserve-admission-number", response_model=StudentAdmissionNumberResponse)
 @router.get("/generate-admission-number", response_model=StudentAdmissionNumberResponse)
 def generate_student_admission_number(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*DIRECTORY)),
+    context: SchoolContext = Depends(require_school_roles(*STUDENT_MANAGERS)),
 ):
-    try:
-        admission_number = StudentAdmissionNumberService.generate_admission_number(db=db)
-        return {"admission_number": admission_number}
-    except RuntimeError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"admission_number": StudentAdmissionNumberService.generate_admission_number(db, context.school_id)}
 
 
 @router.post("/", response_model=StudentRead, status_code=201)
@@ -143,6 +140,7 @@ def create_student(
         raise HTTPException(409, "This email already has a Tutor identity; enrol the existing learner instead")
 
     reserve_place(db, context.school_id, payload.class_id)
+    StudentAdmissionNumberService.claim(db, context.school_id, payload.admission_number)
     user_payload = payload.user.model_dump(exclude={"person", "password", "school_id", "role"})
     user = User(
         **user_payload,

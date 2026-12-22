@@ -52,6 +52,20 @@ export function CalendarSettings() {
 function CalendarEditor({school,name,manage}:{school:string,name:string,manage:boolean}) {
   const [revision,refresh]=useState(0)
   const {calendar,error}=useCalendar(school,revision)
+  const [holidays,setHolidays]=useState<{name:string,start:string,end:string}[]>([])
+  const [holidayError,setHolidayError]=useState(false)
+  useEffect(()=>{
+    const saved=()=>refresh(v=>v+1)
+    window.addEventListener("school-rules-saved",saved)
+    return ()=>window.removeEventListener("school-rules-saved",saved)
+  },[])
+  useEffect(()=>{
+    const controller=new AbortController()
+    api.get("/api/academic/holidays",{headers:{"X-School-ID":school},signal:controller.signal})
+      .then(({data})=>{if(!controller.signal.aborted){setHolidays(data);setHolidayError(false)}})
+      .catch(()=>{if(!controller.signal.aborted)setHolidayError(true)})
+    return ()=>controller.abort()
+  },[school,revision])
   const [year,setYear]=useState(blank())
   const [terms,setTerms]=useState([blank("Term 1")])
   const [current,setCurrent]=useState("")
@@ -117,6 +131,11 @@ function CalendarEditor({school,name,manage}:{school:string,name:string,manage:b
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">{calendar.terms.filter(t=>t.academic_year_id===y.id).map(t=>
         <div className="rounded-lg bg-muted p-3 text-sm" key={t.id}><strong>{t.name} {t.is_current?"· Current":t.is_closed?"· Closed":""}</strong><p>{t.start_date} – {t.end_date}</p></div>)}</div>
     </div>)}
+    {holidayError ? <p role="alert">Unable to load holidays. <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p> :
+      holidays.length>0 && <section className="space-y-2 border-t pt-4">
+        <h3 className="font-semibold">School holidays</h3>
+        {holidays.map(h=><p key={h.start} className="text-sm">{h.name} · {h.start}{h.start!==h.end && " – "+h.end}</p>)}
+      </section>}
     <Link className="inline-block text-sm font-medium text-primary underline" href="/dashboard/academics">View academic periods and manage activation</Link>
   </section>
 }
