@@ -641,9 +641,11 @@ def mark_sheet(assessment_id: UUID, db: Session = Depends(get_db),
 
 @router.get("/report-cards/{student_id}/pdf")
 def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
-               context: SchoolContext = Depends(get_school_context)):
+               context: SchoolContext = Depends(get_school_context), school_id: UUID | None = None):
     from utils.school_pdf import document
     from database.multi_tenant_school_management.models import Person
+    if school_id is not None and school_id != context.school_id:
+        raise HTTPException(409, "School changed. Reopen the selected school.")
     card = report_card(student_id, term_id, db, context)
     person = db.get(Person, student_id)
     name = f"{person.first_name} {person.last_name}" if person else card["student"]

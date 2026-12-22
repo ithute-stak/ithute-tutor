@@ -494,7 +494,7 @@ def test_packages_support_and_expiry(workspace):
         answer(b.id, ticket, Message(message="Duplicate"), db, user)
 
 
-def test_calendar_roster_capacity_and_roll(workspace):
+def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     from datetime import date
     from routes.school_setup import configure, Setup, options
     from routes.register import classes, roster, mark, Roll, move, Move
@@ -593,6 +593,21 @@ def test_calendar_roster_capacity_and_roll(workspace):
     assert my_portal(db,learner)["reports"][0]["id"]==term.id
     with pytest.raises(HTTPException, match="locked"):
         upsert_assessment_result(exam.id, score, db, staff)
+    from routes import quiz
+    monkeypatch.setattr(quiz,"notify_user",lambda *args,**kwargs:None)
+    online = create_assessment(test.model_copy(update={"title":"Online","assessment_type":"quiz"}), db, staff)
+    with pytest.raises(HTTPException,match="full assessment"):
+        quiz.open_quiz(online.id,db,ctx)
+    question = quiz.add_quiz_question(online.id,quiz.QuizQuestionCreate(
+        prompt="Half of ten",topic_key="Fractions",correct_answer="5",points=50),db,staff)
+    quiz.open_quiz(online.id,db,ctx)
+    attempt=quiz.start_attempt(online.id,db,learner)
+    assert quiz.start_attempt(online.id,db,learner).id==attempt.id
+    submitted=quiz.submit_attempt(attempt.id,quiz.AttemptSubmission(responses={str(question.id):"5"}),db,learner)
+    assert submitted.score==50 and submitted.status=="graded"
+    publish_assessment(online.id,True,db,ctx)
+    with pytest.raises(HTTPException,match="locked"):
+        quiz.start_attempt(online.id,db,learner)
     change_term(term.id,"activate",db,ctx)
     change_term(term.id,"close",db,ctx)
     with pytest.raises(HTTPException,match="closed"):
@@ -755,3 +770,120 @@ def test_finance_access_matrix(workspace, role, fees, payroll):
     with TestClient(app,headers={"X-School-ID":str(a.id)}) as client:
         assert client.get("/finance/fees").status_code==fees
         assert client.get("/finance/payroll").status_code==payroll
+
+
+def test_family_access_and_adaptive_practice(workspace, monkeypatch):
+    from datetime import date
+    from database.multi_tenant_school_management.models import (
+        Grade, Subject, Class, SchoolClass, SchoolGradeSubject, Student, StudentEnrollment,
+        Person, ParentStudent,
+    )
+    from database.multi_tenant_school_management.models.tutor_completion import MasteryRecord, Lesson
+    from routes import families, lms, tutor_coach as coach
+    from routes.portal import my_portal
+    from utils.school_context import SchoolContext
+    db,user,(a,b),_=workspace
+    ctx=select_school(db,user,b)
+    student=User(username="Learner",role="student",email=f"{uuid4()}@example.org",school_id=b.id)
+    parent=User(username="Family",role="parent",email=f"{uuid4()}@example.org",auth_user_id=uuid4())
+    grade=Grade(name=uuid4().hex)
+    subject=Subject(name=uuid4().hex)
+    db.add_all([student,parent,grade,subject])
+    db.flush()
+    room=Class(name="A",grade_id=grade.id)
+    other=Class(name="B",grade_id=grade.id)
+    db.add_all([room,other,SchoolMembership(school_id=b.id,user_id=student.id,role="student")])
+    db.flush()
+    db.add_all([Person(id=student.id,first_name="Test",last_name="Child",gender="female",
+                       date_of_birth=date(2014,1,1),nationality="Mosotho"),
+                Student(id=student.id,class_id=room.id,admission_number=uuid4().hex),
+                SchoolClass(school_id=b.id,class_id=room.id,capacity=25),
+                SchoolClass(school_id=b.id,class_id=other.id,capacity=25),
+                SchoolGradeSubject(school_id=b.id,grade_id=grade.id,subject_id=subject.id,
+                                   daily_credit_hours=1,weekly_credit_hours=5)])
+    db.flush()
+    db.add(StudentEnrollment(student_id=student.id,school_id=b.id,class_id=room.id,start_date=date.today()))
+    db.commit()
+    learner=SchoolContext(b.id,"student",student.id)
+    family=SchoolContext(b.id,"parent",parent.id)
+    assert not my_portal(db,family)["children"]
+    payload=families.FamilyLink(student_id=student.id,auth_user_id=parent.auth_user_id,email=parent.email,
+                                role="parent",verified=True)
+    link=families.link_family(payload,db,ctx)
+    assert len(my_portal(db,family)["children"])==1
+    with pytest.raises(HTTPException,match="already"):
+        families.link_family(payload,db,ctx)
+    notice=families.Notice(audience="families",title="School day",message="Open at seven")
+    assert families.announce(notice,db,ctx)["recipients"]==1
+    from routes.notification import _visible_notifications
+    assert not _visible_notifications(db,user,ctx).filter_by(event="school.announcement").count()
+    assert my_portal(db,family)["notices"][0]["message"]==notice.message
+    assert not my_portal(db,learner).get("notices")
+    course=dict(class_id=room.id,subject_id=subject.id)
+    lesson=lms.create_lesson(lms.LessonCreate(**course,title="Fractions",body="The denominator counts equal parts."),db,ctx)
+    prompt=coach.Prompt(text="What is the denominator?")
+    assert not coach.ask(prompt,db,learner)["sources"]
+    lms.publish_lesson(lesson.id,db,ctx)
+    db.add(Lesson(school_id=b.id,class_id=other.id,subject_id=subject.id,status="published",
+                  title="Other class",body="Different denominator"))
+    db.commit()
+    assert [s["lesson_id"] for s in coach.ask(prompt,db,learner)["sources"]]==[lesson.id]
+    assert len(my_portal(db,family)["children"][0]["lessons"])==1
+    q=lms.QuestionCreate(**course,topic_key="Fractions",prompt="Half of 6?",correct_answer="3",explanation="Divide by two.")
+    first=lms.create_question(q,db,ctx)
+    lms.create_question(q.model_copy(update={"class_id":other.id}),db,ctx)
+    with pytest.raises(HTTPException,match="quiz editor"):
+        lms.create_question(q.model_copy(update={"assessment_id":uuid4()}),db,ctx)
+    practice=coach.practice_questions(student.id,10,db,learner)
+    assert [r["id"] for r in practice]==[first.id] and "correct_answer" not in practice[0]
+    assert not coach.answer(first.id,coach.Prompt(text="4"),db,learner)["correct"]
+    with pytest.raises(HTTPException,match="today"):
+        coach.answer(first.id,coach.Prompt(text="3"),db,learner)
+    assert db.query(MasteryRecord).one().evidence_count==1
+    assert not coach.practice_questions(student.id,10,db,learner)
+    assert coach.auto_study_plan(student.id,db,learner).items[0]["topic"]=="Fractions"
+    monkeypatch.setattr(lms,"notify_user",lambda *args,**kwargs:None)
+    task=lms.create_assignment(lms.AssignmentCreate(**course,title="Practice",instructions="Show your calculation",
+                                                     allow_resubmission=False),db,ctx)
+    lms.publish_assignment(task.id,db,ctx)
+    submission=lms.submit_assignment(task.id,lms.SubmissionCreate(answer_text="6 / 2"),db,learner)
+    with pytest.raises(HTTPException,match="resubmission"):
+        lms.submit_assignment(task.id,lms.SubmissionCreate(answer_text="Again"),db,learner)
+    lms.grade_submission(submission.id,lms.GradeSubmission(score=90,feedback="Good"),db,ctx)
+    assert my_portal(db,family)["children"][0]["submissions"][0].feedback=="Good"
+    families.unlink(link["id"],db,ctx)
+    assert not my_portal(db,family)["children"]
+    with pytest.raises(HTTPException):
+        lms.learner_mastery(student.id,db,family)
+    assert not db.query(ParentStudent).count()
+    exercise_operations(db,ctx,student.id)
+    with pytest.raises(HTTPException,match="No active"):
+        families.announce(notice,db,ctx)
+
+
+def exercise_operations(db,ctx,student_id):
+    from datetime import datetime, timezone, timedelta
+    from routes import school_operations as ops
+    assert [row["id"] for row in ops.learners(db,ctx)]==[student_id]
+    book=ops.add_book(ops.BookCreate(title="Geometry",copies_total=2),db,ctx)
+    data=ops.LoanCreate(book_id=book.id,student_id=student_id,due_at=datetime.now(timezone.utc)+timedelta(days=7))
+    loan=ops.borrow_book(data,db,ctx)
+    assert len(ops.loans(db,ctx))==1 and book.copies_available==1
+    with pytest.raises(HTTPException,match="already"):
+        ops.borrow_book(data,db,ctx)
+    ops.return_book(loan.id,db,ctx)
+    ops.return_book(loan.id,db,ctx)
+    assert not ops.loans(db,ctx) and book.copies_available==2
+    route=ops.add_route(ops.RouteCreate(name="Campus"),db,ctx)
+    ride=ops.TransportAssign(student_id=student_id,route_id=route.id,pickup_stop="North")
+    item=ops.assign_transport(ride,db,ctx)
+    with pytest.raises(HTTPException,match="already"):
+        ops.assign_transport(ride,db,ctx)
+    ops.remove_passenger(item.id,db,ctx)
+    assert not ops.passengers(db,ctx)
+    assert ops.assign_transport(ride,db,ctx).id==item.id
+    asset=ops.add_asset(ops.AssetCreate(name="Chairs",asset_code="CH",quantity=10),db,ctx)
+    count=ops.StockCount(expected=10,quantity=9,reason="Damaged chair")
+    assert ops.count_asset(asset.id,count,db,ctx)["quantity"]==9
+    with pytest.raises(HTTPException,match="changed"):
+        ops.count_asset(asset.id,count,db,ctx)

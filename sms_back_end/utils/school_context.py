@@ -31,17 +31,21 @@ MODULES = {
 }
 
 
+def module_enabled(db, school_id, module):
+    enabled = db.execute(text("""
+        SELECT :module = ANY(modules) AND (expires IS NULL OR expires >= :today)
+        FROM tutor_services WHERE school_id=:school
+    """), dict(module=module, school=school_id, today=school_today(db, school_id))).scalar()
+    return enabled is not False
+
+
 def _activate(request: Request, db: Session, context: SchoolContext) -> SchoolContext:
     bind_school(db, context.school_id)
     route = request.scope.get("route")
     prefix = getattr(route, "path", request.scope.get("path", "")).strip("/").split("/")[0]
     for module, prefixes in MODULES.items():
         if prefix in prefixes:
-            enabled = db.execute(text("""
-                SELECT :module = ANY(modules) AND (expires IS NULL OR expires >= :today)
-                FROM tutor_services WHERE school_id=:school
-            """), dict(module=module, school=context.school_id, today=school_today(db, context.school_id))).scalar()
-            if enabled is False:
+            if not module_enabled(db, context.school_id, module):
                 raise HTTPException(403, f"School subscription does not include {module}")
     current_school_id.set(str(context.school_id))
     return context

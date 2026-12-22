@@ -21,7 +21,7 @@ export default function LearningCenterPage() {
   const { workspace } = useSchoolWorkspace()
   const role = workspace?.role ?? ""
   const canWrite = Boolean(workspace?.is_platform_admin) || WRITER_ROLES.includes(role)
-  const isStudent = role === "student"
+  const isStudent = role === "student" || role === "prefect"
   const [tab, setTab] = React.useState<Tab>("lessons")
   const [catalog, setCatalog] = React.useState<CurriculumCatalog | null>(null)
   const [lessons, setLessons] = React.useState<Lesson[]>([])
@@ -41,11 +41,11 @@ export default function LearningCenterPage() {
   const refresh = React.useCallback(async () => {
     setLoading(true); setError(null)
     try {
-      const [nextLessons, nextAssignments, nextCatalog] = await Promise.all([getLessons(), getAssignments(), getCurriculumCatalog()])
+      const [nextLessons, nextAssignments, nextCatalog] = await Promise.all([getLessons(), getAssignments(), canWrite ? getCurriculumCatalog() : null])
       setLessons(nextLessons); setAssignments(nextAssignments); setCatalog(nextCatalog)
     } catch (err) { setError(err instanceof Error ? err.message : "Unable to load learning center") }
     finally { setLoading(false) }
-  }, [])
+  }, [canWrite])
   React.useEffect(() => { void refresh() }, [workspace?.school.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (action: () => Promise<unknown>, success: string) => {

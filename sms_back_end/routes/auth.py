@@ -76,6 +76,7 @@ def _clear_session_cookies(response) -> None:
         settings.AUTH_OIDC_STATE_COOKIE_NAME,
         settings.AUTH_OIDC_NONCE_COOKIE_NAME,
         settings.AUTH_OIDC_VERIFIER_COOKIE_NAME,
+        "tutor_mobile_login",
         SCHOOL_WORKSPACE_COOKIE,
     ):
         response.delete_cookie(name, path="/")
@@ -124,7 +125,7 @@ def _user_belongs_to_school(db: Session, user: User, school_id: uuid.UUID) -> bo
 
 
 @router.get("/oidc/login")
-def oidc_login() -> RedirectResponse:
+def oidc_login(mobile: bool = False) -> RedirectResponse:
     verifier = secrets.token_urlsafe(64)[:96]
     state_value = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -142,6 +143,7 @@ def oidc_login() -> RedirectResponse:
     )
     response = RedirectResponse(f"{settings.auth_authorization_url}?{query}", status_code=303)
     short_cookie = _cookie_kwargs(600)
+    response.set_cookie("tutor_mobile_login", "1" if mobile else "0", **short_cookie)
     response.set_cookie(settings.AUTH_OIDC_STATE_COOKIE_NAME, state_value, **short_cookie)
     response.set_cookie(settings.AUTH_OIDC_NONCE_COOKIE_NAME, nonce, **short_cookie)
     response.set_cookie(settings.AUTH_OIDC_VERIFIER_COOKIE_NAME, verifier, **short_cookie)
@@ -226,12 +228,15 @@ def oidc_callback(
         )
         destination = "/dashboard" if has_membership else "/onboarding/school"
 
+    if destination in ("/platform", "/dashboard") and request.cookies.get("tutor_mobile_login") == "1":
+        destination = "/research/?view=school"
     response = RedirectResponse(f"{settings.TUTOR_FRONTEND_URL.rstrip('/')}{destination}", status_code=303)
     _set_session_cookies(response, access_token, refresh_token)
     for name in (
         settings.AUTH_OIDC_STATE_COOKIE_NAME,
         settings.AUTH_OIDC_NONCE_COOKIE_NAME,
         settings.AUTH_OIDC_VERIFIER_COOKIE_NAME,
+        "tutor_mobile_login",
     ):
         response.delete_cookie(name, path="/")
     return _no_store(response)

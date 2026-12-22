@@ -29,7 +29,7 @@ type QuestionType = "multiple_choice" | "true_false" | "short_answer" | "long_an
 export default function OnlineQuizPage() {
   const { workspace } = useSchoolWorkspace()
   const role = workspace?.role ?? ""
-  const isStudent = role === "student"
+  const isStudent = role === "student" || role === "prefect"
   const canManage = Boolean(workspace?.is_platform_admin) || STAFF_ROLES.includes(role)
 
   const [loading, setLoading] = React.useState(true)

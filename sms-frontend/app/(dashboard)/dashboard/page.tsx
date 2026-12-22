@@ -1,6 +1,8 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { Schedule, Notices, Plans, type Slot, type Notice } from "@/components/family-hub"
+import type { StudyPlan } from "@/api/tutor"
 import { SchoolDownload } from "@/components/school-download"
 import Link from "next/link"
 import { ArrowUpRight, CheckCircle2, Circle, RefreshCw } from "lucide-react"
@@ -13,16 +15,18 @@ import { ClassRegisterDialog } from "./_components/class_grade"
 
 type Learner = {
   student_id: string; name: string | null
-  assignments: {id: string; title: string; due_at: string | null}[]
+  assignments: {id: string; title: string; instructions:string; due_at: string | null}[]
   reports?: {id:string;name:string;start:string}[]
   attendance?: Record<string,number>; fee_balance?:string; currency?:string
-  results: unknown[]; submissions: unknown[]
+  results: unknown[]; submissions: {assignment_id:string;status:string;score?:number;feedback?:string}[]
+  schedule?:Slot[]; study_plans?:StudyPlan[]
+  lessons?:{id:string;title:string;summary?:string;body?:string}[]
 }
 type Overview = {portal: "management"; classes: number; active_students: number; teachers: number;
   pending_submissions: number; academic_year: string | null}
-type Portal = Overview | {portal: "parent"; children: Learner[]} | ({portal: "student"} & Learner)
+type Portal = (Overview | {portal: "parent"; children: Learner[]} | ({portal: "student"} & Learner)
   | {portal: "teacher"; teaching_assignments: unknown[]; pending_marking: unknown[]}
-  | {portal: "staff"}
+  | {portal: "staff"}) & {notices?:Notice[]; schedule?:Slot[]}
 
 function Metrics({items}: {items: [string, number][]}) {
   return <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -44,9 +48,17 @@ function Learning({learner}: {learner: Learner}) {
     <div className="flex flex-wrap gap-2">{learner.reports?.map(t=><SchoolDownload key={t.id}
       url={"/academic/report-cards/"+learner.student_id+"/pdf?term_id="+t.id}
       label={t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+learner.student_id+"-"+t.id}/>)}</div>
+    <Schedule items={learner.schedule}/>
+    <Plans plans={learner.study_plans}/>
+    {learner.lessons?.map(l=><details key={l.id} className="border-t pt-3">
+      <summary className="cursor-pointer font-medium">{l.title}</summary>
+      <p>{l.summary}</p><p className="whitespace-pre-line">{l.body}</p>
+    </details>)}
     {learner.assignments.length === 0 && <p>No published assignments yet.</p>}
     {learner.assignments.map(task => <div key={task.id} className="flex flex-wrap justify-between gap-3 border-t pt-3">
-      <span>{task.title}</span><span className="text-sm text-muted-foreground">{task.due_at ? new Date(task.due_at).toLocaleDateString() : "No due date"}</span>
+      <div><strong>{task.title}</strong><p>{task.instructions}</p>
+        {learner.submissions.filter(s=>s.assignment_id===task.id).slice(0,1).map(s=>
+          <p key={s.assignment_id} className="text-sm text-teal-700">{s.status} {s.score} {s.feedback}</p>)}</div><span className="text-sm text-muted-foreground">{task.due_at ? new Date(task.due_at).toLocaleDateString() : "No due date"}</span>
     </div>)}
   </article>
 }
@@ -105,6 +117,7 @@ export default function Page() {
     </>}
     {portal?.portal === "teacher" && <Metrics items={[["Teaching assignments", portal.teaching_assignments.length],
       ["Recent work awaiting marking", portal.pending_marking.length]]}/>}
+    {portal?.portal === "teacher" && <Schedule items={portal.schedule}/>}
     {portal?.portal === "student" && <Learning learner={portal}/>}
     {portal?.portal === "parent" && (portal.children.length ? portal.children.map(child => <Learning key={child.student_id} learner={child}/>) :
       <p>No enrolled learners are linked to your account at this school.</p>)}
@@ -120,7 +133,15 @@ export default function Page() {
       </>}
       {portal?.portal === "management" && <Button variant="outline" asChild><Link href="/dashboard/academics">Academic calendar</Link></Button>}
       {(admin || ["bursar","accountant","cashier","payroll_officer","hr_manager"].includes(role)) && <Button asChild><Link href="/dashboard/payments">Payments</Link></Button>}
-      <Button variant="outline" asChild><Link href="/dashboard/learning">Learning centre</Link></Button>
+      {portal?.portal!=="parent" && <Button variant="outline" asChild><Link href="/dashboard/learning">Learning centre</Link></Button>}
+      {["student","teacher","management"].includes(portal?.portal??"") && <>
+        <Button variant="outline" asChild><Link href="/dashboard/tutor">Tutor</Link></Button>
+        <Button variant="outline" asChild><Link href="/dashboard/quiz">Online quizzes</Link></Button></>}
+      {admin || ["principal","vice_principal","registrar","librarian","transport_manager","procurement_officer","store_keeper"].includes(role)
+        ? <Button variant="outline" asChild><Link href="/dashboard/operations">School operations</Link></Button> : null}
+      <Button variant="outline" asChild><a href="/research/?view=school">Mobile school</a></Button>
     </div>
+    {portal && <Notices key={school.id} id={school.id} manage={admin || ["principal","vice_principal"].includes(role)}
+      items={portal.notices} refresh={()=>refresh(n=>n+1)}/>}
   </main>
 }

@@ -18,6 +18,7 @@ from database.multi_tenant_school_management.models.tutor_completion import (
 )
 from database.session import get_db
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
+from utils.learning_access import LEARNERS, learner_access, require_course
 from utils.tutor_notifications import notify_user
 
 router = APIRouter(prefix="/lms", tags=["Learning & Tutor"])
@@ -115,7 +116,9 @@ def list_lessons(
     context: SchoolContext = Depends(get_school_context),
 ):
     query = db.query(Lesson).filter(Lesson.school_id == context.school_id)
-    if context.role == "student":
+    if not context.is_platform_admin and context.role not in WRITERS and context.role not in LEARNERS:
+        return []
+    if context.role in LEARNERS:
         enrollment = db.query(StudentEnrollment).filter(
             StudentEnrollment.school_id == context.school_id,
             StudentEnrollment.student_id == context.user_id,
@@ -124,7 +127,9 @@ def list_lessons(
         if not enrollment or enrollment.class_id is None:
             return []
         query = query.filter(Lesson.class_id == enrollment.class_id, Lesson.status == "published")
-    elif class_id:
+    elif context.role in TEACHER_ROLES:
+        query = query.filter(Lesson.teacher_id == _teacher_profile_id(db, context))
+    if class_id:
         query = query.filter(Lesson.class_id == class_id)
     if subject_id:
         query = query.filter(Lesson.subject_id == subject_id)
@@ -137,6 +142,7 @@ def create_lesson(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*WRITERS)),
 ):
+    require_course(db, context, payload.class_id, payload.subject_id)
     lesson = Lesson(
         school_id=context.school_id,
         teacher_id=_teacher_profile_id(db, context),
@@ -158,6 +164,7 @@ def publish_lesson(
     if not lesson:
         raise HTTPException(status_code=404, detail="lesson not found")
     _require_lesson_owner(db, context, lesson)
+    require_course(db,context,lesson.class_id,lesson.subject_id)
     lesson.status = "published"
     lesson.published_at = datetime.now(timezone.utc)
     db.commit()
@@ -172,7 +179,9 @@ def list_assignments(
     context: SchoolContext = Depends(get_school_context),
 ):
     query = db.query(Assignment).filter(Assignment.school_id == context.school_id)
-    if context.role == "student":
+    if not context.is_platform_admin and context.role not in WRITERS and context.role not in LEARNERS:
+        return []
+    if context.role in LEARNERS:
         enrollment = db.query(StudentEnrollment).filter(
             StudentEnrollment.school_id == context.school_id,
             StudentEnrollment.student_id == context.user_id,
@@ -196,6 +205,7 @@ def create_assignment(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*WRITERS)),
 ):
+    require_course(db, context, payload.class_id, payload.subject_id)
     assignment = Assignment(
         school_id=context.school_id,
         teacher_id=_teacher_profile_id(db, context),
@@ -217,6 +227,9 @@ def publish_assignment(
     if not assignment:
         raise HTTPException(status_code=404, detail="assignment not found")
     _require_assignment_owner(db, context, assignment)
+    require_course(db,context,assignment.class_id,assignment.subject_id)
+    if assignment.status == "published":
+        return assignment
     assignment.status = "published"
     assignment.published_at = datetime.now(timezone.utc)
     student_ids = [row.student_id for row in db.query(StudentEnrollment).filter(
@@ -246,13 +259,15 @@ def submit_assignment(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(get_school_context),
 ):
-    if context.role != "student" and not context.is_platform_admin:
+    if not (payload.answer_text or "").strip() and not (payload.attachment_url or "").strip():
+        raise HTTPException(422, "Enter an answer or attachment")
+    if context.role not in LEARNERS:
         raise HTTPException(status_code=403, detail="only a learner can submit an assignment")
     assignment = db.query(Assignment).filter(
         Assignment.id == assignment_id,
         Assignment.school_id == context.school_id,
         Assignment.status == "published",
-    ).first()
+    ).with_for_update().first()
     if not assignment:
         raise HTTPException(status_code=404, detail="published assignment not found")
     enrollment = db.query(StudentEnrollment).filter(
@@ -297,6 +312,7 @@ def list_submissions(
     if not assignment:
         raise HTTPException(status_code=404, detail="assignment not found")
     _require_assignment_owner(db, context, assignment)
+    require_course(db,context,assignment.class_id,assignment.subject_id)
     return db.query(AssignmentSubmission).filter(
         AssignmentSubmission.school_id == context.school_id,
         AssignmentSubmission.assignment_id == assignment_id,
@@ -323,6 +339,7 @@ def grade_submission(
     if not assignment:
         raise HTTPException(status_code=404, detail="assignment not found")
     _require_assignment_owner(db, context, assignment)
+    require_course(db,context,assignment.class_id,assignment.subject_id)
     if payload.score > assignment.max_score:
         raise HTTPException(status_code=422, detail="score cannot exceed assignment maximum")
     submission.score = payload.score
@@ -350,6 +367,16 @@ def create_question(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*WRITERS)),
 ):
+    if payload.assessment_id:
+        raise HTTPException(422, "Use the quiz editor to attach graded questions")
+    if not payload.class_id or not (payload.topic_key or "").strip():
+        raise HTTPException(422, "Choose a class and topic")
+    require_course(db,context,payload.class_id,payload.subject_id)
+    if not isinstance(payload.correct_answer,str) or not payload.correct_answer.strip() or payload.question_type=="long_answer":
+        raise HTTPException(422, "A practice question needs an auto-markable answer")
+    if payload.question_type in ("multiple_choice","true_false") and (
+            not payload.choices or len(set(payload.choices))<2 or payload.correct_answer not in payload.choices):
+        raise HTTPException(422, "Choose the answer from the available choices")
     question = QuestionBankItem(school_id=context.school_id, **payload.model_dump())
     db.add(question)
     db.commit()
@@ -363,7 +390,14 @@ def list_questions(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*WRITERS)),
 ):
-    query = db.query(QuestionBankItem).filter(QuestionBankItem.school_id == context.school_id)
+    query = db.query(QuestionBankItem).filter(QuestionBankItem.school_id == context.school_id,
+                                              QuestionBankItem.assessment_id.is_(None))
+    if context.role in TEACHER_ROLES:
+        from utils.learning_access import assignment_query
+        from database.multi_tenant_school_management.models.academic_core import TeachingAssignment
+        query = query.filter(assignment_query(db,context).filter(
+            TeachingAssignment.class_id==QuestionBankItem.class_id,
+            TeachingAssignment.subject_id==QuestionBankItem.subject_id).exists())
     if subject_id:
         query = query.filter(QuestionBankItem.subject_id == subject_id)
     return query.order_by(QuestionBankItem.created_at.desc()).all()
@@ -376,6 +410,8 @@ def update_mastery(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*WRITERS)),
 ):
+    placement = learner_access(db,context,student_id)
+    require_course(db,context,placement.class_id,payload.subject_id)
     record = db.query(MasteryRecord).filter(
         MasteryRecord.school_id == context.school_id,
         MasteryRecord.student_id == student_id,
@@ -405,6 +441,7 @@ def learner_mastery(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(get_school_context),
 ):
+    learner_access(db,context,student_id)
     if context.role == "student" and context.user_id != student_id:
         raise HTTPException(status_code=403, detail="cannot view another learner's mastery profile")
     return db.query(MasteryRecord).filter(
@@ -420,6 +457,7 @@ def create_study_plan(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*WRITERS)),
 ):
+    learner_access(db,context,student_id)
     plan = StudyPlan(school_id=context.school_id, student_id=student_id, **payload.model_dump())
     db.add(plan)
     db.commit()
@@ -433,6 +471,7 @@ def list_study_plans(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(get_school_context),
 ):
+    learner_access(db,context,student_id)
     if context.role == "student" and context.user_id != student_id:
         raise HTTPException(status_code=403, detail="cannot view another learner's study plan")
     return db.query(StudyPlan).filter(

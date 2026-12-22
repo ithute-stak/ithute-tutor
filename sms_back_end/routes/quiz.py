@@ -13,6 +13,7 @@ from database.multi_tenant_school_management.models.academic_core import Assessm
 from database.multi_tenant_school_management.models.tutor_assessment import QuizAttempt, QuizResponse
 from database.multi_tenant_school_management.models.tutor_completion import MasteryRecord, QuestionBankItem
 from database.session import get_db
+from routes.academic_core import editable_assessment
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 from utils.tutor_notifications import notify_user
 
@@ -40,13 +41,14 @@ class QuizQuestionCreate(BaseModel):
 
 
 def _student_can_take(db: Session, context: SchoolContext, assessment: Assessment) -> bool:
-    if context.role != "student":
+    if context.role not in {"student","prefect"}:
         return False
     return db.query(StudentEnrollment).filter(
         StudentEnrollment.school_id == context.school_id,
         StudentEnrollment.student_id == context.user_id,
         StudentEnrollment.class_id == assessment.class_id,
         StudentEnrollment.is_current.is_(True),
+        StudentEnrollment.status == "active",
     ).first() is not None
 
 
@@ -132,6 +134,7 @@ def _record_mastery(
     mastery.evidence_count = (mastery.evidence_count or 0) + 1
     mastery.last_evidence = evidence
     mastery.last_evidence_at = datetime.now(timezone.utc)
+    db.flush()
 
 
 def _sync_assessment_result(db: Session, *, attempt: QuizAttempt) -> AssessmentResult:
@@ -152,17 +155,25 @@ def _sync_assessment_result(db: Session, *, attempt: QuizAttempt) -> AssessmentR
     return result
 
 
+def _open_quiz(db, context, assessment_id):
+    item = editable_assessment(db, context, assessment_id)
+    if item.is_locked:
+        raise HTTPException(409, "Assessment results are locked")
+    return item
+
+
 @router.get("/available")
 def available_quizzes(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(get_school_context),
 ):
-    if context.role != "student":
+    if context.role not in {"student","prefect"}:
         raise HTTPException(status_code=403, detail="available quizzes are a learner view")
     enrollment = db.query(StudentEnrollment).filter(
         StudentEnrollment.school_id == context.school_id,
         StudentEnrollment.student_id == context.user_id,
         StudentEnrollment.is_current.is_(True),
+        StudentEnrollment.status == "active",
     ).first()
     if not enrollment or enrollment.class_id is None:
         return []
@@ -170,6 +181,7 @@ def available_quizzes(
         Assessment.school_id == context.school_id,
         Assessment.class_id == enrollment.class_id,
         Assessment.is_published.is_(True),
+        Assessment.is_locked.is_(False),
         Assessment.assessment_type.in_(["quiz", "test", "exam"]),
     ).order_by(Assessment.assessment_date.desc(), Assessment.created_at.desc()).all()
     result = []
@@ -209,7 +221,7 @@ def get_quiz(
     ).first()
     if not assessment:
         raise HTTPException(status_code=404, detail="assessment not found")
-    if context.role == "student":
+    if context.role in {"student","prefect"}:
         if not assessment.is_published or not _student_can_take(db, context, assessment):
             raise HTTPException(status_code=403, detail="assessment is not available to this learner")
     elif context.is_platform_admin or context.role in ASSESSMENT_STAFF:
@@ -247,6 +259,7 @@ def add_quiz_question(
     if not assessment:
         raise HTTPException(status_code=404, detail="assessment not found")
     _assert_can_manage_assessment(db, context, assessment)
+    _open_quiz(db,context,assessment_id)
     if db.query(QuizAttempt).filter(QuizAttempt.assessment_id == assessment_id).first():
         raise HTTPException(status_code=409, detail="questions cannot change after learner attempts have started")
     if payload.question_type == "multiple_choice" and (not payload.choices or len(payload.choices) < 2):
@@ -334,6 +347,7 @@ def start_attempt(
     ).first()
     if not assessment or not _student_can_take(db, context, assessment):
         raise HTTPException(status_code=403, detail="assessment is not available to this learner")
+    _open_quiz(db,context,assessment_id)
     if _question_total(db, context.school_id, assessment_id) != Decimal(str(assessment.max_score)):
         raise HTTPException(status_code=409, detail="online assessment is not fully configured for its maximum score")
     active = db.query(QuizAttempt).filter(
@@ -370,17 +384,17 @@ def submit_attempt(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(get_school_context),
 ):
-    if context.role != "student":
+    if context.role not in {"student","prefect"}:
         raise HTTPException(status_code=403, detail="only a learner can submit a quiz attempt")
     attempt = db.query(QuizAttempt).filter(
         QuizAttempt.id == attempt_id,
         QuizAttempt.school_id == context.school_id,
         QuizAttempt.student_id == context.user_id,
         QuizAttempt.status == "in_progress",
-    ).first()
+    ).with_for_update().first()
     if not attempt:
         raise HTTPException(status_code=404, detail="open quiz attempt not found")
-    assessment = db.get(Assessment, attempt.assessment_id)
+    assessment = _open_quiz(db,context,attempt.assessment_id)
     if not assessment or not assessment.is_published or not _student_can_take(db, context, assessment):
         raise HTTPException(status_code=403, detail="assessment is no longer available to this learner")
     questions = db.query(QuestionBankItem).filter(
@@ -456,7 +470,7 @@ def mark_response(
     response = db.query(QuizResponse).join(QuizAttempt, QuizAttempt.id == QuizResponse.attempt_id).filter(
         QuizResponse.id == response_id,
         QuizAttempt.school_id == context.school_id,
-    ).first()
+    ).with_for_update().first()
     if not response:
         raise HTTPException(status_code=404, detail="quiz response not found")
     if response.awarded_points is not None:
@@ -465,7 +479,7 @@ def mark_response(
     attempt = db.get(QuizAttempt, response.attempt_id)
     if not attempt:
         raise HTTPException(status_code=404, detail="quiz attempt not found")
-    assessment = db.get(Assessment, attempt.assessment_id)
+    assessment = _open_quiz(db,context,attempt.assessment_id)
     if not assessment or assessment.school_id != context.school_id:
         raise HTTPException(status_code=404, detail="assessment not found")
     _assert_can_manage_assessment(db, context, assessment)
@@ -512,3 +526,16 @@ def mark_response(
     db.commit()
     db.refresh(response)
     return response
+
+
+@router.post("/{assessment_id}/open")
+def open_quiz(assessment_id: UUID, db: Session = Depends(get_db),
+              context: SchoolContext = Depends(require_school_roles(*MANAGEMENT_ROLES))):
+    assessment = _open_quiz(db, context, assessment_id)
+    if assessment.assessment_type not in ("quiz", "test", "exam"):
+        raise HTTPException(422, "Select a quiz, test or exam")
+    if _question_total(db, context.school_id, assessment.id) != Decimal(str(assessment.max_score)):
+        raise HTTPException(409, "Add questions worth the full assessment score before opening")
+    assessment.is_published = True
+    db.commit()
+    return {"opened": True}
