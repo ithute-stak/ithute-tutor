@@ -64,8 +64,12 @@ def enrolments(db, context, room, day):
     ).first():
         raise HTTPException(403, "This class is not assigned to you for that day")
     return db.query(StudentEnrollment).filter_by(school_id=sid, class_id=room).filter(
-        StudentEnrollment.is_current.is_(True), StudentEnrollment.start_date <= day,
-        or_(StudentEnrollment.end_date >= day, StudentEnrollment.end_date.is_(None))
+        StudentEnrollment.start_date <= day,
+        or_(StudentEnrollment.is_current.is_(True), StudentEnrollment.end_date >= day),
+        or_(StudentEnrollment.end_date >= day, StudentEnrollment.end_date.is_(None)),
+        # Same-day corrections can leave a zero-duration historical placement.
+        or_(StudentEnrollment.is_current.is_(True), StudentEnrollment.status != "completed",
+            StudentEnrollment.start_date < StudentEnrollment.end_date)
     )
 
 
@@ -75,7 +79,7 @@ def roster(room: UUID, day: date, db: Session = Depends(get_db), context: School
         Person, Person.id == StudentEnrollment.student_id
     ).join(Student, Student.id == Person.id).outerjoin(StudentAttendance, (
         (StudentAttendance.school_id == context.school_id) & (StudentAttendance.student_id == Student.id)
-        & (StudentAttendance.attendance_date == day)
+        & (StudentAttendance.attendance_date == day) & (StudentAttendance.classroom_id == room)
     )).order_by(Person.last_name, Person.first_name)
     return [dict(id=s.id, enrollment=e.id, name=f"{p.first_name} {p.last_name}", current=e.is_current,
                  number=s.admission_number, status=status) for e, p, s, status in rows]

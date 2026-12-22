@@ -78,7 +78,7 @@ export const sidebarData = (user: UserAuthResponse | null): SidebarData => ({
             title: "Finance",
             icon: <CreditCardIcon />,
             items: [
-                { title: "Fees & Billing", url: "/dashboard/fees", icon: <ReceiptIcon /> },
+                { title: "Fees & Billing", url: "/dashboard/payments", icon: <ReceiptIcon /> },
                 { title: "Employee Payments", url: "/dashboard/payments?employee", icon: <CreditCardIcon /> },
                 { title: "Procurement & Expenses", url: "/dashboard/administration", icon: <BriefcaseBusinessIcon /> },
             ],

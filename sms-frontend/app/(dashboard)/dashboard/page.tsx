@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { SchoolDownload } from "@/components/school-download"
 import Link from "next/link"
 import { ArrowUpRight, CheckCircle2, Circle, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -13,6 +14,8 @@ import { ClassRegisterDialog } from "./_components/class_grade"
 type Learner = {
   student_id: string; name: string | null
   assignments: {id: string; title: string; due_at: string | null}[]
+  reports?: {id:string;name:string;start:string}[]
+  attendance?: Record<string,number>; fee_balance?:string; currency?:string
   results: unknown[]; submissions: unknown[]
 }
 type Overview = {portal: "management"; classes: number; active_students: number; teachers: number;
@@ -34,6 +37,13 @@ function Learning({learner}: {learner: Learner}) {
   return <article className="space-y-4 rounded-xl border p-5">
     <h2 className="text-lg font-semibold">{learner.name || "My learning"}</h2>
     <p className="text-sm text-muted-foreground">{learner.results.length} recent published results · {learner.submissions.length} recent submissions</p>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <div className="rounded-lg bg-muted p-4">Outstanding fees<p className="text-lg font-semibold">{learner.currency} {learner.fee_balance}</p></div>
+      <div className="rounded-lg bg-muted p-4">Attendance at this school<p className="capitalize">{Object.entries(learner.attendance??{}).map(([s,n])=>s+" "+n).join(" · ")||"No entries"}</p></div>
+    </div>
+    <div className="flex flex-wrap gap-2">{learner.reports?.map(t=><SchoolDownload key={t.id}
+      url={"/academic/report-cards/"+learner.student_id+"/pdf?term_id="+t.id}
+      label={t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+learner.student_id+"-"+t.id}/>)}</div>
     {learner.assignments.length === 0 && <p>No published assignments yet.</p>}
     {learner.assignments.map(task => <div key={task.id} className="flex flex-wrap justify-between gap-3 border-t pt-3">
       <span>{task.title}</span><span className="text-sm text-muted-foreground">{task.due_at ? new Date(task.due_at).toLocaleDateString() : "No due date"}</span>
@@ -103,8 +113,13 @@ export default function Page() {
       {admin && <Button asChild><Link href="/dashboard/setup">Configure school</Link></Button>}
       {(admin || ["principal","vice_principal","registrar","teacher","class_teacher"].includes(role)) && <Button asChild><Link href="/dashboard/students/attendance">Class register</Link></Button>}
       {admin && <Button variant="outline" asChild><Link href="/dashboard/access">Staff access</Link></Button>}
+      {(admin||["principal","vice_principal","teacher","class_teacher"].includes(role))&&<>
+        <Button variant="outline" asChild><Link href="/dashboard/timetable">Timetable</Link></Button>
+        <Button variant="outline" asChild><Link href="/dashboard/exams">Assessments</Link></Button>
+        <Button variant="outline" asChild><Link href="/dashboard/results">Results</Link></Button>
+      </>}
       {portal?.portal === "management" && <Button variant="outline" asChild><Link href="/dashboard/academics">Academic calendar</Link></Button>}
-      {["bursar","accountant","cashier"].includes(role) && <Button asChild><Link href="/dashboard/payments">Payments</Link></Button>}
+      {(admin || ["bursar","accountant","cashier","payroll_officer","hr_manager"].includes(role)) && <Button asChild><Link href="/dashboard/payments">Payments</Link></Button>}
       <Button variant="outline" asChild><Link href="/dashboard/learning">Learning centre</Link></Button>
     </div>
   </main>

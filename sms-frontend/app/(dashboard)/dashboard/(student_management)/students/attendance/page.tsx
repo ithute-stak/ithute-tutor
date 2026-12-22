@@ -12,7 +12,7 @@ import api from "@/lib/axios-setup"
 type Item = {id:string;name:string}
 type Room = Item & {grade:string;link:string;capacity:number}
 type Options = {rooms:Room[];year:string|null;teachers:Item[];subjects:(Item & {grade:string})[]}
-type Row = Item & {enrollment:string;number:string;status:string|null}
+type Row = Item & {current:boolean;enrollment:string;number:string;status:string|null}
 const base = "/api/workspace/register"
 const selectStyle = "max-w-full rounded-md border bg-background px-3 py-2 text-sm"
 
@@ -70,7 +70,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
     void save("/api/academic/assignments",{academic_year_id:data?.year,class_id:roomId,
       teacher_id:form.get("teacher"),subject_id:form.get("subject")})
   }
-  const pending = list?.filter(r=>!r.status) ?? []
+  const pending = list?.filter(r=>r.current&&!r.status) ?? []
   return <fieldset disabled={busy} className="min-w-0 space-y-5">
     {error && <p role="alert">{error} <Button variant="link" onClick={()=>{clear();refresh(n=>n+1)}}>Reload</Button></p>}
     {!data ? <p>Loading classes…</p> : !room ? <p>No classes available. Check setup and teaching assignments.</p> : <>
@@ -92,15 +92,15 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
           <Button>Assign for current year</Button>
         </form> : <Link href="/dashboard/academics">Set an academic year to assign teachers</Link>)}
       </details>}
-      {!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No current learners enrolled on this date.</p> :
+      {!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No learners enrolled on this date.</p> :
         <div className="divide-y rounded-xl border">
           {list.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
             <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
-            {row.status ? <span className="capitalize">{row.status}</span> :
+            {(row.status||!row.current) ? <span className="capitalize">{row.status||"Historical · unmarked"}</span> :
               <select aria-label={"Attendance for "+row.name} className={selectStyle} value={marks[row.id]||""}
                 onChange={e=>setMarks({...marks,[row.id]:e.target.value})}>
                 <option value="">Unmarked</option>{["present","absent","late","excused"].map(s=><option key={s}>{s}</option>)}</select>}
-            {manager && day===today && !row.status && data.rooms.length>1 && <form className="flex flex-wrap gap-2" onSubmit={e=>{
+            {manager && row.current && day===today && !row.status && data.rooms.length>1 && <form className="flex flex-wrap gap-2" onSubmit={e=>{
               e.preventDefault()
               const destination=new FormData(e.currentTarget).get("destination")
               if(window.confirm("Move "+row.name+" to "+data.rooms.find(r=>r.id===destination)?.name+" today?"))

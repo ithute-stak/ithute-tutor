@@ -5,6 +5,9 @@ from database.multi_tenant_school_management.models import ParentStudent, Person
 from database.multi_tenant_school_management.models.academic_core import AcademicYear, Assessment, AssessmentResult, TeachingAssignment
 from database.multi_tenant_school_management.models.tutor_completion import Assignment, AssignmentSubmission, MasteryRecord, StudyPlan
 from database.session import get_db
+from database.multi_tenant_school_management.models import StudentAttendance, FeeInvoice, School
+from database.multi_tenant_school_management.models.academic_core import AcademicTerm
+from sqlalchemy import func
 from utils.school_context import SchoolContext, get_school_context
 
 router = APIRouter(prefix="/portal", tags=["Role Portals"])
@@ -26,7 +29,20 @@ def _student_snapshot(db: Session, context: SchoolContext, student_id):
             Assignment.class_id == enrollment.class_id,
             Assignment.status == "published",
         ).order_by(Assignment.due_at.asc().nullslast()).limit(20).all()
+    periods = db.query(AcademicTerm).join(Assessment, Assessment.term_id == AcademicTerm.id).join(
+        AssessmentResult, AssessmentResult.assessment_id == Assessment.id
+    ).filter(AcademicTerm.school_id == context.school_id, Assessment.school_id == context.school_id,
+             AssessmentResult.school_id == context.school_id, Assessment.is_published.is_(True),
+             AssessmentResult.student_id == student_id).order_by(AcademicTerm.start_date.desc()).all()
+    attendance = db.query(StudentAttendance.status,func.count(StudentAttendance.id)).filter_by(
+        school_id=context.school_id,student_id=student_id).group_by(StudentAttendance.status).all()
+    due = db.query(func.sum(FeeInvoice.balance)).filter_by(
+        school_id=context.school_id,student_id=student_id).scalar()
     return {
+        "reports": [dict(id=t.id, name=t.name, start=t.start_date) for t in periods],
+        "attendance": dict(attendance),
+        "fee_balance": str(due or "0.00"),
+        "currency": db.get(School,context.school_id).currency,
         "student_id": student_id,
         "name": f"{person.first_name} {person.last_name}" if person else None,
         "enrollment": enrollment,

@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, Field
 
 
 # =========================================
@@ -50,7 +50,7 @@ class FeePlanUpdate(BaseModel):
     third_quarter: Optional[float] = None
     first_quarter: Optional[float] = None
     second_quarter: Optional[float] = None
-    forth_quarter: Optional[float] = None
+    fourth_quarter: Optional[float] = Field(default=None, validation_alias=AliasChoices("fourth_quarter", "forth_quarter"))
 
     description: Optional[str] = None
 

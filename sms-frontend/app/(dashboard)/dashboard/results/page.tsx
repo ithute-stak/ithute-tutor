@@ -1,63 +1,108 @@
 "use client"
 
-import * as React from "react"
-import { FileText, Loader2, Save } from "lucide-react"
-
+import { useEffect, useState } from "react"
+import { toast } from "sonner"
+import type { Assessment, AcademicTerm, ReportCard } from "@/api/academic"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import { Assessment, getAcademicTerms, getAssessments, getReportCard, ReportCard, upsertAssessmentResult } from "@/api/academic"
-import { useAppData } from "@/provider/dataProvider"
+import { SchoolDownload } from "@/components/school-download"
+import { failure } from "@/components/school-services"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
+import { useAppData } from "@/provider/dataProvider"
+import api from "@/lib/axios-setup"
 
-export default function ResultsPage() {
-  const { workspace } = useSchoolWorkspace()
-  const { students } = useAppData()
-  const [assessments, setAssessments] = React.useState<Assessment[]>([])
-  const [terms, setTerms] = React.useState<{id:string;name:string}[]>([])
-  const [assessmentId, setAssessmentId] = React.useState("")
-  const [termId, setTermId] = React.useState("")
-  const [studentId, setStudentId] = React.useState("")
-  const [scores, setScores] = React.useState<Record<string,string>>({})
-  const [reportCard, setReportCard] = React.useState<ReportCard | null>(null)
-  const [loading, setLoading] = React.useState(true)
-  const [savingId, setSavingId] = React.useState<string | null>(null)
-  const [error, setError] = React.useState<string | null>(null)
-  const canWrite = workspace?.is_platform_admin || ["school_admin","principal","vice_principal","teacher","class_teacher"].includes(workspace?.role ?? "")
+type Mark = {id:string;name:string;number:string;state:string;score:string;remarks:string;saved:boolean}
+const select = "block w-full rounded-md border bg-background p-2"
+const root = "/api/academic/"
 
-  React.useEffect(()=>{
-    void Promise.all([getAssessments(),getAcademicTerms()]).then(([nextAssessments,nextTerms])=>{setAssessments(nextAssessments);setTerms(nextTerms);setAssessmentId(nextAssessments[0]?.id??"");setTermId(nextTerms.find((t)=>t.is_current)?.id??nextTerms[0]?.id??"");setStudentId(students[0]?.id??"")}).catch((err)=>setError(err instanceof Error?err.message:"Unable to load results")).finally(()=>setLoading(false))
-  },[students])
-
-  const selected=assessments.find((item)=>item.id===assessmentId)
-  const classStudents=selected?students.filter((student)=>student.class_id===selected.class_id):[]
-
-  const saveScore=async(student:string)=>{
-    if(!selected)return
-    const raw=scores[selected.id+":"+student]
-    if(raw==null||raw==="")return
-    setSavingId(student);setError(null)
-    try{await upsertAssessmentResult(selected.id,{student_id:student,score:Number(raw)})}
-    catch(err){setError(err instanceof Error?err.message:"Unable to save mark")}
-    finally{setSavingId(null)}
+function Sheet({exam,school}:{exam:Assessment;school:string}){
+  const [rows,setRows] = useState<Mark[]>()
+  const [error,setError] = useState("")
+  const [busy,setBusy] = useState(false)
+  const url=root+"assessments/"+exam.id+"/results"
+  useEffect(()=>{
+    const controller=new AbortController()
+    api.get<Mark[]>(url,{signal:controller.signal,headers:{"X-School-ID":school}}).then(({data})=>{
+      if(!controller.signal.aborted)setRows(data)
+    }).catch(e=>{if(!controller.signal.aborted)setError(failure(e))})
+    return ()=>controller.abort()
+  },[url,school])
+  function change(id:string,patch:Partial<Mark>){
+    setRows(old=>old?.map(row=>row.id===id?{...row,saved:false,...patch}:row))
   }
-
-  const generate=async()=>{
-    if(!studentId||!termId)return
-    setError(null)
-    try{setReportCard(await getReportCard(studentId,termId))}
-    catch(err){setError(err instanceof Error?err.message:"Unable to generate report card")}
+  async function save(row:Mark){
+    setBusy(true)
+    try{
+      await api.put(url,{student_id:row.id,score:row.state==="score"?row.score:null,
+        is_absent:row.state==="absent",is_excused:row.state==="excused",remarks:row.remarks},
+        {headers:{"X-School-ID":school}})
+      change(row.id,{saved:true})
+      toast.success("Mark saved")
+    }catch(e){toast.error(failure(e))}finally{setBusy(false)}
   }
+  if(!rows)return <p>{error||"Loading marks…"}</p>
+  return <fieldset className="min-w-0 divide-y" disabled={busy||exam.is_locked}>
+    <p className="py-3">{rows.filter(r=>r.saved).length} of {rows.length} saved · Maximum {exam.max_score} · {exam.is_locked?"Locked":exam.is_published?"Published":"Draft"}</p>
+    {rows.map(r=><form key={r.id} onSubmit={e=>{e.preventDefault();void save(r)}} className="grid items-center gap-3 py-3 md:grid-cols-[1.4fr_1fr_1fr_1.5fr_auto]">
+      <div>{r.name}<p className="text-xs text-muted-foreground">{r.number}</p></div>
+      <select aria-label={"Status for "+r.name} className={select} value={r.state} onChange={e=>change(r.id,{state:e.target.value,score:""})}>
+        <option value="score">Scored</option><option value="absent">Absent</option><option value="excused">Excused</option>
+      </select>
+      <Input aria-label={"Mark for "+r.name} type="number" min={0} max={exam.max_score} step="0.01" required disabled={r.state!=="score"} value={r.score} onChange={e=>change(r.id,{score:e.target.value})}/>
+      <Input aria-label={"Remarks for "+r.name} maxLength={500} placeholder="Remarks" value={r.remarks} onChange={e=>change(r.id,{remarks:e.target.value})}/>
+      <Button disabled={r.saved}>{r.saved?"Saved":"Save"}</Button>
+    </form>)}
+  </fieldset>
+}
 
-  if(loading)return <div className="flex min-h-[50vh] items-center justify-center gap-3 text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin"/>Loading results…</div>
+function Results({school}:{school:string}){
+  const {students}=useAppData()
+  const [exams,setExams]=useState<Assessment[]>([])
+  const [examId,setExam]=useState("")
+  const [terms,setTerms]=useState<AcademicTerm[]>([])
+  const [card,show]=useState<ReportCard>()
+  const [error,setError]=useState("")
+  useEffect(()=>{
+    const controller=new AbortController()
+    const options={headers:{"X-School-ID":school},signal:controller.signal}
+    Promise.all([api.get<Assessment[]>(root+"assessments",options),api.get<AcademicTerm[]>(root+"terms",options)])
+      .then(([a,t])=>{if(!controller.signal.aborted){setExams(a.data);setTerms(t.data);setExam(a.data[0]?.id??"")}})
+      .catch(e=>{if(!controller.signal.aborted)setError(failure(e))})
+    return ()=>controller.abort()
+  },[school])
+  const selected=exams.find(e=>e.id===examId)
+  return <main className="mx-auto w-full max-w-5xl space-y-5 p-5 text-sm">
+    <h1 className="text-2xl font-semibold">Results and report cards</h1>
+    {error&&<p role="alert">{error}</p>}
+    <section className="rounded-xl border p-5">
+      <label>Assessment<select className={select} value={examId} onChange={e=>setExam(e.target.value)}>
+        {exams.map(a=><option value={a.id} key={a.id}>{a.title} · {a.assessment_date}</option>)}</select></label>
+      {selected?<Sheet key={selected.id} exam={selected} school={school}/>:<p>No available assessments.</p>}
+    </section>
+    <section className="space-y-4 rounded-xl border p-5">
+      <h2 className="text-lg font-semibold">Published term results</h2>
+      <form className="grid items-end gap-3 sm:grid-cols-3" onChange={()=>show(undefined)} onSubmit={async e=>{
+        e.preventDefault()
+        const f=new FormData(e.currentTarget)
+        try{show((await api.get(root+"report-cards/"+f.get("student"),{params:{term_id:f.get("term")},headers:{"X-School-ID":school}})).data)}
+        catch(e){toast.error(failure(e))}
+      }}>
+        <label>Learner<select name="student" required className={select}>{students.map(s=><option key={s.id} value={s.id}>{s.user.username} · {s.admission_number}</option>)}</select></label>
+        <label>Term<select name="term" required className={select}>{terms.map(t=><option key={t.id} value={t.id}>{t.name} · {t.start_date}</option>)}</select></label>
+        <Button>Generate report card</Button>
+      </form>
+      {card&&<article className="space-y-3"><h3>{card.student} · {card.term} · {card.overall_percentage==null?"No scores":card.overall_percentage+"%"}</h3>
+        {card.subjects.map(s=><p key={s.subject_id}>{s.subject} · {s.percentage==null?"No score":s.percentage+"%"}</p>)}
+        <SchoolDownload url={"/academic/report-cards/"+card.student_id+"/pdf?term_id="+card.term_id} label="Download report" filename={"report-"+card.student_id}/>
+      </article>}
+    </section>
+  </main>
+}
 
-  return <div className="space-y-6">
-    <div className="rounded-2xl border bg-card p-6"><div className="flex items-center gap-2 text-sm text-muted-foreground"><FileText className="h-4 w-4"/>Academic results</div><h1 className="mt-2 text-3xl font-bold">Marks & Report Cards</h1><p className="mt-2 text-sm text-muted-foreground">Capture marks before publication and generate term report cards from published school assessments.</p></div>
-    {error&&<div className="rounded-lg border border-destructive/30 p-3 text-sm text-destructive">{error}</div>}
-
-    {canWrite&&<Card><CardHeader><CardTitle>Capture assessment marks</CardTitle><CardDescription>Scores are validated against the assessment maximum. Locked assessments cannot be changed.</CardDescription></CardHeader><CardContent className="space-y-4"><div className="grid max-w-2xl gap-1.5"><Label>Assessment</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={assessmentId} onChange={(e)=>setAssessmentId(e.target.value)}>{assessments.map((item)=><option key={item.id} value={item.id}>{item.title} · {item.assessment_date}{item.is_locked?" · locked":""}</option>)}</select></div>{selected&&<div className="space-y-2">{classStudents.map((student)=><div key={student.id} className="grid items-center gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_160px_auto]"><div><p className="font-medium">{student.user.username}</p><p className="text-xs text-muted-foreground">{student.admission_number}</p></div><Input type="number" min="0" max={selected.max_score} step="0.01" placeholder={`0 – ${selected.max_score}`} value={scores[selected.id+":"+student.id]??""} onChange={(e)=>setScores((v)=>({...v,[selected.id+":"+student.id]:e.target.value}))} disabled={selected.is_locked}/><Button size="sm" onClick={()=>void saveScore(student.id)} disabled={selected.is_locked||savingId===student.id||!scores[selected.id+":"+student.id]}>{savingId===student.id?<Loader2 className="h-4 w-4 animate-spin"/>:<Save className="h-4 w-4"/>}</Button></div>)}{classStudents.length===0&&<p className="text-sm text-muted-foreground">No current learners found in this assessment class.</p>}</div>}</CardContent></Card>}
-
-    <Card><CardHeader><CardTitle>Generate term report card</CardTitle><CardDescription>Only assessments published by school leadership are included.</CardDescription></CardHeader><CardContent className="space-y-5"><div className="grid gap-4 md:grid-cols-3"><div className="grid gap-1.5"><Label>Learner</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={studentId} onChange={(e)=>setStudentId(e.target.value)}>{students.map((student)=><option key={student.id} value={student.id}>{student.user.username} · {student.admission_number}</option>)}</select></div><div className="grid gap-1.5"><Label>Term</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={termId} onChange={(e)=>setTermId(e.target.value)}>{terms.map((term)=><option key={term.id} value={term.id}>{term.name}</option>)}</select></div><div className="flex items-end"><Button onClick={()=>void generate()} disabled={!studentId||!termId}>Generate report card</Button></div></div>{reportCard&&<div className="rounded-xl border p-5"><div className="flex flex-col gap-1 border-b pb-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-sm text-muted-foreground">{workspace?.school.name}</p><h2 className="text-xl font-semibold">{reportCard.student??"Learner"} · {reportCard.term}</h2></div><p className="text-2xl font-bold">{reportCard.overall_percentage==null?"—":`${reportCard.overall_percentage}%`}</p></div><div className="mt-4 space-y-2">{reportCard.subjects.map((subject)=><div key={subject.subject_id} className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2"><div><p className="font-medium">{subject.subject}</p><p className="text-xs text-muted-foreground">{subject.assessments_count} published assessment{subject.assessments_count===1?"":"s"}</p></div><span className="font-semibold">{subject.percentage==null?"—":`${subject.percentage}%`}</span></div>)}</div></div>}</CardContent></Card>
-  </div>
+export default function ResultsPage(){
+  const {workspace}=useSchoolWorkspace()
+  if(!workspace)return null
+  if(!workspace.is_platform_admin&&!["school_admin","principal","vice_principal","teacher","class_teacher"].includes(workspace.role))
+    return <a href="/dashboard">View your dashboard</a>
+  return <Results school={workspace.school.id} key={workspace.school.id}/>
 }

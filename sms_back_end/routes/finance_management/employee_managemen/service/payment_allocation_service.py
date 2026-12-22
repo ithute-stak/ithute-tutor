@@ -1,4 +1,9 @@
 from datetime import datetime
+from fastapi import HTTPException
+from sqlalchemy import func
+from routes.workspace_access import record
+from routes.finance_management.service.create_fee_payment import money
+from .payrol_service import employee_lock, month_number
 from decimal import Decimal
 
 from sqlalchemy.orm import Session, joinedload
@@ -26,7 +31,15 @@ class EmployeePaymentService:
         payment_method: str,
         reference: str | None = None,
     ):
-        remaining_amount = Decimal(str(amount_paid))
+        employee_lock(db, employee_id)
+        remaining_amount = money(amount_paid)
+        reference = (reference or "").strip()
+        if not remaining_amount or not reference or not payment_method.strip():
+            raise HTTPException(422, "Enter a positive amount, payment method and unique reference")
+        if db.query(EmployeePayment).filter_by(employee_id=employee_id).filter(
+            func.lower(func.trim(EmployeePayment.reference)) == reference.lower()
+        ).first():
+            raise HTTPException(409, "This payroll reference has already been recorded")
 
         payment = EmployeePayment(
             employee_id=employee_id,
@@ -52,6 +65,7 @@ class EmployeePaymentService:
             .all()
         )
 
+        payrolls.sort(key=lambda p: (p.payroll_year, month_number(p.payroll_month)))
         allocations = []
 
         for payroll in payrolls:
@@ -103,6 +117,7 @@ class EmployeePaymentService:
             db.add(credit)
             credit_created = True
 
+        record(db, db.info["school_id"], db.info["actor"], "payroll.payment", {"payment":str(payment.id)})
         db.commit()
         db.refresh(payment)
 

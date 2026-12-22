@@ -529,7 +529,7 @@ def test_calendar_roster_capacity_and_roll(workspace):
     teacher = asyncio.run(create_teacher(TeacherCreate(school_id=b.id, user=profile("teacher")), db, ctx))
     assignment = TeachingAssignmentCreate(teacher_id=teacher.id, class_id=dest,
         subject_id=data["subjects"][0]["id"], academic_year_id=data["year"])
-    create_teaching_assignment(assignment, db, ctx)
+    classes_assignment = create_teaching_assignment(assignment, db, ctx)
     with pytest.raises(HTTPException, match="already"):
         create_teaching_assignment(assignment, db, ctx)
     staff = SchoolContext(b.id, "teacher", teacher.user_id)
@@ -570,10 +570,33 @@ def test_calendar_roster_capacity_and_roll(workspace):
         upsert_assessment_result(exam.id, score, db, outsider)
     upsert_assessment_result(exam.id, score, db, staff)
     assert report_card(student.id, term.id, db, ctx)["overall_percentage"] is None
+    from routes.academic_core import (report_pdf, mark_sheet, change_term, list_assessments,
+        TimetableEntryCreate, create_timetable_entry, remove_period)
+    assert mark_sheet(exam.id,db,staff)[0]["score"] == "45.00"
+    assert list_assessments(db=db,context=outsider)==[]
+    with pytest.raises(HTTPException,match="outstanding"):
+        change_term(term.id,"close",db,ctx)
+    slot = TimetableEntryCreate(academic_year_id=data["year"],term_id=term.id,
+        teaching_assignment_id=classes_assignment.id,day_of_week=1,start_time="08:00",end_time="09:00",room="Lab")
+    period = create_timetable_entry(slot,db,ctx)
+    with pytest.raises(HTTPException,match="already"):
+        create_timetable_entry(slot,db,ctx)
+    remove_period(period.id,db,ctx)
     publish_assessment(exam.id, True, db, ctx)
     assert report_card(student.id, term.id, db, ctx)["overall_percentage"] == 90
+    from routes.portal import my_portal
+    learner = SchoolContext(b.id, "student", student.id)
+    assert report_pdf(student.id, term.id, db, learner).body.startswith(b"%PDF")
+    with pytest.raises(HTTPException,match="denied"):
+        report_pdf(student.id, term.id, db, SchoolContext(b.id,"parent",user.id))
+    assert my_portal(db,learner)["attendance"]=={"late":1}
+    assert my_portal(db,learner)["reports"][0]["id"]==term.id
     with pytest.raises(HTTPException, match="locked"):
         upsert_assessment_result(exam.id, score, db, staff)
+    change_term(term.id,"activate",db,ctx)
+    change_term(term.id,"close",db,ctx)
+    with pytest.raises(HTTPException,match="closed"):
+        create_timetable_entry(slot,db,ctx)
 
 
 def test_setup_and_support_http_roles(workspace):
@@ -610,3 +633,125 @@ def test_appoint_requires_existing_identity_and_never_overwrites(workspace):
     assert db.query(SchoolMembership).filter_by(school_id=b.id,user_id=target.id).one().role == "school_admin"
     with pytest.raises(HTTPException, match="Existing"):
         appoint(b.id, payload, db, actor)
+
+
+def test_payroll_ledger_and_payslip(workspace):
+    from decimal import Decimal
+    from routes.finance_management.desk import salary, Salary, payroll, payslip
+    from routes.finance_management.employee_managemen.service.payrol_service import EmployeePayrollService
+    from routes.finance_management.employee_managemen.service.payment_allocation_service import EmployeePaymentService
+    from database.multi_tenant_school_management.models import Employee
+    db,user,(a,b),_ = workspace
+    ctx = select_school(db,user,b)
+    employee = Employee(school_id=b.id,employee_number="TEST")
+    db.add(employee)
+    db.flush()
+    payload = Salary(basic_salary="1000",housing_allowance="120",tax_percentage="10",pension_percentage="5",expected=None)
+    assert salary(employee.id,payload,db,ctx)["net_salary"] == Decimal("952.00")
+    with pytest.raises(HTTPException,match="changed"):
+        salary(employee.id,payload,db,ctx)
+    generate = EmployeePayrollService.generate_payroll
+    first = generate(db,employee.id,"January",2027)
+    assert generate(db,employee.id,"01",2027).id == first.id
+    pay = EmployeePaymentService.pay_employee
+    pay(db,employee.id,400,"cash","PAY-1")
+    assert first.balance == 552
+    with pytest.raises(HTTPException, match="already"):
+        pay(db,employee.id,400,"cash","pay-1")
+    assert pay(db,employee.id,600,"cash","PAY-2")["remaining_credit"] == 48
+    second = generate(db,employee.id,"2",2027)
+    assert second.amount_paid == 48 and second.balance == 904
+    assert len(payroll(db,ctx)["payments"]) == 2
+    assert payslip(second.id,db,ctx).body.startswith(b"%PDF")
+    from database.session import bind_school
+    from utils.school_context import SchoolContext
+    conn, other_id, payroll_id, actor = db.get_bind(), a.id, second.id, user.id
+    db.close()
+    with SessionLocal(bind=conn,join_transaction_mode="create_savepoint") as other:
+        bind_school(other,other_id)
+        other_ctx=SchoolContext(other_id,"school_admin",actor)
+        assert payroll(other,other_ctx)["payrolls"]==[]
+        with pytest.raises(HTTPException,match="not found"):
+            payslip(payroll_id,other,other_ctx)
+
+
+def test_billing_and_receipt(workspace, tmp_path, monkeypatch):
+    from datetime import date
+    from routes.finance_management.desk import fees,bill
+    from routes.finance_management.feePayment import create_payment,receipt
+    from database.finace_management.schemas.feePayment import FeePaymentCreate
+    from database.multi_tenant_school_management.models import (
+        Person, Student, StudentEnrollment, Grade, Class, SchoolClass,
+        SchoolFeeConfiguration, FeePlan, FeePaymentAllocation
+    )
+    monkeypatch.chdir(tmp_path)
+    db,user,(a,b),_ = workspace
+    ctx = select_school(db,user,b)
+    grade=Grade(name=uuid4().hex)
+    config=SchoolFeeConfiguration(school_id=b.id, year_start=date(2027,1,1),year_end=date(2027,12,31),
+                                  fee_structure="QUARTERLY")
+    db.add_all([config,grade])
+    db.flush()
+    room=Class(grade_id=grade.id,name="A")
+    db.add(room)
+    db.flush()
+    db.add(SchoolClass(school_id=b.id,class_id=room.id,capacity=10))
+    db.add(FeePlan(feeConfig_id=config.id,grade_id=grade.id,name="Tuition",
+                   first_quarter=100,second_quarter=100,third_quarter=100,fourth_quarter=100))
+    db.add(Person(id=user.id,first_name="Test",last_name="Learner",gender="female",
+                  date_of_birth=date(2010,1,1),nationality="Mosotho"))
+    db.add(Student(id=user.id, admission_number=uuid4().hex,class_id=room.id))
+    db.flush()
+    db.add(StudentEnrollment(school_id=b.id,student_id=user.id,class_id=room.id,start_date=date.today()))
+    db.commit()
+    assert bill(user.id,db,ctx)["created"]==4
+    with pytest.raises(HTTPException,match="already"):
+        bill(user.id,db,ctx)
+    data=FeePaymentCreate(amount_paid=125.25,student_id=user.id,payment_method="cash",reference="TEST-1")
+    payment=asyncio.run(create_payment(data,db,ctx))
+    assert receipt(payment.id,db,ctx).path.read_bytes().startswith(b"%PDF")
+    with pytest.raises(HTTPException,match="already"):
+        asyncio.run(create_payment(data,db,ctx))
+    snapshot=fees(db,ctx)
+    assert sum(i.balance for i in snapshot["invoices"])==274.75
+    assert len(snapshot["payments"])==1
+    asyncio.run(create_payment(data.model_copy(update={"amount_paid":300,"reference":"TEST-2"}),db,ctx))
+    assert fees(db,ctx)["credits"][0].amount==25.25
+    config.year_start,config.year_end=date(2028,1,1),date(2028,12,31)
+    db.commit()
+    bill(user.id,db,ctx)
+    assert sum(i.amount_allocated for i in db.query(FeePaymentAllocation))==425.25
+    assert not fees(db,ctx)["credits"]
+    from database.session import bind_school
+    from utils.school_context import SchoolContext
+    conn, other_id, receipt_id, actor = db.get_bind(), a.id, payment.id, user.id
+    db.close()
+    with SessionLocal(bind=conn,join_transaction_mode="create_savepoint") as other:
+        bind_school(other,other_id)
+        other_ctx=SchoolContext(other_id,"school_admin",actor)
+        assert fees(other,other_ctx)["payments"]==[]
+        with pytest.raises(HTTPException,match="not found"):
+            receipt(receipt_id,other,other_ctx)
+
+
+@pytest.mark.parametrize("role,fees,payroll", [
+    ("teacher",403,403), ("cashier",200,403), ("payroll_officer",403,200),
+    ("accountant",200,200), ("student",403,403), ("parent",403,403)
+])
+def test_finance_access_matrix(workspace, role, fees, payroll):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from routes.finance_management import desk
+    from utils.auth.tokens import get_current_user
+    db,user,(a,b),links=workspace
+    select_school(db,user,a)
+    links[0].role=role
+    db.flush()
+    app=FastAPI()
+    app.include_router(desk.router)
+    app.dependency_overrides[get_db]=lambda: db
+    app.dependency_overrides[get_current_user]=lambda: user
+    with TestClient(app,headers={"X-School-ID":str(a.id)}) as client:
+        assert client.get("/finance/fees").status_code==fees
+        assert client.get("/finance/payroll").status_code==payroll

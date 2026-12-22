@@ -13,11 +13,6 @@ from database.finace_management.schemas.feePayment import (
 from database.multi_tenant_school_management.models import StudentEnrollment
 from database.session import get_db
 from routes.finance_management.service.create_fee_payment import create_student_payment_nit
-from routes.finance_management.service.studentPayment import (
-    create_student_fee_payment,
-    delete_student_fee_payment,
-    update_student_fee_payment,
-)
 from utils.school_context import SchoolContext, require_school_roles
 
 READ_ROLES = ("school_admin", "principal", "vice_principal", "bursar", "accountant", "cashier")
@@ -73,15 +68,15 @@ async def create_student_fee_payment_(
 
 
 @router.post("/", response_model=FeePaymentResponse)
-def create_payment(
+async def create_payment(
     payload: FeePaymentCreate,
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles("school_admin", "bursar", "accountant", "cashier")),
 ):
     if not _student_is_enrolled(db, payload.student_id, context.school_id):
         raise HTTPException(status_code=404, detail="Student is not enrolled in this school")
-    payment = create_student_fee_payment(db, payload)
-    return _stamp_payment_school(db, payment.id, context.school_id)
+    result = await create_student_payment_nit(db, payload)
+    return db.get(FeePayment, UUID(result["payment"]["payment_id"]))
 
 
 @router.get("/")
@@ -113,14 +108,7 @@ def update_payment(
 ):
     if _school_payment_query(db, context.school_id).filter(FeePayment.id == payment_id).first() is None:
         raise HTTPException(status_code=404, detail="Payment not found in this school")
-    payment = update_student_fee_payment(db, payment_id, payload)
-    if not payment:
-        raise HTTPException(status_code=404, detail="Payment not found")
-    if payment.school_id is None:
-        payment.school_id = context.school_id
-        db.commit()
-        db.refresh(payment)
-    return payment
+    raise HTTPException(409, "Posted receipts cannot be edited or deleted")
 
 
 @router.delete("/{payment_id}")
@@ -131,11 +119,7 @@ def delete_payment(
 ):
     if _school_payment_query(db, context.school_id).filter(FeePayment.id == payment_id).first() is None:
         raise HTTPException(status_code=404, detail="Payment not found in this school")
-    payment = delete_student_fee_payment(db, payment_id)
-    if not payment:
-        raise HTTPException(status_code=404, detail="Payment not found")
-    return {"message": "Payment deleted successfully"}
-
+    raise HTTPException(409, "Posted receipts cannot be edited or deleted")
 
 
 @router.get("/{payment_id}/receipt")

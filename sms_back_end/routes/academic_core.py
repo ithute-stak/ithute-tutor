@@ -238,6 +238,8 @@ def close_academic_year(
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS)),
 ):
     item = _year(db, context.school_id, year_id)
+    if db.query(Assessment).filter_by(school_id=context.school_id, academic_year_id=year_id, is_locked=False).first():
+        raise HTTPException(409, "Publish and lock outstanding assessments first")
     item.is_closed = True
     item.is_current = False
     db.query(AcademicTerm).filter(AcademicTerm.school_id == context.school_id, AcademicTerm.academic_year_id == year_id).update({AcademicTerm.is_closed: True, AcademicTerm.is_current: False})
@@ -351,7 +353,7 @@ def create_timetable_entry(
     if term.academic_year_id != year.id:
         raise HTTPException(400, "Term does not belong to the academic year")
     assignment = db.query(TeachingAssignment).filter(TeachingAssignment.id == payload.teaching_assignment_id, TeachingAssignment.school_id == context.school_id).first()
-    if assignment is None:
+    if assignment is None or not assignment.is_active:
         raise HTTPException(404, "Teaching assignment not found in this school")
     if assignment.academic_year_id != year.id or (assignment.term_id and assignment.term_id != term.id):
         raise HTTPException(400, "Teaching assignment does not belong to this academic period")
@@ -466,6 +468,15 @@ def list_assessments(
     context: SchoolContext = Depends(get_school_context),
 ):
     query = db.query(Assessment).filter(Assessment.school_id == context.school_id)
+    if context.role in {"teacher", "class_teacher"}:
+        query = query.filter(db.query(TeachingAssignment).join(Teacher).filter(
+            Teacher.user_id == context.user_id, TeachingAssignment.school_id == context.school_id,
+            TeachingAssignment.is_active.is_(True), TeachingAssignment.class_id == Assessment.class_id,
+            TeachingAssignment.subject_id == Assessment.subject_id,
+            TeachingAssignment.academic_year_id == Assessment.academic_year_id,
+            or_(TeachingAssignment.term_id.is_(None), TeachingAssignment.term_id == Assessment.term_id),
+            or_(Assessment.teacher_id.is_(None), Assessment.teacher_id == Teacher.id)
+        ).exists())
     for column, value in ((Assessment.term_id, term_id), (Assessment.class_id, class_id), (Assessment.subject_id, subject_id)):
         if value:
             query = query.filter(column == value)
@@ -483,6 +494,10 @@ def upsert_assessment_result(
 ):
     assessment = editable_assessment(db, context, assessment_id)
     assessment_teacher(db, context, assessment)
+    if payload.is_absent and payload.is_excused:
+        raise HTTPException(422, "Choose one absence status")
+    if payload.score is None and not (payload.is_absent or payload.is_excused):
+        raise HTTPException(422, "Enter a score or an absence status")
     if payload.score is not None and (payload.is_absent or payload.is_excused):
         raise HTTPException(422, "Remove the score for absent or excused learners")
     if assessment.is_locked:
@@ -510,6 +525,10 @@ def publish_assessment(
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS)),
 ):
     assessment = editable_assessment(db, context, assessment_id)
+    if lock:
+        sheet = mark_sheet(assessment_id, db, context)
+        if not sheet or any(not r["saved"] or (r["state"] == "score" and not r["score"]) for r in sheet):
+            raise HTTPException(409, "Complete scores or absence statuses for all current learners before locking")
     assessment.is_published = True
     if lock:
         assessment.is_locked = True
@@ -597,3 +616,82 @@ def academic_overview(
         "assessments": db.query(Assessment).filter(Assessment.school_id == context.school_id).count(),
         "published_assessments": db.query(Assessment).filter(Assessment.school_id == context.school_id, Assessment.is_published.is_(True)).count(),
     }
+
+
+@router.get("/assessments/{assessment_id}/results")
+def mark_sheet(assessment_id: UUID, db: Session = Depends(get_db),
+               context: SchoolContext = Depends(require_school_roles(*ACADEMIC_WRITERS))):
+    from database.multi_tenant_school_management.models import Person
+    assessment = db.query(Assessment).filter_by(id=assessment_id, school_id=context.school_id).first()
+    if not assessment:
+        raise HTTPException(404, "Assessment not found")
+    assessment_teacher(db, context, assessment)
+    rows = db.query(StudentEnrollment, Person, Student, AssessmentResult).join(
+        Person, Person.id == StudentEnrollment.student_id
+    ).join(Student, Student.id == Person.id).outerjoin(AssessmentResult, and_(
+        AssessmentResult.student_id == Student.id, AssessmentResult.school_id == context.school_id,
+        AssessmentResult.assessment_id == assessment.id
+    )).filter(StudentEnrollment.school_id == context.school_id, StudentEnrollment.class_id == assessment.class_id,
+              StudentEnrollment.is_current.is_(True)).order_by(Person.last_name, Person.first_name)
+    return [dict(id=s.id, name=f"{p.first_name} {p.last_name}", number=s.admission_number,
+                 score=str(r.score) if r and r.score is not None else "",
+                 state="absent" if r and r.is_absent else "excused" if r and r.is_excused else "score",
+                 remarks=r.remarks or "" if r else "", saved=bool(r)) for _, p, s, r in rows]
+
+
+@router.get("/report-cards/{student_id}/pdf")
+def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
+               context: SchoolContext = Depends(get_school_context)):
+    from utils.school_pdf import document
+    from database.multi_tenant_school_management.models import Person
+    card = report_card(student_id, term_id, db, context)
+    person = db.get(Person, student_id)
+    name = f"{person.first_name} {person.last_name}" if person else card["student"]
+    year = _year(db, context.school_id, card["academic_year_id"])
+    def percent(value):
+        return f"{value:.2f}%" if value is not None else "No score"
+    lines = [(name, db.get(Student, student_id).admission_number)]
+    for subject in card["subjects"]:
+        lines.append((f'{subject["subject"]} ({subject["assessments_count"]} scored)',
+                      percent(subject["percentage"])))
+    lines.append(("Mean across scored subjects", percent(card["overall_percentage"])))
+    return document(db.get(School, context.school_id), "Term report", f'{year.name} / {card["term"]}',
+                    lines, f"report-{student_id}-{term_id}")
+
+
+@router.delete("/timetable/{entry_id}")
+def remove_period(entry_id: UUID, db: Session = Depends(get_db),
+                  context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
+    from routes.workspace_access import record
+    entry = db.query(TimetableEntry).filter_by(id=entry_id, school_id=context.school_id).with_for_update().first()
+    if not entry:
+        raise HTTPException(404, "Period not found")
+    if _term(db, context.school_id, entry.term_id).is_closed:
+        raise HTTPException(409, "Term is closed")
+    record(db, context.school_id, context.user_id, "timetable.remove", {"entry": str(entry.id)})
+    db.delete(entry)
+    db.commit()
+    return {"removed": True}
+
+
+@router.post("/terms/{term_id}/{action}")
+def change_term(term_id: UUID, action: Literal["activate", "close"], db: Session = Depends(get_db),
+                context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
+    from routes.workspace_access import record
+    sid = context.school_id
+    db.query(School).filter_by(id=sid).with_for_update().one()
+    term = _term(db, sid, term_id)
+    year = _year(db, sid, term.academic_year_id)
+    if term.is_closed or year.is_closed:
+        raise HTTPException(409, "Academic period is closed")
+    if action == "activate":
+        db.query(AcademicYear).filter_by(school_id=sid).update({AcademicYear.is_current: False})
+        db.query(AcademicTerm).filter_by(school_id=sid).update({AcademicTerm.is_current: False})
+        year.is_current = term.is_current = True
+    else:
+        if db.query(Assessment).filter_by(school_id=sid, term_id=term.id, is_locked=False).first():
+            raise HTTPException(409, "Publish and lock the outstanding assessments before closing.")
+        term.is_closed, term.is_current = True, False
+    record(db, sid, context.user_id, "term." + action, {"term": str(term.id)})
+    db.commit()
+    return {"term": term_id, "action": action}

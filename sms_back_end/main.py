@@ -56,6 +56,7 @@ from routes import workspace_access
 from routes import school_services
 from routes import school_setup
 from routes import register
+from routes.finance_management import desk
 from utils.startup_seed import run_startup_seed
 from ws import connection_api
 
@@ -145,6 +146,7 @@ app.include_router(workspace_access.router)
 app.include_router(school_services.router)
 app.include_router(school_setup.router)
 app.include_router(register.router)
+app.include_router(desk.router)
 app.include_router(onboarding.router)
 app.include_router(school.router)
 app.include_router(person.router)
