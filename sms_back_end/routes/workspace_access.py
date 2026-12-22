@@ -5,10 +5,12 @@ from utils.school_registration import locked_school, snapshot, transition
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from sqlalchemy.exc import OperationalError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from database.config.config import settings
 from database.multi_tenant_school_management.models import School, SchoolMembership, User
 from database.multi_tenant_school_management.models.enum.user_role import UserRole
 from database.session import bind_school, get_db
@@ -43,7 +45,13 @@ def school_row(school):
 
 @router.get("/platform/schools")
 def registry(db: Session = Depends(get_db), user: User = Depends(platform)):
-    return [school_row(s) for s in db.query(School).order_by(School.name, School.id)]
+    rows = []
+    for school in db.query(School).order_by(School.name, School.id):
+        row = school_row(school)
+        if single_admin_allowed(db, school, user):
+            row["review"]["allow_single_admin"] = True
+        rows.append(row)
+    return rows
 
 
 class SchoolAction(BaseModel):
@@ -145,12 +153,40 @@ class Submission(BaseModel):
 class ReviewDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     decision: Literal["verified", "changes_requested", "revoked"]
+    acknowledge_self_review: StrictBool = False
     reason: str = Field(min_length=3, max_length=400)
     expected_revision: UUID | None
 
 
 def review_data(school):
     return {**(school.registration_review or {}), "status": school.verification_status}
+
+
+def single_admin_allowed(db, school, user, *, deciding=False):
+    review = school.registration_review or {}
+    revision = review.get("revision")
+    if (not revision or not review.get("submitted_by") or not school.is_active
+            or school.verification_status != "pending"
+            or settings.TUTOR_SINGLE_ADMIN_APPROVAL != f"{school.id}:{revision}:{user.id}"
+            or user.channel != "local_platform" or user.auth_user_id is not None
+            or not getattr(user, "local_login_email", None)
+            or review.get("profile") != snapshot(school)):
+        return False
+    if deciding:
+        # Prevent an admin creation, promotion or identity change racing the count.
+        try:
+            db.execute(text("LOCK TABLE users, tutor_local_accounts IN SHARE MODE NOWAIT"))
+        except OperationalError as exc:
+            if getattr(exc.orig, "pgcode", None) != "55P03":
+                raise
+            raise HTTPException(409, "Account updates in progress. Refresh and retry.") from exc
+    return db.scalar(text("""SELECT EXISTS (
+        SELECT FROM users u JOIN tutor_local_accounts a ON a.user_id=u.id
+        WHERE u.id=:reviewer AND u.role='super_admin' AND u.channel='local_platform'
+          AND u.auth_user_id IS NULL AND a.enabled AND a.password_hash IS NOT NULL
+          AND a.school_identity_id=:submitter AND u.id<>a.school_identity_id
+          AND NOT EXISTS (SELECT FROM users other WHERE other.role='super_admin' AND other.id<>u.id)
+    )"""), {"reviewer": user.id, "submitter": review["submitted_by"]})
 
 
 def check_revision(school, revision):
@@ -188,10 +224,13 @@ def decide_registration(school_id: UUID, payload: ReviewDecision, db: Session = 
     school = locked_school(db, school_id)
     check_revision(school, payload.expected_revision)
     review = review_data(school)
+    single_admin = payload.acknowledge_self_review
+    if single_admin and (payload.decision != "verified" or not single_admin_allowed(db, school, user, deciding=True)):
+        raise HTTPException(403, "Single-administrator approval unavailable. Refresh the directory.")
     if payload.decision == "revoked":
         if not school.is_registered:
             raise HTTPException(409, "Only a verified school can have verification revoked")
-    else:
+    elif not single_admin:
         if not school.is_active or review["status"] != "pending" or review.get("profile") != snapshot(school):
             raise HTTPException(409, "An active school with an unchanged pending submission is required")
         # A central and a local login can represent the same mailbox.
@@ -205,6 +244,6 @@ def decide_registration(school_id: UUID, payload: ReviewDecision, db: Session = 
         if (not submitter_email or submitter == str(user.id) or submitter_email == reviewer_email.lower()
                 or (related and str(related) == submitter)):
             raise HTTPException(403, "An independent platform reviewer is required")
-    transition(db, school, user.id, payload.decision, payload.reason)
+    transition(db, school, user.id, payload.decision, payload.reason, single_admin=single_admin)
     db.commit()
     return school_row(school)

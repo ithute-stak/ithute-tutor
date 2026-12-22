@@ -24,7 +24,7 @@ def snapshot(school):
     return {k: getattr(school, k) for k in IDENTITY}
 
 
-def transition(db, school, actor, status, reason):
+def transition(db, school, actor, status, reason, *, single_admin=False):
     bind_school(db, school.id)
     now = datetime.now(timezone.utc).isoformat()
     previous = school.registration_review or {}
@@ -35,6 +35,8 @@ def transition(db, school, actor, status, reason):
         for key in ("submitted_at", "submitted_by", "profile"):
             if key in previous:
                 review[key] = previous[key]
+    if single_admin:
+        review["single_admin_approval"] = True
     details = {**review, "previous_status": school.verification_status,
                "previous_revision": previous.get("revision")}
     db.execute(text("""INSERT INTO tutor_access_log
