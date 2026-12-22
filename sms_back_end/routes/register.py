@@ -136,6 +136,8 @@ def mark(room: UUID, payload: Roll, db: Session = Depends(get_db), context: Scho
         StudentAttendance.student_id.in_(payload.marks)
     ).first():
         raise HTTPException(409, "Attendance changed. Reload the register.")
+    from utils.school_policy import check_attendance
+    check_attendance(db, sid, day)
     term, year = open_period(db, sid, day)
     for student, status in payload.marks.items():
         db.add(StudentAttendance(school_id=sid, classroom_id=room, student_id=student,

@@ -549,6 +549,19 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     with pytest.raises(HTTPException, match="changed"):
         mark(dest, Roll(day=today, marks={student.id:"present", uuid4():"absent"}), db, staff)
     roll = Roll(day=today, marks={student.id:"late"})
+    from routes.academic_core import save_configuration, get_configuration
+    policy = get_configuration(db, ctx)
+    excluded = [d for d in range(1, 8) if d != today.isoweekday()]
+    policy.rules.attendance_days = excluded
+    policy.rules.exam_days = excluded
+    from utils.school_policy import Band
+    policy.rules.grades = [Band(minimum=0, label="Developing"), Band(minimum=90, label="Excellent")]
+    policy.rules.report_title = "Progress"
+    policy = save_configuration(policy, db, ctx)
+    with pytest.raises(HTTPException, match="weekday"):
+        mark(dest, roll, db, staff)
+    policy.rules.attendance_days = [today.isoweekday()]
+    save_configuration(policy, db, ctx)
     assert mark(dest, roll, db, staff)["recorded"] == 1
     assert roster(dest, today, db, staff)[0]["status"] == "late"
     with pytest.raises(HTTPException, match="changed"):
@@ -565,6 +578,8 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
         subject_id=assignment.subject_id, title="Exam", max_score=50, assessment_date=today)
     with pytest.raises(HTTPException, match="publish"):
         create_assessment(test.model_copy(update={"is_published":True}), db, staff)
+    with pytest.raises(HTTPException, match="weekday"):
+        create_assessment(test.model_copy(update={"assessment_type":"exam"}), db, staff)
     exam = create_assessment(test, db, staff)
     score = ResultUpsert(student_id=student.id, score=45)
     with pytest.raises(HTTPException, match="assignment"):
@@ -584,7 +599,10 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
         create_timetable_entry(slot,db,ctx)
     remove_period(period.id,db,ctx)
     publish_assessment(exam.id, True, db, ctx)
-    assert report_card(student.id, term.id, db, ctx)["overall_percentage"] == 90
+    card = report_card(student.id, term.id, db, ctx)
+    assert card["overall_percentage"] == 90
+    assert card["overall_grade"] == card["subjects"][0]["grade"] == "Excellent"
+    assert card["report_title"] == "Progress"
     from routes.portal import my_portal
     learner = SchoolContext(b.id, "student", student.id)
     assert report_pdf(student.id, term.id, db, learner).body.startswith(b"%PDF")
@@ -1230,6 +1248,19 @@ def test_school_configured_calendar(workspace):
         def save(**changes):
             return client.post("/academic/calendar", json={**payload, **changes})
 
+        path = "/academic/configuration"
+        config = client.get(path).json()
+        assert config["revision"] == 0 and config["school_id"] == str(b.id)
+        for invalid in ({"attendance_days": []}, {"exam_days": [8]}, {"leave_limit": 0},
+                        {"grades": [{"minimum": 10, "label": "A"}]}):
+            assert client.put(path, json={**config, "rules": {**config["rules"], **invalid}}).status_code == 422
+        assert client.put(path, json={**config, "school_id":str(a.id)}).status_code == 409
+        config["rules"]["leave_limit"] = 3
+        assert client.put(path, json=config).json()["revision"] == 1
+        assert client.get(path).json()["rules"]["leave_limit"] == 3
+        assert client.put(path, json=config).status_code == 409
+        from utils.school_policy import rules_for
+        assert rules_for(db, a.id).leave_limit is None
         first = payload["terms"][0]
         assert save(terms=[]).status_code == 422
         assert save(terms=[first, dict(first, name="Another")]).status_code == 422
@@ -1250,3 +1281,36 @@ def test_school_configured_calendar(workspace):
         assert client.get("/academic/years").json() == []
         assert client.get("/academic/terms").json() == []
         assert save().status_code == 403
+        assert client.get(path).status_code == 403
+        assert client.put(path, json=config).status_code == 403
+
+
+def test_school_policy_leave_and_profile(workspace):
+    from datetime import date
+    from database.multi_tenant_school_management.models import Employee
+    from database.multi_tenant_school_management.schemas.school import SchoolUpdate
+    from routes.academic_core import get_configuration, save_configuration
+    from routes.administration import LeaveCreate, request_leave
+    from routes.service.crud.school import update_school
+    from utils.school_policy import KEY
+
+    db, user, (_, school), _ = workspace
+    ctx = select_school(db, user, school)
+    employee = Employee(school_id=school.id, employee_number="LEAVE-1")
+    db.add(employee)
+    school.settings_json = {"custom": "keep"}
+    db.flush()
+    config = get_configuration(db, ctx)
+    config.rules.leave_limit = 2
+    save_configuration(config, db, ctx)
+    assert school.settings_json["custom"] == "keep"
+    with pytest.raises(HTTPException, match="School Configurations"):
+        update_school(db, school, SchoolUpdate(settings_json={KEY: {}}))
+    update_school(db, school, SchoolUpdate(settings_json={"custom": "updated"}))
+    assert get_configuration(db, ctx).rules.leave_limit == 2
+    leave = LeaveCreate(employee_id=employee.id, leave_type="Annual",
+                        start_date=date(2027, 1, 1), end_date=date(2027, 1, 3))
+    with pytest.raises(HTTPException, match="2 calendar days"):
+        request_leave(leave, db, ctx)
+    leave.end_date = date(2027, 1, 2)
+    assert request_leave(leave, db, ctx).employee_id == employee.id

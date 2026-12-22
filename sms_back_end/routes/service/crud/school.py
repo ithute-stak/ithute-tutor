@@ -2,6 +2,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from utils.school_policy import KEY
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import School
@@ -10,6 +11,8 @@ from database.multi_tenant_school_management.schemas.school import SchoolCreate,
 
 def create_school(db: Session, data: SchoolCreate) -> School:
     payload = data.model_dump()
+    if KEY in payload["settings_json"]:
+        raise HTTPException(422, "Use School Configurations to set school rules.")
 
     for field_name in ("name", "school_code", "registration_number", "slug"):
         value = payload.get(field_name)
@@ -40,6 +43,10 @@ def get_schools(db: Session) -> list[School]:
 
 def update_school(db: Session, school: School, data: SchoolUpdate) -> School:
     for key, value in data.model_dump(exclude_unset=True).items():
+        if key == "settings_json":
+            if KEY in (value or {}):
+                raise HTTPException(422, "Use School Configurations to change school rules.")
+            value = {**(value or {}), **{k: v for k, v in (school.settings_json or {}).items() if k == KEY}}
         setattr(school, key, value)
     db.commit()
     db.refresh(school)

@@ -76,6 +76,10 @@ def request_leave(payload: LeaveCreate, db: Session = Depends(get_db), context: 
     ).first()
     if not employee:
         raise HTTPException(status_code=404, detail="employee not found in this school workspace")
+    from utils.school_policy import rules_for
+    limit = rules_for(db, context.school_id).leave_limit
+    if limit and (payload.end_date - payload.start_date).days + 1 > limit:
+        raise HTTPException(422, f"Leave requests are limited to {limit} calendar days per request.")
     request = StaffLeaveRequest(school_id=context.school_id, **payload.model_dump())
     db.add(request); db.commit(); db.refresh(request); return request
 

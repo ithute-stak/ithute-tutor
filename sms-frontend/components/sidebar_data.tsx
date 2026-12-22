@@ -95,5 +95,5 @@ export const sidebarData = (user: UserAuthResponse | null): SidebarData => ({
             ],
         },
     ],
-    navSecondary: [{ title: "Settings", url: "/dashboard/settings", icon: <SettingsIcon /> }],
+    navSecondary: [{ title: "School Configurations", url: "/dashboard/settings", icon: <SettingsIcon /> }],
 });

@@ -82,6 +82,8 @@ def create_student_attendance(
         raise HTTPException(403, "Class not assigned")
     if payload.status not in {"present", "late", "absent", "excused"}:
         raise HTTPException(422, "Invalid attendance status")
+    from utils.school_policy import check_attendance
+    check_attendance(db, context.school_id, payload.attendance_date)
     term, year = open_period(db, context.school_id, payload.attendance_date)
     attendance = create_attendance(db, payload, context.school_id)
     attendance.school_id = context.school_id
