@@ -26,6 +26,8 @@ async def create_teacher(
         require_school_roles("school_admin", "principal", "vice_principal", "hr_manager")
     ),
 ):
+    if payload.school_id != context.school_id or payload.user.school_id not in (None, context.school_id):
+        raise HTTPException(409, "Active school changed. Refresh before registering a teacher.")
     existing_user = db.query(User).filter(User.email == payload.user.email).first()
     if existing_user:
         raise HTTPException(
@@ -42,6 +44,17 @@ async def create_teacher(
             password=hash_password(payload.user.password) if payload.user.password else None,
         )
         db.add(user)
+        db.flush()
+        db.add(
+            SchoolMembership(
+                user_id=user.id,
+                school_id=context.school_id,
+                role="teacher",
+                title="Teacher",
+                is_active=True,
+                is_default=True,
+            )
+        )
         db.flush()
 
         db.add(Person(**payload.user.person.model_dump(), id=user.id))
@@ -60,16 +73,6 @@ async def create_teacher(
             school_id=context.school_id,
         )
         db.add(teacher)
-        db.add(
-            SchoolMembership(
-                user_id=user.id,
-                school_id=context.school_id,
-                role="teacher",
-                title="Teacher",
-                is_active=True,
-                is_default=True,
-            )
-        )
         db.commit()
         db.refresh(teacher)
 

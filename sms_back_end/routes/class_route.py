@@ -40,6 +40,8 @@ async def create_class(
         require_school_roles("school_admin", "principal", "vice_principal", "registrar")
     ),
 ):
+    if getattr(payload, "school_id", None) not in (None, context.school_id):
+        raise HTTPException(409, "Active school changed. Refresh before creating a class.")
     grade = db.query(Grade).filter(Grade.id == payload.grade_id).first()
     if not grade:
         raise HTTPException(status_code=404, detail="Grade not found")
@@ -52,7 +54,7 @@ async def create_class(
         .first()
     )
     if classroom is None:
-        classroom = Class(**payload.model_dump())
+        classroom = Class(**payload.model_dump(exclude={"school_id"}))
         db.add(classroom)
         db.flush()
 

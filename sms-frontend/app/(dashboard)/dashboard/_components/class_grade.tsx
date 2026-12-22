@@ -1,5 +1,7 @@
 "use client"
 
+import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
+
 import * as React from "react"
 import { useAppDispatch, useAppSelector } from "@/store/hooks"
 import { toast } from "sonner"
@@ -57,6 +59,7 @@ type Grade = {
 }
 
 export function ClassRegisterDialog() {
+    const { workspace } = useSchoolWorkspace()
     const dispatch = useAppDispatch()
 
     const { grades } = useAppSelector((state) => state.grade)
@@ -106,7 +109,8 @@ export function ClassRegisterDialog() {
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault()
 
-        const res = await dispatch(createClassThunk(form))
+        if (!workspace) return
+        const res = await dispatch(createClassThunk({...form, school_id: workspace.school.id}))
 
         if (createClassThunk.fulfilled.match(res)) {
             toast.success("Class created")
@@ -140,7 +144,7 @@ export function ClassRegisterDialog() {
             <Dialog open={open} onOpenChange={setOpen}>
                 <DialogTrigger asChild>
                     <Button>
-                        <Plus className="size-4" />
+                        <Plus className="size-4" /> Add class
                     </Button>
                 </DialogTrigger>
 

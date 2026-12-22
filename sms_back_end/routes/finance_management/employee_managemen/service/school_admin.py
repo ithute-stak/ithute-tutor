@@ -47,6 +47,10 @@ class SchoolAdminService:
 
         db.add(user)
         db.flush()
+        db.add(SchoolMembership(user_id=user.id, school_id=payload.school_id,
+                                role="school_admin", title="School Administrator",
+                                is_active=True, is_default=True))
+        db.flush()
 
         person = Person(
             id=user.id,
@@ -71,9 +75,6 @@ class SchoolAdminService:
         )
 
         db.add(school_admin)
-        db.add(SchoolMembership(user_id=user.id, school_id=payload.school_id,
-                                role="school_admin", title="School Administrator",
-                                is_active=True, is_default=True))
         db.commit()
         db.refresh(school_admin)
 

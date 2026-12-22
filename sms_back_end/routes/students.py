@@ -144,6 +144,8 @@ def create_student(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*STUDENT_MANAGERS)),
 ):
+    if payload.user.school_id and payload.user.school_id != context.school_id:
+        raise HTTPException(409, "Active school changed. Refresh before registering a learner.")
     if db.query(User).filter(User.email == payload.user.email).first():
         raise HTTPException(409, "This email already has a Tutor identity; enrol the existing learner instead")
     _enabled_class(db, context.school_id, payload.class_id)
@@ -157,12 +159,6 @@ def create_student(
     )
     db.add(user)
     db.flush()
-    db.add(Person(**payload.user.person.model_dump(), id=user.id))
-    db.flush()
-
-    student = Student(id=user.id, admission_number=payload.admission_number, class_id=payload.class_id)
-    db.add(student)
-    db.flush()
     db.add(SchoolMembership(
         user_id=user.id,
         school_id=context.school_id,
@@ -171,6 +167,13 @@ def create_student(
         is_active=True,
         is_default=True,
     ))
+    db.flush()
+    db.add(Person(**payload.user.person.model_dump(), id=user.id))
+    db.flush()
+
+    student = Student(id=user.id, admission_number=payload.admission_number, class_id=payload.class_id)
+    db.add(student)
+    db.flush()
     _open_enrollment(db, student.id, context.school_id, EnrollmentCreate(class_id=payload.class_id))
     db.commit()
     db.refresh(student)

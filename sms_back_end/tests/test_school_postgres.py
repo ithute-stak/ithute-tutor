@@ -412,3 +412,55 @@ def test_database_rejects_cross_school_write_and_missing_context(workspace):
     with pytest.raises(ProgrammingError), db.begin_nested():
         db.execute(text("INSERT INTO employees (id,school_id,employee_number) VALUES (:id,:school,'other')"),
                    {"id":uuid4(),"school":b.id})
+
+
+def test_dashboard_counts_use_selected_school(workspace):
+    from routes.portal import my_portal
+    from utils.school_context import SchoolContext
+    db, user, (a, b), _ = workspace
+    context = select_school(db, user, b)
+    overview = my_portal(db, context)
+    assert overview["portal"] == "management"
+    assert overview["school_id"] == b.id
+    assert overview["teachers"] == overview["classes"] == overview["active_students"] == 0
+    assert my_portal(db, SchoolContext(b.id, "cashier", user.id)) == {"portal":"staff","role":"cashier"}
+    with pytest.raises(HTTPException, match="No active enrolment"):
+        my_portal(db, SchoolContext(b.id, "student", user.id))
+
+
+def test_school_registration_flows_and_wrong_workspace(workspace):
+    from database.multi_tenant_school_management.models import Grade
+    from database.multi_tenant_school_management.schemas.class_schema import ClassCreate
+    from routes.class_route import create_class
+    from database.multi_tenant_school_management.schemas.student import StudentCreate
+    from database.multi_tenant_school_management.schemas.teacher import TeacherCreate
+    from routes.students import create_student
+    from routes.teacher import create_teacher
+    from routes.portal import my_portal
+    from utils.school_context import SchoolContext
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    grade = Grade(name=uuid4().hex[:9])
+    db.add(grade)
+    db.flush()
+    payload = ClassCreate(name=uuid4().hex[:9], grade_id=grade.id, school_id=b.id)
+    with pytest.raises(HTTPException) as conflict:
+        asyncio.run(create_class(payload.model_copy(update={"school_id":a.id}), db, ctx))
+    assert conflict.value.status_code == 409
+    room = asyncio.run(create_class(payload, db, ctx))
+
+    def profile(role):
+        return dict(username=role, email=f"{uuid4()}@example.org", role=role, password="",
+                    school_id=b.id, person=dict(first_name="Test", last_name=role,
+                    gender="female", date_of_birth="2000-02-02", nationality="Mosotho"))
+    teacher = TeacherCreate(school_id=b.id, user=profile("teacher"))
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(create_teacher(teacher.model_copy(update={"school_id":a.id}), db, ctx))
+    assert denied.value.status_code == 409
+    created = asyncio.run(create_teacher(teacher, db, ctx))
+    assert created.user.person.first_name == "Test"
+    student = StudentCreate(admission_number=uuid4().hex[:9], class_id=room.id, user=profile("student"))
+    learner = create_student(student, db, ctx)
+    assert my_portal(db, ctx)["active_students"] == 1
+    assert my_portal(db, ctx)["teachers"] == 1
+    assert my_portal(db, SchoolContext(b.id, "student", learner.id))["name"] == "Test student"
