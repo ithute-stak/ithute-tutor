@@ -1057,3 +1057,72 @@ def test_registration_denied_to_other_school_teacher(workspace):
     with TestClient(app, headers={"X-School-ID": str(a.id)}) as client:
         assert client.get("/workspace/registration").status_code == 403
         assert client.post("/workspace/registration", json={"expected_revision": None}).status_code == 403
+
+
+def test_local_platform_login_and_review(workspace, monkeypatch):
+    from secrets import token_urlsafe
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from routes import auth, school, workspace_access
+    from scripts.provision_local_platform import provision
+    from utils.auth.local_school import COOKIE
+    from utils import central_auth
+    from utils.school_registration import transition
+
+    db, author, (_, target), _links = workspace
+    address = f"{uuid4()}@example.org"
+    with pytest.raises(ValueError):
+        provision(db, author.email.upper(), "Same mailbox")
+    transition(db, target, author.id, "pending", "Test record")
+    revision = target.registration_review["revision"]
+    invite = provision(db, address, "Reviewer")
+    db.commit()
+    with pytest.raises(ValueError):
+        provision(db, address.upper(), "Duplicate")
+
+    def offline(*args, **kwargs):
+        raise AssertionError("No central login needed")
+
+    monkeypatch.setattr(central_auth, "validate_central_access_token", offline)
+    monkeypatch.setattr(auth.httpx, "post", offline)
+    app = FastAPI()
+    for router in (auth.router, school.router, workspace_access.router):
+        app.include_router(router)
+    app.dependency_overrides[get_db] = lambda: db
+    origin = auth.settings.TUTOR_FRONTEND_URL.rstrip("/")
+    credentials = dict(email=address, password=token_urlsafe(28))
+    setup = dict(credentials, invite=invite)
+    login = "/auth/platform/login"
+    activate = "/auth/platform/activate"
+    with TestClient(app, base_url=origin) as client:
+        assert client.post(login, json=credentials).status_code == 403
+        client.headers["origin"] = origin
+        assert client.post(login, json=credentials).status_code == 401
+        assert client.post("/auth/school/activate", json=setup).status_code == 401
+        assert client.post(activate, json=setup).status_code == 200
+        assert client.post(activate, json=setup).status_code == 401
+        assert client.post("/auth/school/login", json=credentials).status_code == 401
+        assert client.post(login, json=credentials).status_code == 200
+        current = client.get("/auth/me").json()
+        assert current["role"] == "super_admin" and current["email"] == address
+        assert current["auth_user_id"] is None and current["school_id"] is None
+        assert client.get("/platform/schools").status_code == 200
+        url = f"/platform/schools/{target.id}/registration"
+        decision = dict(expected_revision=revision, decision="verified", reason="Confirmed by registrar")
+        db.execute(text("UPDATE tutor_local_accounts SET school_identity_id=:uid WHERE email=:email"),
+                   {"uid": author.id, "email": address})
+        db.commit()
+        assert client.post(url, json=decision).status_code == 403
+        db.execute(text("UPDATE tutor_local_accounts SET school_identity_id=NULL WHERE email=:email"),
+                   {"email": address})
+        db.commit()
+        assert client.post(url, json=decision).json()["verified"]
+        cookie = client.cookies[COOKIE]
+        assert client.post("/auth/logout").status_code == 200
+        client.cookies.set(COOKIE, cookie)
+        assert client.get("/platform/schools").status_code == 401
+        assert client.post(login, json=credentials).status_code == 200
+        db.execute(text("UPDATE tutor_local_accounts SET enabled=false WHERE email=:email"), {"email": address})
+        db.commit()
+        assert client.get("/platform/schools").status_code == 401

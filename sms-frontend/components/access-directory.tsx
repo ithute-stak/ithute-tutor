@@ -5,6 +5,7 @@ import Link from "next/link"
 import axios from "axios"
 import { ArrowRight, Building2, Search, ShieldCheck, Users } from "lucide-react"
 import { toast } from "sonner"
+import { logout } from "@/api/auth/actions"
 import { activateSchoolWorkspace } from "@/api/schools/workspace"
 import api from "@/lib/axios-setup"
 import { Button } from "@/components/ui/button"
@@ -110,6 +111,16 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
       </div>
       {platform && <Button asChild><Link href="/onboarding/school">Register school</Link></Button>}
       <Button asChild variant="outline"><Link href="/dashboard">Workspace <ArrowRight/></Link></Button>
+      {platform && <Button variant="outline" disabled={busy} onClick={async () => {
+        setBusy(true)
+        try {
+          await logout()
+          window.location.replace("/login?account=platform")
+        } catch {
+          toast.error("Could not sign out. Please retry.")
+          setBusy(false)
+        }
+      }}>Sign out</Button>}
     </header>
     {error ? <div role="alert" className="rounded-xl border p-5">{error} <Button variant="link" onClick={reload}>Retry</Button></div>
     : !data ? <p role="status">Loading directory…</p> : <>

@@ -486,7 +486,7 @@ def update_user(
             raise HTTPException(status_code=400, detail="local Tutor passwords are migration-only")
         update_data["password"] = hash_password(update_data["password"])
 
-    if user.channel == "local_school" and ("email" in update_data or "password" in update_data):
+    if user.channel in ("local_school", "local_platform") and ("email" in update_data or "password" in update_data):
         raise HTTPException(403, "Local credentials cannot be changed here")
     if "email" in update_data and user.auth_user_id is not None and update_data["email"] != user.email:
         raise HTTPException(status_code=400, detail="central account email is managed by !thute Auth")
@@ -565,4 +565,22 @@ class SchoolActivation(UserLogin):
 def activate_school_login(request: Request, payload: SchoolActivation, db: Session = Depends(get_db)):
     local_school.same_origin(request)
     local_school.activate(db, str(payload.email), payload.invite, payload.password)
+    return _auth_json({"activated": True})
+
+
+@router.post("/platform/login")
+@school_limiter.limit("5/minute")
+def platform_login(request: Request, payload: UserLogin, db: Session = Depends(get_db)):
+    local_school.same_origin(request)
+    response = _auth_json({"signed_in": True})
+    _clear_session_cookies(response)
+    local_school.start(db, str(payload.email), payload.password, response, channel="local_platform")
+    return response
+
+
+@router.post("/platform/activate")
+@school_limiter.limit("5/minute")
+def activate_platform_login(request: Request, payload: SchoolActivation, db: Session = Depends(get_db)):
+    local_school.same_origin(request)
+    local_school.activate(db, str(payload.email), payload.invite, payload.password, channel="local_platform")
     return _auth_json({"activated": True})

@@ -55,7 +55,7 @@ With Operations enabled, verify a librarian can issue and return a copy, a trans
 
 ## Subscription invoices
 
-The final migration head is tutor20261228_review. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+The final migration head is tutor20261229_platform. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
 
 ## Post-restore verification
 
@@ -79,3 +79,11 @@ Only platform administrators can create schools in Tutor. Keep operator provisio
 2. As a separate platform administrator, open /platform, filter Pending review, and choose Manage. Check the submitted details against the issuing authority, give a reason visible to the school, and approve or request corrections. Reload if a decision is stale.
 3. Check the result on the school profile. Correct and resubmit when requested. A platform reviewer can withdraw verification with a reason. School access is managed separately. Changes to the name, category, codes or contact details reset pending or verified profiles to draft. Branding changes preserve review status.
 4. Confirm the decisions and actor IDs in the school history. Roll back the application pair together if required and retain the review column and audit data.
+
+## Local platform administrators
+
+Use a named administrator with a private, distinct email. On the API host, run
+`python -m scripts.provision_local_platform EMAIL NAME --out PRIVATE_PATH`.
+If the person also has a local school login, include `--school-email SCHOOL_LOGIN` so Tutor blocks review of that person's own submissions. This records a conflict only. It does not grant either account the other account's permissions. Verify reviewer independence before making decisions.
+
+Deliver the single-use setup URL privately and remove the file. It expires after 24 hours. After setup, use Platform admin at /login. No public platform signup is provided. Platform sessions expire after one hour and a new login replaces the previous session. To revoke access, an operator should set enabled=false and clear session_digest, expires_at, invite_digest and invite_expires for that specific local account. Keep its user ID for audit history.

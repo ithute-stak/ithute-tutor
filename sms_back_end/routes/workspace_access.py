@@ -194,7 +194,16 @@ def decide_registration(school_id: UUID, payload: ReviewDecision, db: Session = 
     else:
         if not school.is_active or review["status"] != "pending" or review.get("profile") != snapshot(school):
             raise HTTPException(409, "An active school with an unchanged pending submission is required")
-        if review.get("submitted_by") == str(user.id):
+        # A central and a local login can represent the same mailbox.
+        submitter = review.get("submitted_by")
+        submitter_email = db.scalar(text("""SELECT lower(coalesce(a.email,u.email))
+            FROM users u LEFT JOIN tutor_local_accounts a ON a.user_id=u.id
+            WHERE u.id=:uid"""), {"uid": submitter})
+        reviewer_email = getattr(user, "local_login_email", None) or user.email
+        related = db.scalar(text("""SELECT school_identity_id FROM tutor_local_accounts
+            WHERE user_id=:reviewer"""), {"reviewer": user.id})
+        if (not submitter_email or submitter == str(user.id) or submitter_email == reviewer_email.lower()
+                or (related and str(related) == submitter)):
             raise HTTPException(403, "An independent platform reviewer is required")
     transition(db, school, user.id, payload.decision, payload.reason)
     db.commit()
