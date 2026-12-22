@@ -1609,3 +1609,70 @@ def test_school_intake_journey(workspace):
             guardian=current(visitor,portal_db)
             family=select_school(portal_db,guardian,b)
             assert family.role=="guardian" and len(my_portal(portal_db,family)["children"])==2
+
+
+def test_school_reset(workspace):
+    from secrets import token_urlsafe
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from database.multi_tenant_school_management.schemas.school import SchoolCreate
+    from routes import auth
+    from scripts.provision_local_school import provision
+    from scripts.provision_local_platform import provision as platform
+    from utils.auth import recovery, local_school
+
+    fixture_db, *_ = workspace
+    conn = fixture_db.connection()
+    def session():
+        with SessionLocal(bind=conn, join_transaction_mode="create_savepoint") as db:
+            yield db
+    app = FastAPI()
+    app.include_router(auth.router)
+    app.dependency_overrides[get_db] = session
+    origin = auth.settings.TUTOR_FRONTEND_URL.rstrip("/")
+    email, other = [f"{uuid4()}@example.org" for _ in range(2)]
+    old, new = token_urlsafe(24), token_urlsafe(24)
+    for db in session():
+        invite = provision(db, email, SchoolCreate(name=str(uuid4()), category="learning_center"))
+    for db in session():
+        key = platform(db, other, "Reviewer")
+        db.commit()
+    for db in session():
+        local_school.activate(db, other, key, old, channel="local_platform")
+    mailbox = []
+    forgot, reset = "/auth/school/forgot-password", "/auth/school/reset-password"
+    with TestClient(app, base_url=origin, client=("192.0.2.48", 50000)) as client:
+        assert client.post(forgot, json={"email": email}).status_code == 403
+        client.headers["origin"] = origin
+        for address in [other, email, "missing@example.org"]:
+            assert client.post(forgot, json={"email": address}).json() == {"accepted": True}
+        for db in session():
+            assert not recovery.deliver_one(db, mailbox.append)
+            local_school.activate(db, email, invite, old, channel="local_school")
+        def login(password):
+            return client.post("/auth/school/login", json=dict(email=email,password=password)).status_code
+        assert login(old) == 200
+        assert client.post(forgot, json={"email": email.upper()}).status_code == 202
+        for db in session():
+            assert recovery.deliver_one(db, mailbox.append)
+            recovery.request_link(db, email)
+            assert not recovery.deliver_one(db, mailbox.append)
+            db.execute(text("UPDATE tutor_local_accounts SET reset_expires=now()-interval '1 minute', reset_requested=now()-interval '6 minutes' WHERE email=:e"),{"e":email})
+            db.commit()
+        def submit(address=email, password=new):
+            token = mailbox[-1].get_content().split("#reset=")[1].split()[0]
+            return client.post(reset, json=dict(email=address, password=password, token=token)).status_code
+        assert submit() == 401
+        for db in session():
+            recovery.request_link(db, email)
+            assert recovery.deliver_one(db, mailbox.append)
+        assert submit(other) == 401
+        assert submit(password="short") == 422
+        assert submit(password=old) == 409
+        assert client.get("/auth/me").status_code == 200
+        assert submit() == 200
+        assert client.get("/auth/me").status_code == 401
+        assert submit() == 401
+        assert login(old) == 401
+        assert login(new) == 200

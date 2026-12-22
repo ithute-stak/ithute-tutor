@@ -30,7 +30,7 @@ const AuthProvider = ({ children }: AuthProviderProps): JSX.Element => {
     const router = useRouter();
     const pathname = usePathname();
     const { user, status, error } = useAppSelector((state) => state.auth);
-    const application = pathname === "/apply";
+    const application = pathname === "/apply" || pathname === "/forgot-password";
     const isPublicRoute = publicRoutes.has(pathname);
 
     // Bootstrap exactly once. Route changes must not repeatedly probe /auth/me.

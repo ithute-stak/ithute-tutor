@@ -20,7 +20,7 @@ from database.session import get_db, bind_actor
 from utils.auth.password_hash_verify import hash_password, verify_password
 from slowapi import Limiter
 from slowapi.util import get_remote_address
-from utils.auth import local_school
+from utils.auth import local_school, recovery
 from utils.auth.tokens import authenticate_user, get_current_user
 from utils.central_auth import (
     CentralAuthError,
@@ -584,3 +584,27 @@ def activate_platform_login(request: Request, payload: SchoolActivation, db: Ses
     local_school.same_origin(request)
     local_school.activate(db, str(payload.email), payload.invite, payload.password, channel="local_platform")
     return _auth_json({"activated": True})
+
+
+class RecoveryRequest(BaseModel):
+    email: EmailStr
+
+
+class RecoveryReset(UserLogin):
+    token: str
+
+
+@router.post("/school/forgot-password")
+@school_limiter.limit("5/minute")
+def forgot_password(request: Request, payload: RecoveryRequest, db: Session = Depends(get_db)):
+    local_school.same_origin(request)
+    recovery.request_link(db, str(payload.email))
+    return _auth_json({"accepted": True}, status_code=202)
+
+
+@router.post("/school/reset-password")
+@school_limiter.limit("10/minute")
+def reset_password(request: Request, payload: RecoveryReset, db: Session = Depends(get_db)):
+    local_school.same_origin(request)
+    recovery.reset(db, str(payload.email), payload.token, payload.password)
+    return _auth_json({"changed": True})
