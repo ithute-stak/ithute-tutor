@@ -2,6 +2,8 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from utils.generateInvoiceNumber import generate_invoice_number
+
 from database.finace_management.models.feeInvoice import FeeInvoice
 from database.finace_management.schemas.feeInvoice import FeeInvoiceCreate, FeeInvoiceUpdate
 
@@ -10,7 +12,7 @@ def create_fee_invoice(db: Session, payload: FeeInvoiceCreate, school_id: UUID):
     data = payload.model_dump(exclude={"school_id"})
     data["school_id"] = school_id
     data["balance"] = data["amount_due"] - data["amount_paid"]
-    invoice = FeeInvoice(**data)
+    invoice = FeeInvoice(invoice_number=generate_invoice_number(db), **data)
     db.add(invoice)
     db.commit()
     db.refresh(invoice)

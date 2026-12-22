@@ -1,7 +1,6 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from database.finace_management.models.studentFeePayment import FeePayment
@@ -19,29 +18,16 @@ from routes.finance_management.service.studentPayment import (
     delete_student_fee_payment,
     update_student_fee_payment,
 )
-from utils.school_context import SchoolContext, get_school_context, require_school_roles
+from utils.school_context import SchoolContext, require_school_roles
+
+READ_ROLES = ("school_admin", "principal", "vice_principal", "bursar", "accountant", "cashier")
 
 router = APIRouter(prefix="/student-fee-payments", tags=["Student Fee Payments"])
 
 
 def _school_payment_query(db: Session, school_id: UUID):
-    # New payments have immutable school ownership. The enrollment branch is
-    # only a temporary compatibility path for legacy rows not yet backfilled.
-    return (
-        db.query(FeePayment)
-        .outerjoin(StudentEnrollment, StudentEnrollment.student_id == FeePayment.student_id)
-        .filter(
-            or_(
-                FeePayment.school_id == school_id,
-                and_(
-                    FeePayment.school_id.is_(None),
-                    StudentEnrollment.school_id == school_id,
-                    StudentEnrollment.is_current.is_(True),
-                ),
-            )
-        )
-        .distinct()
-    )
+    # Unresolved historical payments stay private until reconciled.
+    return db.query(FeePayment).filter(FeePayment.school_id == school_id)
 
 
 def _student_is_enrolled(db: Session, student_id: UUID, school_id: UUID) -> bool:
@@ -101,7 +87,7 @@ def create_payment(
 @router.get("/")
 def get_all_payments(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*READ_ROLES)),
 ):
     return _school_payment_query(db, context.school_id).all()
 
@@ -110,7 +96,7 @@ def get_all_payments(
 def get_single_payment(
     payment_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*READ_ROLES)),
 ):
     payment = _school_payment_query(db, context.school_id).filter(FeePayment.id == payment_id).first()
     if not payment:

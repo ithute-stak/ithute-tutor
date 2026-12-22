@@ -13,7 +13,9 @@ from database.multi_tenant_school_management.schemas.student_attendance import (
 from database.session import get_db
 from routes.service.crud.student_attendance import create_attendance, delete_attendance, update_attendance
 from routes.service.student_attendance_kpi import build_student_attendance_kpi
-from utils.school_context import SchoolContext, get_school_context, require_school_roles
+from utils.school_context import SchoolContext, require_school_roles
+
+READ_ROLES = ("school_admin", "principal", "vice_principal", "teacher", "class_teacher", "registrar")
 
 router = APIRouter(prefix="/student-attendance", tags=["Student Attendance"])
 
@@ -53,7 +55,7 @@ def _academic_period(db: Session, school_id: UUID, attendance_date):
 @router.get("/kpi")
 def attendance_dashboard_kpi(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*READ_ROLES)),
 ):
     return build_student_attendance_kpi(_school_records(db, context.school_id).all())
 
@@ -107,7 +109,7 @@ def create_student_attendance(
 @router.get("/", response_model=list[StudentAttendanceResponse])
 def get_all_student_attendance(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*READ_ROLES)),
 ):
     return _school_records(db, context.school_id).order_by(StudentAttendance.attendance_date.desc()).all()
 
@@ -116,7 +118,7 @@ def get_all_student_attendance(
 def get_single_student_attendance(
     attendance_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*READ_ROLES)),
 ):
     attendance = _school_record(db, attendance_id, context.school_id)
     if not attendance:

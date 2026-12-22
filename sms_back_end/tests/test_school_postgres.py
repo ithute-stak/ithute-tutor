@@ -135,20 +135,65 @@ def test_all_user_roles_are_available(workspace):
     assert {role.value for role in UserRole} <= set(available)
 
 
-@pytest.mark.parametrize("path", ["/principals/", "/vice-principals/"])
-def test_leadership_routes_require_school_admin(workspace, path):
+@pytest.mark.parametrize("path,role,expected", [
+    ("/student-attendance/", "parent", 403),
+    ("/student-attendance/", "teacher", 200),
+    ("/student-fee-payments/", "student", 403),
+    ("/student-fee-payments/", "cashier", 200),
+    ("/fee-invoices/", "teacher", 403),
+    ("/fee-invoices/", "bursar", 200),
+    ("/principals/", "teacher", 403),
+    ("/vice-principals/", "teacher", 403),
+    ("/principals/", "school_admin", 200),
+    ("/vice-principals/", "school_admin", 200),
+])
+def test_school_register_permissions(workspace, path, role, expected):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from database.session import get_db
+    from routes import student_attendance
+    from routes.finance_management import feeInvoice, feePayment
     from routes.finance_management.employee_managemen import school_principal, school_vice_principal
     from utils.auth.tokens import get_current_user
 
-    db, user, (a, b), _ = workspace
+    db, user, (a, b), links = workspace
+    links[0].role = role
+    db.flush()
     app = FastAPI()
-    app.include_router(school_principal.router)
-    app.include_router(school_vice_principal.router)
+    for module in (student_attendance, feeInvoice, feePayment, school_principal, school_vice_principal):
+        app.include_router(module.router)
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_current_user] = lambda: user
     with TestClient(app) as client:
         response = client.get(path, headers={"X-School-ID": str(a.id)})
-        assert response.status_code == 403
+        assert response.status_code == expected
+        if expected == 200:
+            assert response.json() == []
+
+
+def test_independent_school_onboarding_and_suspension(workspace):
+    from database.multi_tenant_school_management.schemas.school import SchoolCreate, SchoolUpdate
+    from routes.service.layer.school import create_school_service, update_school_service
+
+    db, _, _, _ = workspace
+    owners = [User(username="Owner", email=f"{uuid4()}@example.org", role="school_admin")
+              for _ in range(2)]
+    platform = User(username="Platform", email=f"{uuid4()}@example.org", role="super_admin")
+    db.add_all([*owners, platform])
+    db.flush()
+    a, b = [create_school_service(db, SchoolCreate(name=f"School {uuid4()}",
+                                                   category="primary_school"), owner)
+            for owner in owners]
+    assert get_schools_service(db, owners[0]) == [a]
+    assert get_schools_service(db, owners[1]) == [b]
+    assert not a.is_registered and not b.is_registered
+    with pytest.raises(PermissionError):
+        update_school_service(db, b.id, SchoolUpdate(name="Wrong school"), owners[0])
+    with pytest.raises(PermissionError):
+        update_school_service(db, a.id, SchoolUpdate(is_registered=True), owners[0])
+    update_school_service(db, a.id, SchoolUpdate(is_active=False), platform)
+    assert not get_schools_service(db, owners[0])
+    with pytest.raises(HTTPException) as denied:
+        select_school(db, owners[0])
+    assert denied.value.status_code == 403
+    assert select_school(db, owners[1], b).role == "school_admin"
