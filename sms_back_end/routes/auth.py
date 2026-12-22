@@ -14,7 +14,7 @@ from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
 from database.config.config import settings
-from database.multi_tenant_school_management.models import SchoolMembership, User
+from database.multi_tenant_school_management.models import School, SchoolMembership, User
 from database.multi_tenant_school_management.schemas.user import UserLogin, UserRead, UserUpdate
 from database.session import get_db
 from utils.auth.password_hash_verify import hash_password, verify_password
@@ -120,7 +120,7 @@ def _membership_for_school(
 
 
 def _user_belongs_to_school(db: Session, user: User, school_id: uuid.UUID) -> bool:
-    return user.school_id == school_id or _membership_for_school(db, user.id, school_id) is not None
+    return _membership_for_school(db, user.id, school_id) is not None
 
 
 @router.get("/oidc/login")
@@ -214,14 +214,16 @@ def oidc_callback(
     else:
         has_membership = (
             db.query(SchoolMembership)
+            .join(School, School.id == SchoolMembership.school_id)
             .filter(
+                School.is_active.is_(True),
                 SchoolMembership.user_id == linked_user.id,
                 SchoolMembership.is_active.is_(True),
             )
             .first()
             is not None
         )
-        destination = "/dashboard" if has_membership or linked_user.school_id is not None else "/onboarding/school"
+        destination = "/dashboard" if has_membership else "/onboarding/school"
 
     response = RedirectResponse(f"{settings.TUTOR_FRONTEND_URL.rstrip('/')}{destination}", status_code=303)
     _set_session_cookies(response, access_token, refresh_token)
@@ -409,11 +411,7 @@ def get_users(
         )
         .all()
     ]
-    query = db.query(User)
-    if user_ids:
-        query = query.filter(User.id.in_(user_ids))
-    else:
-        query = query.filter(User.school_id == context.school_id)
+    query = db.query(User).filter(User.id.in_(user_ids))
     return query.order_by(User.username.asc()).all()
 
 

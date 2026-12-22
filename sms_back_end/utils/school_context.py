@@ -5,7 +5,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import School, SchoolMembership, User
-from database.session import get_db
+from database.session import bind_school, get_db
 from utils.auth.tokens import get_current_user
 from utils.convex import current_school_id
 
@@ -22,7 +22,8 @@ class SchoolContext:
     is_platform_admin: bool = False
 
 
-def _activate(context: SchoolContext) -> SchoolContext:
+def _activate(db: Session, context: SchoolContext) -> SchoolContext:
+    bind_school(db, context.school_id)
     current_school_id.set(str(context.school_id))
     return context
 
@@ -40,7 +41,9 @@ def _selected_school_id(request: Request) -> UUID | None:
 def _active_memberships(db: Session, user: User) -> list[SchoolMembership]:
     return (
         db.query(SchoolMembership)
+        .join(School, School.id == SchoolMembership.school_id)
         .filter(
+            School.is_active.is_(True),
             SchoolMembership.user_id == user.id,
             SchoolMembership.is_active.is_(True),
         )
@@ -63,7 +66,7 @@ async def get_school_context(
             raise HTTPException(status_code=404, detail="school workspace not found")
 
         if is_platform_admin:
-            return _activate(SchoolContext(
+            return _activate(db, SchoolContext(
                 school_id=selected,
                 role="super_admin",
                 user_id=user.id,
@@ -80,32 +83,24 @@ async def get_school_context(
             .first()
         )
         if membership is not None:
-            return _activate(SchoolContext(
+            return _activate(db, SchoolContext(
                 school_id=selected,
                 role=membership.role,
                 user_id=user.id,
                 membership_id=membership.id,
             ))
 
-        if user.school_id == selected:
-            role = getattr(user.role, "value", str(user.role))
-            return _activate(SchoolContext(school_id=selected, role=role, user_id=user.id))
-
         raise HTTPException(status_code=403, detail="you do not belong to this school workspace")
 
     memberships = _active_memberships(db, user)
     if len(memberships) == 1:
         membership = memberships[0]
-        return _activate(SchoolContext(
+        return _activate(db, SchoolContext(
             school_id=membership.school_id,
             role=membership.role,
             user_id=user.id,
             membership_id=membership.id,
         ))
-
-    if user.school_id is not None:
-        role = getattr(user.role, "value", str(user.role))
-        return _activate(SchoolContext(school_id=user.school_id, role=role, user_id=user.id))
 
     if is_platform_admin:
         raise HTTPException(

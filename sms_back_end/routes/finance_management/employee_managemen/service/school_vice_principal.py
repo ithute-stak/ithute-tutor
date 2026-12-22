@@ -5,6 +5,7 @@ from passlib.context import CryptContext
 from sqlalchemy.orm import Session, joinedload
 
 from database.multi_tenant_school_management.models import (
+    SchoolMembership,
     VicePrincipal,
     User,
     Person,
@@ -53,6 +54,10 @@ class VicePrincipalService:
         db.add(user)
         db.flush()
 
+        db.add(SchoolMembership(
+            user_id=user.id, school_id=payload.school_id, role="vice_principal",
+            is_active=True, is_default=True,
+        ))
         person = Person(
             id=user.id,
             **payload.user.person.model_dump(),
@@ -62,6 +67,7 @@ class VicePrincipalService:
         db.flush()
 
         employee = Employee(
+            school_id=payload.school_id,
             employee_number=f"SP-{generate_employee_number(db)}",
         )
 
@@ -86,20 +92,21 @@ class VicePrincipalService:
         )
 
     @staticmethod
-    def get_all(db: Session):
+    def get_all(db: Session, school_id: UUID):
         return (
             VicePrincipalService
             ._query(db)
+            .filter(VicePrincipal.school_id == school_id)
             .order_by(VicePrincipal.created_at.desc())
             .all()
         )
 
     @staticmethod
-    def get_one(db: Session, vice_principal_id: UUID):
+    def get_one(db: Session, vice_principal_id: UUID, school_id: UUID):
         return (
             VicePrincipalService
             ._query(db)
-            .filter(VicePrincipal.id == vice_principal_id)
+            .filter(VicePrincipal.id == vice_principal_id, VicePrincipal.school_id == school_id)
             .first()
         )
 
@@ -115,5 +122,10 @@ class VicePrincipalService:
 
     @staticmethod
     def delete(db: Session, vice_principal: VicePrincipal):
+        db.query(SchoolMembership).filter(
+            SchoolMembership.user_id == vice_principal.user_id,
+            SchoolMembership.school_id == vice_principal.school_id,
+            SchoolMembership.role == "vice_principal",
+        ).update({"is_active": False, "is_default": False})
         db.delete(vice_principal)
         db.commit()

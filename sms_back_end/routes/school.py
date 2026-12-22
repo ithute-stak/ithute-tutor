@@ -91,19 +91,6 @@ def my_school_workspaces(
         if membership.school is not None and membership.school.is_active
     ]
 
-    if user.school_id is not None and all(item.school_id != user.school_id for item in result):
-        school = db.get(School, user.school_id)
-        if school is not None and school.is_active:
-            result.append(
-                SchoolMembershipResponse(
-                    id=None,
-                    school_id=school.id,
-                    role=_role_value(user),
-                    title="Legacy school membership",
-                    is_default=True,
-                    school=school,
-                )
-            )
     return result
 
 

@@ -74,8 +74,6 @@ def get_schools_service(db: Session, user: User):
         )
         .all()
     ]
-    if user.school_id is not None and user.school_id not in school_ids:
-        school_ids.append(user.school_id)
     if not school_ids:
         return []
     return db.query(School).filter(School.id.in_(school_ids), School.is_active.is_(True)).order_by(School.name.asc()).all()
@@ -87,7 +85,7 @@ def get_school_service(db: Session, school_id: UUID, user: User):
         return None
     if _role_value(user) == "super_admin":
         return school
-    if _membership(db, user, school_id) is not None or user.school_id == school_id:
+    if school.is_active and _membership(db, user, school_id) is not None:
         return school
     raise PermissionError("Not allowed to access this school workspace")
 
