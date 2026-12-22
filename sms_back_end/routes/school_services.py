@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
@@ -24,10 +25,13 @@ def services(db, school_id):
     tickets = db.execute(text("""SELECT id, created_at, message, reply, answered_at
         FROM tutor_tickets WHERE school_id=:id
         ORDER BY answered_at IS NULL DESC, created_at DESC"""), {"id": school_id}).mappings().all()
+    invoices = db.execute(text("""SELECT id,package,currency,amount::text AS amount,starts,ends,due,
+        status,created_at,resolved_at FROM tutor_subscription_invoices
+        WHERE school_id=:id ORDER BY created_at DESC"""), {"id":school_id}).mappings().all()
     members = db.query(SchoolMembership).filter_by(school_id=school_id, is_active=True)
     receipts = Path("private_receipts") / str(school_id)
     return dict(plan=plan or dict(package="Complete", modules=PACKAGES["Complete"], expires=None, version=0),
-                packages=PACKAGES, tickets=tickets, members=members.count(),
+                packages=PACKAGES, tickets=tickets, invoices=invoices, currency=db.get(School,school_id).currency, members=members.count(),
                 administrators=members.filter_by(role="school_admin").count(),
                 receipt_bytes=sum(p.stat().st_size for p in receipts.glob("*.pdf") if p.is_file()))
 
@@ -135,3 +139,70 @@ def appoint(school_id: UUID, payload: Appointment, db: Session = Depends(get_db)
     record(db, school_id, user.id, "admin.appoint", {"reason": payload.reason}, target.id)
     db.commit()
     return {"id": link.id}
+
+
+class Invoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    starts: date
+    ends: date
+    due: date
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    version: int = Field(ge=1)
+    currency: str
+
+
+def lock_billing(db, school_id):
+    bind_school(db,school_id)
+    school = db.query(School).filter_by(id=school_id).with_for_update().first()
+    if not school:
+        raise HTTPException(404,"School not found")
+    return school
+
+
+@router.post("/platform/schools/{school_id}/services/invoices", status_code=201)
+def issue_invoice(school_id: UUID, payload: Invoice, db: Session = Depends(get_db),
+                  user: User = Depends(platform)):
+    school = lock_billing(db,school_id)
+    if payload.ends < payload.starts:
+        raise HTTPException(422,"The service period must end on or after its start")
+    plan = db.execute(text("SELECT package,version FROM tutor_services WHERE school_id=:sid"),
+                      {"sid":school_id}).mappings().first()
+    if not plan or payload.version != plan.version or school.currency != payload.currency:
+        raise HTTPException(409,"Confirm the saved package and school currency before issuing")
+    if db.scalar(text("""SELECT 1 FROM tutor_subscription_invoices WHERE school_id=:sid
+            AND status <> 'void' AND starts <= :ends AND ends >= :starts LIMIT 1"""),
+            {"sid":school_id,"starts":payload.starts,"ends":payload.ends}):
+        raise HTTPException(409,"This period overlaps an existing subscription invoice")
+    invoice_id = uuid4()
+    db.execute(text("""INSERT INTO tutor_subscription_invoices
+        (id,school_id,package,version,currency,starts,ends,due,amount)
+        VALUES (:id,:sid,:package,:version,:currency,:starts,:ends,:due,:amount)"""),
+        dict(id=invoice_id,sid=school_id,package=plan.package,**payload.model_dump()))
+    record(db,school_id,user.id,"subscription.issue",dict(invoice=str(invoice_id),**payload.model_dump(mode="json")))
+    db.commit()
+    return {"id":invoice_id}
+
+
+class Resolution(BaseModel):
+    model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    status: Literal["paid","void"]
+    reference: str = Field(min_length=3,max_length=160)
+
+
+@router.post("/platform/schools/{school_id}/services/invoices/{invoice_id}")
+def resolve_invoice(school_id: UUID, invoice_id: UUID, payload: Resolution, db: Session = Depends(get_db),
+                    user: User = Depends(platform)):
+    lock_billing(db,school_id)
+    if payload.status=="paid" and db.scalar(text("""SELECT 1 FROM tutor_subscription_invoices
+            WHERE school_id=:sid AND status='paid' AND lower(resolution)=lower(:reference)"""),
+            {"sid":school_id,"reference":payload.reference}):
+        raise HTTPException(409,"This payment reference has already been recorded")
+    updated = db.execute(text("""UPDATE tutor_subscription_invoices
+        SET status=:status,resolution=:reference,resolved_at=now()
+        WHERE id=:id AND school_id=:sid AND status='open'"""),
+        dict(id=invoice_id,sid=school_id,**payload.model_dump()))
+    if not updated.rowcount:
+        raise HTTPException(409,"Open invoice unavailable. Refresh the register.")
+    record(db,school_id,user.id,"subscription."+payload.status,{"invoice":str(invoice_id)})
+    db.commit()
+    return {"status":payload.status}

@@ -13,7 +13,8 @@ export function failure(e: unknown) {
 }
 
 type Plan = {package:string; modules:string[]; expires:string|null; version:number}
-type Services = {plan:Plan; packages:Record<string,string[]>; members:number; administrators:number
+type Invoice = {id:string;package:string;amount:string;currency:string;starts:string;ends:string;due:string;status:"open"|"paid"|"void"}
+type Services = {plan:Plan; currency:string; invoices?:Invoice[]; packages:Record<string,string[]>; members:number; administrators:number
   receipt_bytes:number; tickets:{id:string; created_at:string; message:string; reply:string|null}[]}
 
 export function ServicesPanel({id, platform=false}: {id:string; platform?:boolean}) {
@@ -39,6 +40,15 @@ export function ServicesPanel({id, platform=false}: {id:string; platform?:boolea
       if (path==="/administrators") {
         if(!window.confirm("Grant full school administration access to this account?")) return
         await api.post(url+path,Object.fromEntries(new FormData(form)))
+      } else if (path?.startsWith("/invoices")) {
+        const values=Object.fromEntries(new FormData(form))
+        if (path==="/invoices") {
+          if(!window.confirm("Issue this subscription invoice to the selected school for "+data?.currency+" "+values.amount+"?")) return
+          await api.post(url+path,{...values,version:data?.plan.version,currency:data?.currency})
+        } else {
+          if(!window.confirm(values.status==="paid"?"Confirm full payment was independently verified?":"Void this invoice permanently?")) return
+          await api.post(url+path,values)
+        }
       } else if (path) await api.post(url+path,{message},{headers:{"X-School-ID":id}})
       else await api.put(url,{...plan,reason:message})
       form.reset()
@@ -81,6 +91,33 @@ export function ServicesPanel({id, platform=false}: {id:string; platform?:boolea
         <Button disabled={busy}>Appoint administrator</Button>
       </form>
     </details>}
+    <details className="space-y-3 border-t pt-4">
+      <summary className="cursor-pointer font-medium">Subscription invoices</summary>
+      {platform && (data.plan.version===0 ? <p>Save a package before issuing invoices.</p> :
+        <form className="grid gap-3 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();void save(e.currentTarget,"/invoices")}}>
+          <p className="text-sm sm:col-span-2">Billing the saved {data.plan.package} package. This records an invoice without initiating a charge.</p>
+          <label>Service start<Input required name="starts" type="date"/></label>
+          <label>Service end<Input required name="ends" type="date"/></label>
+          <label>Due date<Input required name="due" type="date"/></label>
+          <label>Amount ({data.currency})<Input required name="amount" type="number" min="0.01" step="0.01"/></label>
+          <Button disabled={busy}>Issue invoice</Button>
+        </form>)}
+      {!data.invoices?.length && <p>No subscription invoices yet.</p>}
+      {data.invoices?.map(i=><article key={i.id} className="space-y-2 rounded-lg border p-3 text-sm">
+        <strong>{i.package} · {i.currency} {i.amount} · {i.status}</strong>
+        <p>{i.starts} – {i.ends} · Due {i.due}</p>
+        <p className="break-all text-xs text-muted-foreground">{i.id}</p>
+        {platform && i.status==="open" && <form className="grid gap-2" onSubmit={e=>{
+          e.preventDefault();void save(e.currentTarget,"/invoices/"+i.id)
+        }}>
+          <select required name="status" aria-label="Invoice action" className="rounded border bg-background p-2">
+            <option value="">Choose action</option><option value="paid">Record verified full payment</option><option value="void">Void invoice</option>
+          </select>
+          <Input required name="reference" minLength={3} maxLength={160} aria-label="Payment reference or void reason" placeholder="Payment reference or void reason"/>
+          <Button variant="outline" disabled={busy}>Confirm invoice action</Button>
+        </form>}
+      </article>)}
+    </details>
     <h3 className="border-t pt-4 font-medium">Support requests</h3>
     {!platform && messageForm("/tickets","Request support")}
     {!data.tickets.length && <p className="text-sm text-muted-foreground">No requests yet.</p>}

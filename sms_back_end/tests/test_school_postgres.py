@@ -887,3 +887,35 @@ def exercise_operations(db,ctx,student_id):
     assert ops.count_asset(asset.id,count,db,ctx)["quantity"]==9
     with pytest.raises(HTTPException,match="changed"):
         ops.count_asset(asset.id,count,db,ctx)
+
+
+def test_subscription_billing(workspace):
+    from routes.school_services import (Invoice, Resolution, issue_invoice, resolve_invoice,
+        subscribe, Subscription, services)
+    from routes.workspace_access import platform
+    db,user,(a,b),_=workspace
+    select_school(db,user,b)
+    with pytest.raises(HTTPException,match="Platform"):
+        platform(user)
+    invoice=Invoice(starts="2027-01-01",ends="2027-01-31",due="2027-01-10",amount="50.25",version=1,currency="LSL")
+    with pytest.raises(HTTPException,match="saved package"):
+        issue_invoice(b.id,invoice,db,user)
+    subscribe(b.id,Subscription(package="Core",modules=set(),version=0,expires=None,reason="Test"),db,user)
+    first=issue_invoice(b.id,invoice,db,user)["id"]
+    with pytest.raises(HTTPException,match="overlaps"):
+        issue_invoice(b.id,invoice,db,user)
+    assert not services(db,a.id)["invoices"]
+    void=Resolution(status="void",reference="Correction")
+    resolve_invoice(b.id,first,void,db,user)
+    second=issue_invoice(b.id,invoice,db,user)["id"]
+    paid=Resolution(status="paid",reference="Test-123")
+    resolve_invoice(b.id,second,paid,db,user)
+    with pytest.raises(HTTPException,match="unavailable"):
+        resolve_invoice(b.id,second,void,db,user)
+    from datetime import date
+    third=issue_invoice(b.id,invoice.model_copy(update={"starts":date(2027,2,1),"ends":date(2027,2,28)}),db,user)["id"]
+    with pytest.raises(HTTPException,match="already"):
+        resolve_invoice(b.id,third,paid,db,user)
+    rows=services(db,b.id)["invoices"]
+    assert {i["status"] for i in rows}=={"open","void","paid"}
+    assert all(i["amount"]=="50.25" and "resolution" not in i for i in rows)
