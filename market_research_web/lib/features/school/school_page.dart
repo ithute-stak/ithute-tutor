@@ -100,6 +100,25 @@ class _SchoolPageState extends State<SchoolPage> {
   }
 
   List<Widget> content(Json p, String school) {
+    if (section == 3) {
+      if (p['calendarError'] == true || p['years'] == null) {
+        return [tile('Calendar unavailable', 'Refresh to try again.')];
+      }
+      final years = rows(p['years']);
+      if (years.isEmpty) {
+        return [tile('No calendar yet', 'Your school has not set its dates.')];
+      }
+      final terms = rows(p['terms']);
+      return [
+        for (final year in years) ...[
+          tile("${year['name']}${year['is_current'] == true ? ' · Current year' : ''}",
+              "${year['start_date']} – ${year['end_date']}", icon: Icons.calendar_month),
+          for (final term in terms.where((t) => t['academic_year_id'] == year['id']))
+            tile("${term['name']}${term['is_closed'] == true ? ' · Closed' : term['is_current'] == true ? ' · Current' : ''}",
+                "${term['start_date']} – ${term['end_date']}", icon: Icons.event_outlined),
+        ],
+      ];
+    }
     if (section == 2) {
       final notices = rows(p['notices']);
       return notices.isEmpty ? [tile('No notices', '')] :
@@ -138,7 +157,7 @@ class _SchoolPageState extends State<SchoolPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('Ithute Tutor'), actions: [
         if (!s.loading && !s.signedOut) ...[
-          IconButton(tooltip: 'Refresh', onPressed: () => send(OpenSchool(s.id)), icon: const Icon(Icons.refresh)),
+          IconButton(tooltip: 'Refresh', onPressed: () => send(OpenSchool(s.id, section == 3)), icon: const Icon(Icons.refresh)),
           IconButton(tooltip: 'Sign out', onPressed: () => send(LeaveSchool()), icon: const Icon(Icons.logout)),
         ],
       ]),
@@ -160,7 +179,7 @@ class _SchoolPageState extends State<SchoolPage> {
             if (p != null) ...[
               Container(padding: const EdgeInsets.all(20), margin: const EdgeInsets.symmetric(vertical: 12),
                 decoration: BoxDecoration(color: ink, borderRadius: BorderRadius.circular(20)),
-                child: Text(section == 2 ? 'School notices' : section == 1 ? 'Schoolwork' : 'My school',
+                child: Text(section == 3 ? 'Academic calendar' : section == 2 ? 'School notices' : section == 1 ? 'Schoolwork' : 'My school',
                   style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold))),
               ...content(p, s.id!),
             ],
@@ -168,12 +187,16 @@ class _SchoolPageState extends State<SchoolPage> {
         ),
       ))),
       bottomNavigationBar: p == null ? null : NavigationBar(
-        selectedIndex: !family && section == 2 ? 1 : section,
-        onDestinationSelected: (i) => setState(() => section = !family && i == 1 ? 2 : i),
+        selectedIndex: !family && section > 0 ? section - 1 : section,
+        onDestinationSelected: (i) {
+          setState(() => section = !family && i > 0 ? i + 1 : i);
+          if (section == 3) send(OpenSchool(s.id, true));
+        },
         destinations: [
           const NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Home'),
           if (family) const NavigationDestination(icon: Icon(Icons.school_outlined), label: 'Work'),
           const NavigationDestination(icon: Icon(Icons.notifications_none), label: 'Notices'),
+          const NavigationDestination(icon: Icon(Icons.calendar_month_outlined), label: 'Calendar'),
         ]),
     );
   });

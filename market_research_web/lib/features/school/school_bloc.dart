@@ -34,7 +34,8 @@ class SignedOut implements Exception {
 
 sealed class SchoolEvent {}
 class OpenSchool extends SchoolEvent {
-  OpenSchool([this.id]);
+  OpenSchool([this.id, this.calendar = false]);
+  final bool calendar;
   final String? id;
 }
 class LeaveSchool extends SchoolEvent {}
@@ -92,6 +93,21 @@ class SchoolBloc extends Bloc<SchoolEvent, SchoolState> {
         await api.request('schools/$id/activate', body: {});
       }
       final portal = await api.request('portal/me', school: id) as Json;
+      if (event is OpenSchool && event.calendar) {
+        try {
+          final data = await Future.wait([
+            api.request('academic/years', school: id),
+            api.request('academic/terms', school: id),
+          ]);
+          portal['years'] = rows(data.first);
+          portal['terms'] = rows(data.last).toList()
+            ..sort((a, b) => (a['start_date'] as String).compareTo(b['start_date']));
+        } on SignedOut {
+          rethrow;
+        } catch (_) {
+          portal['calendarError'] = true;
+        }
+      }
       emit(SchoolState(schools: schools, id: id, portal: portal,
           message: sent ? 'Work submitted.' : null));
     } on SignedOut {

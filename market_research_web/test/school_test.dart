@@ -18,6 +18,17 @@ void main() {
       }
       if (r.url.path.endsWith('/activate')) return http.Response('{}', 200);
       final id = r.headers['X-School-ID'];
+      if (r.url.path.endsWith('/years')) {
+        return http.Response(jsonEncode(id == 'Alpha' ? [
+          {'id':'y', 'name':'Session A', 'start_date':'2027-01-01', 'end_date':'2027-12-01'}
+        ] : []), 200);
+      }
+      if (r.url.path.endsWith('/terms')) {
+        return http.Response(jsonEncode([
+          {'academic_year_id':'y', 'name':'Winter $id', 'is_current':true,
+           'start_date':'2027-06-01', 'end_date':'2027-07-01'}
+        ]), 200);
+      }
       return http.Response(jsonEncode({'portal':'parent','children':[
         {'name':'Learner $id', 'currency':'LSL', 'fee_balance':'20.00'}
       ]}), 200);
@@ -29,12 +40,20 @@ void main() {
     await tester.tap(find.text('Alpha').last);
     await tester.pumpAndSettle();
     expect(find.text('Learner Alpha'), findsOneWidget);
+    await tester.tap(find.text('Calendar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Winter Alpha · Current'), findsOneWidget);
+    expect(find.text('2027-06-01 – 2027-07-01'), findsOneWidget);
     await tester.tap(find.text('Alpha').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Beta').last);
     await tester.pumpAndSettle();
     expect(find.text('Learner Alpha'), findsNothing);
     expect(find.text('Learner Beta'), findsOneWidget);
+    await tester.tap(find.text('Calendar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Winter Alpha · Current'), findsNothing);
+    expect(find.text('No calendar yet'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
