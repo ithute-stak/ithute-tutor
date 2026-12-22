@@ -28,6 +28,7 @@ from database.multi_tenant_school_management.models import (
     Teacher,
 )
 from database.session import get_db
+from utils.school_policy import Configuration, KEY, configuration, rules_for
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/academic", tags=["Academic Core"])
@@ -498,6 +499,8 @@ def create_assessment(
         _teacher(db, context.school_id, payload.teacher_id)
     if not term.start_date <= payload.assessment_date <= term.end_date:
         raise HTTPException(422, "Assessment date is outside the selected term")
+    if payload.assessment_type == "exam" and payload.assessment_date.isoweekday() not in rules_for(db, context.school_id).exam_days:
+        raise HTTPException(422, "Exams are disabled for this weekday in School Configurations.")
     if payload.is_published and not context.is_platform_admin and context.role not in ACADEMIC_MANAGERS:
         raise HTTPException(403, "Only academic managers can publish results")
     teacher_id = assessment_teacher(db, context, payload)
@@ -639,7 +642,13 @@ def report_card(
             "assessments_count": bucket["items"],
         })
     overall = round(float(total / count), 2) if count else None
+    policy = rules_for(db, context.school_id)
+    for subject_result in subject_results:
+        subject_result["grade"] = policy.grade(subject_result["percentage"])
     return {
+        "report_title": policy.report_title,
+        "report_note": policy.report_note,
+        "overall_grade": policy.grade(overall),
         "school_id": str(context.school_id),
         "student_id": str(student_id),
         "student": getattr(getattr(student, "user", None), "username", None) if student else None,
@@ -701,14 +710,17 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
     person = db.get(Person, student_id)
     name = f"{person.first_name} {person.last_name}" if person else card["student"]
     year = _year(db, context.school_id, card["academic_year_id"])
-    def percent(value):
-        return f"{value:.2f}%" if value is not None else "No score"
+    def percent(value, grade):
+        suffix = f" / {grade}" if grade else ""
+        return f"{value:.2f}%{suffix}" if value is not None else "No score"
     lines = [(name, db.get(Student, student_id).admission_number)]
     for subject in card["subjects"]:
         lines.append((f'{subject["subject"]} ({subject["assessments_count"]} scored)',
-                      percent(subject["percentage"])))
-    lines.append(("Mean across scored subjects", percent(card["overall_percentage"])))
-    return document(db.get(School, context.school_id), "Term report", f'{year.name} / {card["term"]}',
+                      percent(subject["percentage"], subject["grade"])))
+    lines.append(("Mean across scored subjects", percent(card["overall_percentage"], card["overall_grade"])))
+    if card["report_note"]:
+        lines.append((card["report_note"], ""))
+    return document(db.get(School, context.school_id), card["report_title"], f'{year.name} / {card["term"]}',
                     lines, f"report-{student_id}-{term_id}")
 
 
@@ -748,3 +760,31 @@ def change_term(term_id: UUID, action: Literal["activate", "close"], db: Session
     record(db, sid, context.user_id, "term." + action, {"term": str(term.id)})
     db.commit()
     return {"term": term_id, "action": action}
+
+
+@router.get("/configuration", response_model=Configuration)
+def get_configuration(db: Session = Depends(get_db),
+                      context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
+    return configuration(db.get(School, context.school_id))
+
+
+@router.put("/configuration", response_model=Configuration)
+def save_configuration(payload: Configuration, db: Session = Depends(get_db),
+                       context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
+    from routes.workspace_access import record
+
+    if payload.school_id != context.school_id:
+        raise HTTPException(409, "School changed. Reload the school configuration.")
+    school = db.query(School).filter_by(id=context.school_id).populate_existing().with_for_update().one()
+    current = configuration(school)
+    if payload.revision != current.revision:
+        raise HTTPException(409, "Another administrator saved changes. Reload before editing.")
+    updated = payload.model_dump(mode="json", exclude={"school_id"})
+    updated["revision"] += 1
+    school.settings_json = {**(school.settings_json or {}), KEY: updated}
+    changed = [k for k, v in current.rules.model_dump().items() if updated["rules"][k] != v]
+    record(db, school.id, context.user_id, "configuration.update",
+           {"revision": updated["revision"], "fields": changed})
+    result = configuration(school)
+    db.commit()
+    return result

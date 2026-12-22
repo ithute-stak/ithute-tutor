@@ -91,8 +91,9 @@ function Results({school}:{school:string}){
         <label>Term<select name="term" required className={select}>{terms.map(t=><option key={t.id} value={t.id}>{t.name} · {t.start_date}</option>)}</select></label>
         <Button>Generate report card</Button>
       </form>
-      {card&&<article className="space-y-3"><h3>{card.student} · {card.term} · {card.overall_percentage==null?"No scores":card.overall_percentage+"%"}</h3>
-        {card.subjects.map(s=><p key={s.subject_id}>{s.subject} · {s.percentage==null?"No score":s.percentage+"%"}</p>)}
+      {card&&<article className="space-y-3"><h3>{card.report_title} · {card.student} · {card.term} · {card.overall_percentage==null?"No scores":card.overall_percentage+"%"} {card.overall_grade}</h3>
+        {card.subjects.map(s=><p key={s.subject_id}>{s.subject} · {s.percentage==null?"No score":s.percentage+"%"} {s.grade}</p>)}
+        {card.report_note && <p>{card.report_note}</p>}
         <SchoolDownload url={"/academic/report-cards/"+card.student_id+"/pdf?term_id="+card.term_id} label="Download report" filename={"report-"+card.student_id}/>
       </article>}
     </section>

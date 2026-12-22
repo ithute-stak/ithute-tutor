@@ -99,3 +99,13 @@ The reviewer must acknowledge the conflict and provide a reason in Manage. The d
 In Settings, choose New academic year. Enter the school’s year dates, add and name periods in date order, and leave gaps for breaks. Choose a current term only if the school wants to switch immediately. Saving for later leaves the current year and term unchanged. Activate a saved period from Academics. The calendar endpoint accepts one to twenty periods per year and saves all rows together.
 
 The teacher and student term menus show dates for the active school. In New Configuration, staff can copy the saved year’s dates into the billing form. This does not change the teaching calendar or create invoices. Billing frequency remains a separate setting.
+
+## School Configurations
+
+Open /dashboard/settings for the selected school. Overview links to existing school tools. Use #calendar for years and periods, #fees for billing and #rules for attendance, exams, staff leave and report cards. The calendar and fee configuration are saved separately from school rules.
+
+School administrators, principals, vice principals and platform administrators can update rules in their active workspace. The server checks the school and revision, locks the school row, preserves unrelated settings and logs changed fields. A stale editor must reload before saving. Rules are stored under tutor_policy_v1 in schools.settings_json. The profile endpoint cannot replace that key. No migration or automatic initial save is required.
+
+Until configured, all weekdays are available within valid periods, leave has no per-request cap, reports use percentages and the title is Term report. Restrictions apply to new attendance entries, new assessments of type exam and new leave requests. Leave counts both endpoints and includes weekends. A report uses the current scale, title and note whenever generated, even for earlier terms. The scale starts at zero and uses inclusive minimum percentages. Missing scores receive no grade. Existing marks and previously downloaded PDFs are unchanged.
+
+Verify with two school memberships in a test database. Save a distinctive grading scale and weekday selection in one, then switch to the other and verify its rules are unchanged. Confirm an old revision cannot overwrite a later edit. Check a report and PDF at a grade boundary, then verify the unconfigured school still shows percentages only. Do not test by saving example rules in live schools.

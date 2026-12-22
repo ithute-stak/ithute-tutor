@@ -8,7 +8,10 @@ import { SchoolFeeConfigurationRead } from '@/types/finance/schoolFeeConfigurati
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
+import Link from "next/link"
+import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
+import { SchoolRules } from "@/components/school-rules"
+import { ArrowUpRight, School, Users, BookOpen, CalendarDays, ClipboardList, FileText, Shield, Briefcase } from "lucide-react"
 import { Plus } from 'lucide-react'
 
 import {
@@ -23,12 +26,65 @@ import {FeePlanDialog} from "@/app/(dashboard)/dashboard/settings/_components/fe
 import {useAppData} from "@/provider/dataProvider";
 
 
-export default function SchoolFeeConfigurationPage() {
+const tools = [
+    ["School profile","Contact details and registration","school-profile",School],
+    ["Academic structure","Grades, classes and subjects","setup",BookOpen],
+    ["Timetable","Teaching periods and rooms","timetable",CalendarDays],
+    ["Assessments","Exams, scores and weighting","exams",ClipboardList],
+    ["Report cards","Results and PDF reports","results",FileText],
+    ["Teachers","Teaching staff and assignments","teachers",Users],
+    ["Staff administration","Leave requests and expenses","administration",Briefcase],
+    ["School access","Membership and permissions","access",Shield],
+] as const
+
+export default function SchoolConfigurations() {
+    const {workspace,loading}=useSchoolWorkspace()
+    if(!workspace) return <p className="p-6">{loading?"Loading school…":"Select a school to view its configuration."}</p>
+    const manage=workspace.is_platform_admin || ["school_admin","principal","vice_principal"].includes(workspace.role)
+    const finance=workspace.is_platform_admin || ["school_admin","principal","bursar","accountant"].includes(workspace.role)
+    return <Workspace key={workspace.school.id} id={workspace.school.id} name={workspace.school.name} manage={manage} finance={finance}/>
+}
+
+function Workspace({id,name,manage,finance}:{id:string,name:string,manage:boolean,finance:boolean}){
+    const [hash,setHash]=React.useState("")
+    React.useEffect(()=>{
+        const sync=()=>setHash(location.hash.slice(1))
+        sync()
+        window.addEventListener("hashchange",sync)
+        return ()=>window.removeEventListener("hashchange",sync)
+    },[])
+    const sections=[...(manage?[["overview","Overview"]]:[]),["calendar","Calendar"],
+        ...(manage?[["rules","School rules"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
+    const active=sections.some(([key])=>key===hash)?hash:sections[0][0]
+    return <main className="mx-auto max-w-7xl space-y-5 p-3 sm:p-6">
+        <header className="rounded-2xl bg-gradient-to-br from-[#10263e] to-[#126c75] p-6 text-white">
+            <p className="break-words text-sm font-medium text-teal-100">{name}</p>
+            <h1 className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">School Configurations</h1>
+            <p className="mt-2 text-sm">Changes apply only to this school.</p>
+        </header>
+        <nav aria-label="School configuration sections" className="flex flex-wrap gap-2">
+            {sections.map(([key,label])=><Button key={key} asChild variant={key===active?"default":"outline"}>
+                <a href={"#"+key} aria-current={key===active?"page":undefined}>{label}</a>
+            </Button>)}
+        </nav>
+        {active==="overview" && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {tools.map(([label,detail,path,Icon])=><Link key={path} href={"/dashboard/"+path}
+                className="group rounded-2xl border bg-card p-5 transition hover:border-primary hover:shadow-sm">
+                <div className="mb-4 flex items-center justify-between text-primary"><Icon/><ArrowUpRight size={18}/></div>
+                <h2 className="font-semibold">{label}</h2>
+                <p className="mt-1 text-sm text-muted-foreground">{detail}</p>
+            </Link>)}
+        </div>}
+        <div hidden={active!=="calendar"}><CalendarSettings/></div>
+        {manage && <div hidden={active!=="rules"}><SchoolRules school={id} name={name}/></div>}
+        {active==="fees" && <FeeSettings school={id}/>}
+    </main>
+}
+
+function FeeSettings({school}:{school:string}) {
     const dispatch = useAppDispatch()
 
-    const {
-        schoolFeeConfigs
-    } = useAppData()
+    const schoolFeeConfigs = useAppData().schoolFeeConfigs.filter(item=>item.school_id===school)
 
     const [createOpen, setCreateOpen] = React.useState(false)
     const [editOpen, setEditOpen] = React.useState(false)
@@ -59,46 +115,12 @@ export default function SchoolFeeConfigurationPage() {
     }
 
     return (
-        <div className="space-y-10 p-6">
-
-            <CalendarSettings/>
-
-            {/* HERO */}
-            <div className="relative overflow-hidden rounded-3xl border bg-muted/20 p-8">
-
-                <div
-                    className="absolute inset-0 bg-cover bg-center opacity-10"
-                    style={{ backgroundImage: "linear-gradient(130deg, #10263e, #126c75)" }}
-                />
-
-                <div className="absolute inset-0 bg-linear-to-r from-background via-background/80 to-background/60" />
-
-                <div className="relative flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-
-                    <div className="space-y-2">
-                        <Badge className="rounded-full px-4 py-1 text-xs">
-                            Finance Management
-                        </Badge>
-
-                        <h1 className="text-4xl font-bold tracking-tight">
-                            School Fee Configuration
-                        </h1>
-
-                        <p className="max-w-2xl text-muted-foreground">
-                            Set billing dates, payment frequency and fee policies for this school.
-                        </p>
-                    </div>
-
-                    <Button
-                        onClick={() => setCreateOpen(true)}
-                        className="h-11 rounded-2xl px-6 shadow-sm"
-                    >
-                        <Plus className="mr-2 h-4 w-4" />
-                        New Configuration
-                    </Button>
-                </div>
+        <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div><h2 className="text-xl font-semibold">Fees &amp; billing</h2>
+                <p className="text-sm text-muted-foreground">Set billing dates, payment frequency and fee plans.</p></div>
+                {!schoolFeeConfigs.length && <Button onClick={()=>setCreateOpen(true)}><Plus/>New Configuration</Button>}
             </div>
-
             {/* KPI */}
             <FeeKpiCards configurations={schoolFeeConfigs} />
 
