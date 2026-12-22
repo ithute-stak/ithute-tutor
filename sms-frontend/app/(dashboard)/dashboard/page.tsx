@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { Schedule, Notices, Plans, type Slot, type Notice } from "@/components/family-hub"
 import type { StudyPlan } from "@/api/tutor"
+import { registrationLabel } from "@/components/registration-review"
 import { SchoolDownload } from "@/components/school-download"
 import Link from "next/link"
 import { Campus } from "@/app/(auth)/login/_components/login_left"
@@ -88,7 +89,7 @@ function Setup({overview, profile}: {overview: Overview; profile: boolean}) {
 }
 
 export default function Page() {
-  const {workspace} = useSchoolWorkspace()
+  const {workspace, refreshWorkspace} = useSchoolWorkspace()
   const [revision, refresh] = useState(0)
   const [portal, setPortal] = useState<Portal>()
   const [failed, setFailed] = useState(false)
@@ -109,15 +110,17 @@ export default function Page() {
       <div className="pointer-events-none absolute right-36 bottom-0 -z-10 hidden w-60 xl:block"><Campus/></div>
       <div className="min-w-0 xl:max-w-[50%]"><p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-ithute-mint uppercase before:h-0.5 before:w-6 before:bg-ithute-gold">{role.replaceAll("_"," ")}</p>
         <h1 className="my-2 text-3xl font-bold wrap-anywhere tracking-tight">{school.name}</h1>
-        <p className="text-sm text-white/85">{school.is_registered ? "Registration verified" : "Awaiting registration verification"}
+        <p className="text-sm text-white/85">{registrationLabel(school.verification_status, school.is_registered)}
           {portal?.portal === "management" && portal.academic_year && " · " + portal.academic_year}</p></div>
-      <Button variant="secondary" onClick={() => { setFailed(false); setPortal(undefined); refresh(n => n + 1) }}><RefreshCw/>Refresh</Button>
+      <Button variant="secondary" onClick={() => void refreshWorkspace()}><RefreshCw/>Refresh</Button>
     </header>
     {failed ? <p role="alert">Could not load this workspace. Check your access and refresh.</p> : !portal ? <p role="status">Loading school records…</p> : null}
     {portal?.portal === "management" && <>
       <Metrics items={[["Enrolled students", portal.active_students, GraduationCap], ["Teachers", portal.teachers, Presentation],
         ["Classes", portal.classes, BookOpen], ["Awaiting marking", portal.pending_submissions, ClipboardCheck]]}/>
-      {admin && <div className="flex flex-wrap gap-3"><ClassRegisterDialog/><TeacherRegisterDialog/><StudentRegisterDialog/><Button variant="outline" asChild><Link href="/onboarding/school">Add school</Link></Button></div>}
+      {admin && <div className="flex flex-wrap gap-3"><ClassRegisterDialog/><TeacherRegisterDialog/><StudentRegisterDialog/>{is_platform_admin ?
+        <Button variant="outline" asChild><Link href="/onboarding/school">Add school</Link></Button> :
+        <Button variant="outline" asChild><Link href="/dashboard/school-profile">School registration</Link></Button>}</div>}
       {admin && <Setup overview={portal} profile={!!school.address && !!(school.phone || school.email)}/>}
     </>}
     {portal?.portal === "teacher" && <Metrics items={[["Teaching assignments", portal.teaching_assignments.length, BookOpen],

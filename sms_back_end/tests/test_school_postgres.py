@@ -318,14 +318,15 @@ def test_platform_status_api_and_audit(workspace):
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_current_user] = lambda: user
     base = f"/platform/schools/{a.id}"
-    data = dict(active=False, verified=True, expected_active=True, expected_verified=False,
-                reason="Registration confirmed, pending opening")
+    data = dict(active=False, expected_active=True, expected_verified=False,
+                reason="Temporary suspension")
     with TestClient(app) as client:
         assert client.get("/platform/schools").status_code == 403
         assert client.patch(base, json=data).status_code == 403
         user.role = "super_admin"
         db.flush()
         assert client.get("/platform/schools").status_code == 200
+        assert client.patch(base, json=dict(data, verified=True)).status_code == 422
         assert client.patch(base, json=data).json()["active"] is False
         assert client.patch(base, json=data).status_code == 409
         changes = client.get(base + "/history").json()
@@ -973,3 +974,86 @@ def test_local_invitation_isolated_from_platform_and_other_tenants(workspace, mo
         assert client.post("/auth/logout").status_code == 200
         client.cookies.set(COOKIE, cookie)
         assert client.get("/auth/me").status_code == 401
+
+
+def test_registration_review_cycle(workspace):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes import school, workspace_access
+    from database.session import get_db
+    from utils.auth.tokens import get_current_user
+
+    db, user, (a, b), _ = workspace
+    reviewer = User(username="Reviewer", email=f"{uuid4()}@example.org", role="super_admin")
+    db.add(reviewer)
+    db.flush()
+    app = FastAPI()
+    app.include_router(workspace_access.router)
+    app.include_router(school.router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user
+    submit = "/workspace/registration"
+    base = f"/platform/schools/{b.id}"
+    profile = f"/schools/{b.id}"
+    with TestClient(app, headers={"X-School-ID": str(b.id)}) as client:
+        def request(revision=None):
+            return client.post(submit, json=dict(expected_revision=revision, note="District record 21"))
+
+        def decide(revision, action="verified", reason="Confirmed with registrar"):
+            return client.post(base+"/registration", json=dict(
+                expected_revision=revision, decision=action, reason=reason))
+
+        new_school = dict(name="New school", category="learning_center")
+        assert client.post("/schools/", json=new_school).status_code == 403
+        assert client.get(submit).json()["status"] == "draft"
+        assert request().status_code == 422
+        assert client.put(profile, json={"is_registered": True}).status_code == 409
+        assert client.put(profile, json={"certificate_number": "forged"}).status_code == 409
+        assert client.put(profile, json={"address": "Maseru", "phone": "55555555"}).status_code == 200
+        first = request().json()
+        assert first["status"] == "pending"
+        assert request().status_code == 409
+        assert decide(first["revision"]).status_code == 403
+        app.dependency_overrides[get_current_user] = lambda: reviewer
+        assert client.post("/schools/", json=new_school).status_code == 201
+        assert decide(first["revision"], reason=" ").status_code == 422
+        result = decide(first["revision"], "changes_requested", "Correct address").json()
+        assert result["verified"] is False
+        app.dependency_overrides[get_current_user] = lambda: user
+        assert client.get(submit).json()["reason"] == "Correct address"
+        assert client.put(profile, json={"address": "Maseru Central"}).status_code == 200
+        second = request(result["review"]["revision"]).json()
+        app.dependency_overrides[get_current_user] = lambda: reviewer
+        assert decide(first["revision"]).status_code == 409
+        approved = decide(second["revision"]).json()
+        assert approved["verified"] is True
+        assert decide(second["revision"]).status_code == 409
+        assert decide(approved["review"]["revision"], "revoked", "Record withdrawn").status_code == 200
+        app.dependency_overrides[get_current_user] = lambda: user
+        third = request(client.get(submit).json()["revision"]).json()
+        app.dependency_overrides[get_current_user] = lambda: reviewer
+        assert decide(third["revision"]).json()["verified"]
+        app.dependency_overrides[get_current_user] = lambda: user
+        assert client.put(profile, json={"motto": "Learn"}).json()["is_registered"]
+        assert client.put(profile, json={"name": str(uuid4())}).json()["verification_status"] == "draft"
+        assert not a.is_registered and not b.is_registered
+        app.dependency_overrides[get_current_user] = lambda: reviewer
+        changes = client.get(base+"/history").json()
+        assert {row["action"] for row in changes} >= {"registration.pending", "registration.verified",
+            "registration.changes_requested", "registration.revoked", "registration.draft"}
+
+
+def test_registration_denied_to_other_school_teacher(workspace):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.workspace_access import router
+    from database.session import get_db
+    from utils.auth.tokens import get_current_user
+    db, user, (a, _), _links = workspace
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user
+    with TestClient(app, headers={"X-School-ID": str(a.id)}) as client:
+        assert client.get("/workspace/registration").status_code == 403
+        assert client.post("/workspace/registration", json={"expected_revision": None}).status_code == 403

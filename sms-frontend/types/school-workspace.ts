@@ -1,3 +1,5 @@
+export type ReviewStatus = "draft" | "pending" | "changes_requested" | "verified" | "revoked"
+
 export type SchoolProfile = {
   id: string
   name: string
@@ -6,6 +8,7 @@ export type SchoolProfile = {
   registration_number?: string | null
   category: string
   is_registered: boolean
+  verification_status?: ReviewStatus
   is_active: boolean
   certificate_number?: string | null
   logo_url?: string | null

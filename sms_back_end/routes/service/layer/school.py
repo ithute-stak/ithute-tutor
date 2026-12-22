@@ -1,7 +1,10 @@
 import re
 from uuid import UUID
 
+from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from utils.school_registration import IDENTITY, locked_school, transition
 
 from database.multi_tenant_school_management.models import School, SchoolMembership, User
 from database.multi_tenant_school_management.schemas.school import SchoolCreate, SchoolUpdate
@@ -31,9 +34,7 @@ def _membership(db: Session, user: User, school_id: UUID) -> SchoolMembership | 
 
 
 def create_school_service(db: Session, data: SchoolCreate, user: User):
-    # Every authenticated Tutor user may open a school profile. It starts
-    # unverified and becomes an isolated workspace immediately. Platform
-    # verification remains separate from workspace creation.
+    # The platform route and the operator provisioning script create unverified workspaces.
     payload = data.model_copy(update={"slug": data.slug or _slugify(data.name)})
 
     school = school_crud.create_school(db, payload)
@@ -94,7 +95,8 @@ def get_school_service(db: Session, school_id: UUID, user: User):
 
 
 def update_school_service(db: Session, school_id: UUID, data: SchoolUpdate, user: User):
-    school = get_school_service(db, school_id, user)
+    school = locked_school(db, school_id)
+    get_school_service(db, school_id, user)
     is_platform_admin = _role_value(user) == "super_admin"
     membership = _membership(db, user, school_id)
     workspace_role = membership.role if membership is not None else _role_value(user)
@@ -108,7 +110,23 @@ def update_school_service(db: Session, school_id: UUID, data: SchoolUpdate, user
     ):
         raise PermissionError("Only platform administration can change school verification status")
 
-    return school_crud.update_school(db, school, data)
+    changes = data.model_dump(exclude_unset=True)
+    if "name" in changes and len((changes["name"] or "").strip()) < 2:
+        raise HTTPException(422, "Enter the full school name.")
+    if "category" in changes and not changes["category"]:
+        raise HTTPException(422, "Choose a school category.")
+    if "registration_number" in changes:
+        data.registration_number = (data.registration_number or "").strip() or None
+        changes["registration_number"] = data.registration_number
+    if school.verification_status in {"pending", "verified"} and any(
+        key in changes and changes[key] != getattr(school, key) for key in IDENTITY
+    ):
+        transition(db, school, user.id, "draft", "School details changed. Submit the updated profile for review.")
+    try:
+        return school_crud.update_school(db, school, data)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Check the school name, code and registration number for duplicates.") from exc
 
 
 def delete_school_service(db: Session, school_id: UUID, user: User):

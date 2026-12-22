@@ -62,9 +62,9 @@ export const LoginCard = () => {
         try {
             await provisionTutorProfile(username, email);
             toast.success("Your Ithute Tutor profile is ready");
-            // Reload into onboarding so AuthProvider bootstraps against the newly
+            // Reload into the workspace so AuthProvider bootstraps against the newly
             // created profile before rendering this protected route.
-            window.location.replace("/onboarding/school");
+            window.location.replace("/dashboard");
         } catch (error) {
             const message = error instanceof Error ? error.message : "Unable to create Tutor profile";
             toast.error(message);

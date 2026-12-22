@@ -8,12 +8,13 @@ import { toast } from "sonner"
 import { activateSchoolWorkspace } from "@/api/schools/workspace"
 import api from "@/lib/axios-setup"
 import { Button } from "@/components/ui/button"
+import { PlatformReview, registrationLabel, type Review } from "@/components/registration-review"
 import { ServicesPanel } from "@/components/school-services"
 import { Input } from "@/components/ui/input"
 
 type Entry = {
   id: string; user_id?: string; name: string; active: boolean; self?: boolean; role?: string
-  category?: string; code?: string; verified?: boolean
+  category?: string; code?: string; verified?: boolean; review?: Review
 }
 type Change = {
   action: string; created_at: string; actor_id: string; subject_id?: string
@@ -39,7 +40,7 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
   const [reason, setReason] = useState("")
   const [role, setRole] = useState("")
   const [active, setActive] = useState(false)
-  const [verified, setVerified] = useState(false)
+  const [pendingOnly, setPendingOnly] = useState(false)
   const headers = schoolId ? { "X-School-ID": schoolId } : undefined
 
   useEffect(() => {
@@ -67,7 +68,6 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
       select(row)
       setRole(row.role ?? "")
       setActive(row.active)
-      setVerified(!!row.verified)
       setReason("")
     } catch (e) { toast.error(errorMessage(e)) } finally { setBusy(false) }
   }
@@ -78,7 +78,7 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
     try {
       await api.patch(base + "/" + selected.id, {
         reason: reason.trim(), active, expected_active: selected.active,
-        ...(platform ? {verified, expected_verified: selected.verified} : {role, expected_role: selected.role})
+        ...(platform ? {expected_verified: selected.verified} : {role, expected_role: selected.role})
       }, { headers })
       toast.success("Access updated")
       reload()
@@ -94,11 +94,11 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
   }
 
   const rows = data?.members ?? []
-  const visible = rows.filter(r => [r.name, r.code, label(r.role ?? r.category)].join(" ")
+  const visible = rows.filter(r => (!pendingOnly || r.review?.status === "pending") && [r.name, r.code, label(r.role ?? r.category)].join(" ")
     .toLowerCase().includes(query.toLowerCase().trim()))
   const count = rows.filter(r => r.active).length
   const changed = selected && (active !== selected.active ||
-      (platform ? verified !== selected.verified : role !== selected.role))
+      (!platform && role !== selected.role))
 
   return <main className="mx-auto w-full max-w-6xl space-y-6 p-4 md:p-8">
     <header className="flex flex-wrap items-center justify-between gap-4">
@@ -113,7 +113,7 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
     </header>
     {error ? <div role="alert" className="rounded-xl border p-5">{error} <Button variant="link" onClick={reload}>Retry</Button></div>
     : !data ? <p role="status">Loading directory…</p> : <>
-      <section className="grid grid-cols-3 divide-x rounded-2xl bg-slate-950 py-6 text-white">
+      <section className="grid grid-cols-3 divide-x rounded-2xl ithute-cover py-6 text-white">
         {[[platform ? "Schools" : "Staff", rows.length], ["Active", count], ["Suspended", rows.length - count]].map(([name, value]) =>
           <div className="px-3 sm:px-7" key={name}><p className="text-xs text-slate-300">{name}</p>
             <p className="mt-1 text-3xl font-semibold tabular-nums">{value}</p></div>)}
@@ -121,10 +121,11 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
       {selected ? <section className="space-y-5 rounded-xl border p-6">
         <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{selected.name}</h2>
           <Button variant="outline" disabled={busy} onClick={() => select(undefined)}>Back to list</Button></div>
+        {platform && selected.review && <PlatformReview key={selected.id} id={selected.id} review={selected.review} active={selected.active} reload={reload}/>}
+        {platform && <h3 className="font-semibold">School access</h3>}
         <div className="flex flex-wrap items-center gap-6">
           <label className="flex items-center gap-2"><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)}/> Active</label>
-          {platform ? <label className="flex items-center gap-2"><input type="checkbox" checked={verified}
-            onChange={e => setVerified(e.target.checked)}/> Registration verified</label> :
+          {!platform &&
           <label>School role <select className="rounded-lg border bg-background p-2 capitalize" value={role} onChange={e => setRole(e.target.value)}>
             {data.roles.map(r => <option key={r} value={r}>{label(r)}</option>)}</select></label>}
         </div>
@@ -136,12 +137,16 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
         <h3 className="border-t pt-5 font-semibold">Recent changes</h3>
         {!history.length && <p className="text-sm text-muted-foreground">No recent changes recorded.</p>}
         {history.map((change, i) => <div className="text-sm" key={i}>
-          <p>{change.details.reason ?? change.action} {change.details.role && " · " + label(change.details.role)}
+          <p>{change.action.startsWith("registration.") && label(change.action.replace(".", " ")) + " · "}{change.details.reason ?? change.action} {change.details.role && " · " + label(change.details.role)}
             {change.details.active !== undefined && (change.details.active ? " · Active" : " · Suspended")}
             {change.details.verified !== undefined && (change.details.verified ? " · Verified" : " · Unverified")}</p>
           <p className="break-all text-xs text-muted-foreground">{new Date(change.created_at).toLocaleString()} · {change.actor_id}</p>
         </div>)}
       </section> : <>
+        {platform && <div className="flex flex-wrap gap-3">
+          <Button variant={pendingOnly ? "default" : "outline"} aria-pressed={pendingOnly} onClick={()=>setPendingOnly(!pendingOnly)}>Pending review ({rows.filter(r=>r.review?.status==="pending").length})</Button>
+          <Button variant="outline" onClick={reload}>Refresh</Button>
+        </div>}
         <div className="flex items-center gap-3"><Search size={18}/><Input aria-label="Search directory" value={query}
           onChange={e => search(e.target.value)} placeholder={platform ? "Search schools by name, code or type" : "Search staff by name or role"}/></div>
         <section className="divide-y rounded-xl border">
@@ -149,7 +154,7 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
             {platform ? <Building2 size={21}/> : <Users size={21}/>}
             <div className="min-w-32 flex-1"><p className="font-medium">{row.name}{row.self && " (you)"}</p>
               <p className="text-sm capitalize text-muted-foreground">{label(row.category ?? row.role)} {row.code}
-                {platform && (row.verified ? " · Verified" : " · Unverified")}</p></div>
+                {platform && " · " + registrationLabel(row.review?.status, row.verified)}</p></div>
             <span className={row.active ? "text-sm text-teal-700 dark:text-teal-300" : "text-sm text-amber-700"}>{row.active ? "Active" : "Suspended"}</span>
             {platform && row.active && <Button variant="outline" disabled={busy} onClick={() => enter(row.id)}>Open</Button>}
             <Button disabled={busy || row.self} onClick={() => open(row)}>Manage</Button>

@@ -1,5 +1,7 @@
 """Platform school controls and school-specific access management."""
 import json
+from typing import Literal
+from utils.school_registration import locked_school, snapshot, transition
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -35,7 +37,8 @@ def record(db, school, actor, action, details, subject=None):
 
 def school_row(school):
     return dict(id=school.id, name=school.name, code=school.school_code,
-                category=school.category, active=school.is_active, verified=school.is_registered)
+                category=school.category, active=school.is_active, verified=school.is_registered,
+                review=review_data(school))
 
 
 @router.get("/platform/schools")
@@ -46,7 +49,6 @@ def registry(db: Session = Depends(get_db), user: User = Depends(platform)):
 class SchoolAction(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     active: bool
-    verified: bool
     expected_active: bool
     expected_verified: bool
     reason: str = Field(min_length=3, max_length=400)
@@ -55,13 +57,11 @@ class SchoolAction(BaseModel):
 @router.patch("/platform/schools/{school_id}")
 def change_school(school_id: UUID, payload: SchoolAction, db: Session = Depends(get_db),
                   user: User = Depends(platform)):
-    school = db.query(School).filter_by(id=school_id).with_for_update().first()
-    if not school:
-        raise HTTPException(404, "School not found")
+    school = locked_school(db, school_id)
     if (school.is_active, school.is_registered) != (payload.expected_active, payload.expected_verified):
         raise HTTPException(409, "School changed. Reload before saving.")
     bind_school(db, school_id)
-    school.is_active, school.is_registered = payload.active, payload.verified
+    school.is_active = payload.active
     record(db, school_id, user.id, "school.status", payload.model_dump())
     db.commit()
     return school_row(school)
@@ -134,3 +134,68 @@ def change_access(membership_id: UUID, payload: AccessAction, db: Session = Depe
     record(db, context.school_id, context.user_id, "staff.access", payload.model_dump(mode="json"), link.user_id)
     db.commit()
     return {"id": link.id, "active": link.is_active, "role": link.role}
+
+
+class Submission(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    note: str = Field(default="", max_length=400)
+    expected_revision: UUID | None
+
+
+class ReviewDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    decision: Literal["verified", "changes_requested", "revoked"]
+    reason: str = Field(min_length=3, max_length=400)
+    expected_revision: UUID | None
+
+
+def review_data(school):
+    return {**(school.registration_review or {}), "status": school.verification_status}
+
+
+def check_revision(school, revision):
+    if (school.registration_review or {}).get("revision") != (str(revision) if revision else None):
+        raise HTTPException(409, "Registration changed. Reload before continuing.")
+
+
+@router.get("/workspace/registration")
+def registration(db: Session = Depends(get_db), context: SchoolContext = Depends(admins)):
+    return review_data(db.get(School, context.school_id))
+
+
+@router.post("/workspace/registration")
+def submit_registration(payload: Submission, db: Session = Depends(get_db),
+                        context: SchoolContext = Depends(admins)):
+    if context.is_platform_admin:
+        raise HTTPException(403, "A school administrator must submit the profile")
+    school = locked_school(db, context.school_id)
+    check_revision(school, payload.expected_revision)
+    if not school.is_active or school.verification_status in ("pending", "verified"):
+        raise HTTPException(409, "This school cannot submit another request")
+    if not (school.name.strip() and (school.address or "").strip()
+            and ((school.phone or "").strip() or school.email)):
+        raise HTTPException(422, "Save the school name, address and a phone number or email first.")
+    if not (school.registration_number or "").strip() and not payload.note:
+        raise HTTPException(422, "Provide a registration number or a supporting reference for review.")
+    transition(db, school, context.user_id, "pending", payload.note)
+    db.commit()
+    return review_data(school)
+
+
+@router.post("/platform/schools/{school_id}/registration")
+def decide_registration(school_id: UUID, payload: ReviewDecision, db: Session = Depends(get_db),
+                        user: User = Depends(platform)):
+    school = locked_school(db, school_id)
+    check_revision(school, payload.expected_revision)
+    review = review_data(school)
+    if payload.decision == "revoked":
+        if not school.is_registered:
+            raise HTTPException(409, "Only a verified school can have verification revoked")
+    else:
+        if not school.is_active or review["status"] != "pending" or review.get("profile") != snapshot(school):
+            raise HTTPException(409, "An active school with an unchanged pending submission is required")
+        if review.get("submitted_by") == str(user.id):
+            raise HTTPException(403, "An independent platform reviewer is required")
+    transition(db, school, user.id, payload.decision, payload.reason)
+    db.commit()
+    return school_row(school)

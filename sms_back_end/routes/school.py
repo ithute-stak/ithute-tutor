@@ -45,8 +45,8 @@ def create_school(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    if getattr(user, "channel", None) == "local_school":
-        raise HTTPException(403, "School accounts cannot provision other schools")
+    if _role_value(user) != "super_admin" or getattr(user, "channel", None) == "local_school":
+        raise HTTPException(403, "Only platform administrators can create schools")
     try:
         return school_service.create_school_service(db, data, user)
     except PermissionError as exc:
@@ -169,7 +169,7 @@ def update_school(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    if data.model_fields_set & {"is_active", "is_registered"}:
+    if data.model_fields_set & {"is_active", "is_registered", "certificate_number"}:
         raise HTTPException(409, "Use the audited platform status action")
     try:
         return school_service.update_school_service(db, school_id, data, user)
