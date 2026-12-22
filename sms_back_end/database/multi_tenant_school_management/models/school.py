@@ -19,6 +19,13 @@ class School(Base):
     is_registered = Column(Boolean, default=False, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False, index=True)
     certificate_number = Column(String(255), nullable=True)
+    registration_review = Column(JSON, nullable=True)
+
+    @property
+    def verification_status(self):
+        if self.is_registered:
+            return "verified"
+        return (self.registration_review or {}).get("status", "draft")
 
     # School-owned profile / branding. These values make the workspace look and
     # behave like the school's own installation while remaining on one platform.

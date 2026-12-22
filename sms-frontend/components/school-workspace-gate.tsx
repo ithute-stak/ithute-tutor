@@ -1,5 +1,6 @@
 "use client"
 
+import {useAppSelector} from "@/store/hooks"
 import React, { useState } from "react"
 import { AlertTriangle, Building2, Loader2, School } from "lucide-react"
 
@@ -27,6 +28,7 @@ const SCHOOL_CATEGORIES = [
 
 export function SchoolWorkspaceGate({ children }: { children: React.ReactNode }) {
   const { workspace, memberships, loading, refreshWorkspace } = useSchoolWorkspace()
+  const platform = useAppSelector(state => state.auth.user?.role === "super_admin")
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [created, remember] = useState<{id:string; name:string}>()
@@ -91,6 +93,11 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
       </div>
     )
   }
+
+  if (!platform) return <div className="mx-auto max-w-lg space-y-4 p-8">
+    <p>Only platform administrators can register schools. Contact your platform administrator for access.</p>
+    <Button onClick={() => void refreshWorkspace()}>Retry</Button>
+  </div>
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()

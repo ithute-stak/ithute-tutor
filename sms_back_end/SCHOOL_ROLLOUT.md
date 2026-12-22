@@ -55,7 +55,7 @@ With Operations enabled, verify a librarian can issue and return a copy, a trans
 
 ## Subscription invoices
 
-The final migration head is tutor20261227_local. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+The final migration head is tutor20261228_review. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
 
 ## Post-restore verification
 
@@ -70,3 +70,12 @@ python -m scripts.provision_local_school ADMIN_EMAIL SCHOOL_NAME learning_center
 ```
 
 Send the output link privately to that mailbox, then remove the file. Never put the link in logs. The setup link expires in 24 hours and can only set an initial password once. The user must then sign in at /login. The local account has an internal unique user address to avoid taking ownership of an existing central identity. Login uses the invited email. A new sign-in replaces the previous session. Disabling the local account or removing all active memberships prevents access. Research accounts and central platform access remain separate.
+
+## Registration review
+
+Only platform administrators can create schools in Tutor. Keep operator provisioning separate from account sign-in. The additive migration keeps existing verified schools verified and starts other schools in draft. No submission or approval happens during deployment.
+
+1. As the school administrator, open School registration on the dashboard. Save the name, address and phone or email. Supply a registration number or a reference the reviewer can check. Submit for verification.
+2. As a separate platform administrator, open /platform, filter Pending review, and choose Manage. Check the submitted details against the issuing authority, give a reason visible to the school, and approve or request corrections. Reload if a decision is stale.
+3. Check the result on the school profile. Correct and resubmit when requested. A platform reviewer can withdraw verification with a reason. School access is managed separately. Changes to the name, category, codes or contact details reset pending or verified profiles to draft. Branding changes preserve review status.
+4. Confirm the decisions and actor IDs in the school history. Roll back the application pair together if required and retain the review column and audit data.

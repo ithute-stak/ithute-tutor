@@ -12,7 +12,7 @@ class SchoolBase(BaseModel):
     name: str = Field(min_length=2, max_length=255)
     slug: Optional[str] = Field(default=None, max_length=120)
     school_code: Optional[str] = None
-    registration_number: Optional[str] = None
+    registration_number: Optional[str] = Field(default=None, max_length=100)
     category: SchoolCategory
     logo_url: Optional[str] = None
     motto: Optional[str] = None
@@ -37,7 +37,7 @@ class SchoolUpdate(BaseModel):
     name: Optional[str] = None
     slug: Optional[str] = None
     school_code: Optional[str] = None
-    registration_number: Optional[str] = None
+    registration_number: Optional[str] = Field(default=None, max_length=100)
     category: Optional[SchoolCategory] = None
     is_registered: Optional[bool] = None
     is_active: Optional[bool] = None
@@ -58,6 +58,7 @@ class SchoolUpdate(BaseModel):
 
 
 class SchoolResponse(SchoolBase):
+    verification_status: str = "draft"
     id: UUID
     is_registered: bool = False
     is_active: bool = True

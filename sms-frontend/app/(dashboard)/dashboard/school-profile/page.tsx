@@ -1,9 +1,11 @@
 "use client"
 
-import { FormEvent, useEffect, useMemo, useState } from "react"
+import { FormEvent, useMemo, useState } from "react"
 import { Building2, CheckCircle2, ShieldCheck } from "lucide-react"
 import { toast } from "sonner"
 
+import { SchoolRegistration, registrationLabel } from "@/components/registration-review"
+import { failure } from "@/components/school-services"
 import { updateSchoolProfile } from "@/api/schools/workspace"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -13,6 +15,7 @@ import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 
 
 type FormState = {
+  registration_number: string
   name: string
   motto: string
   logo_url: string
@@ -29,6 +32,7 @@ type FormState = {
 }
 
 const EMPTY_FORM: FormState = {
+  registration_number: "",
   name: "",
   motto: "",
   logo_url: "",
@@ -46,7 +50,7 @@ const EMPTY_FORM: FormState = {
 
 export default function SchoolProfilePage() {
   const { workspace, loading, refreshWorkspace } = useSchoolWorkspace()
-  const [form, setForm] = useState<FormState>(EMPTY_FORM)
+  const [draft, setDraft] = useState<FormState>()
   const [saving, setSaving] = useState(false)
 
   const canManage = useMemo(
@@ -54,10 +58,9 @@ export default function SchoolProfilePage() {
     [workspace],
   )
 
-  useEffect(() => {
-    const school = workspace?.school
-    if (!school) return
-    setForm({
+  const school = workspace?.school
+  const saved = school ? {
+      registration_number: school.registration_number ?? "",
       name: school.name ?? "",
       motto: school.motto ?? "",
       logo_url: school.logo_url ?? "",
@@ -71,11 +74,12 @@ export default function SchoolProfilePage() {
       timezone: school.timezone ?? "Africa/Maseru",
       currency: school.currency ?? "LSL",
       locale: school.locale ?? "en-LS",
-    })
-  }, [workspace])
+  } : EMPTY_FORM
+  const form = draft ?? saved
+  const dirty = (Object.keys(saved) as (keyof FormState)[]).some(key => form[key] !== saved[key])
 
   const setField = (field: keyof FormState, value: string) => {
-    setForm((current) => ({ ...current, [field]: value }))
+    setDraft(current => ({ ...(current ?? saved), [field]: value }))
   }
 
   const saveProfile = async (event: FormEvent) => {
@@ -85,6 +89,7 @@ export default function SchoolProfilePage() {
     setSaving(true)
     try {
       await updateSchoolProfile(workspace.school.id, {
+        registration_number: form.registration_number.trim() || null,
         name: form.name.trim(),
         motto: form.motto.trim() || null,
         logo_url: form.logo_url.trim() || null,
@@ -99,10 +104,11 @@ export default function SchoolProfilePage() {
         currency: form.currency.trim().toUpperCase() || "LSL",
         locale: form.locale.trim() || "en-LS",
       })
+      setDraft(undefined)
       await refreshWorkspace()
       toast.success("School profile updated")
-    } catch {
-      toast.error("Could not update the school profile")
+    } catch (error) {
+      toast.error(failure(error))
     } finally {
       setSaving(false)
     }
@@ -112,7 +118,7 @@ export default function SchoolProfilePage() {
     return <div className="p-6 text-sm text-muted-foreground">Loading school workspace…</div>
   }
 
-  if (!workspace) {
+  if (!workspace || !school) {
     return (
       <Card>
         <CardHeader>
@@ -123,7 +129,6 @@ export default function SchoolProfilePage() {
     )
   }
 
-  const school = workspace.school
 
   return (
     <div className="space-y-6">
@@ -147,9 +152,12 @@ export default function SchoolProfilePage() {
         </div>
         <div className="flex items-center gap-2 rounded-full border bg-background px-3 py-1.5 text-xs text-muted-foreground">
           <ShieldCheck className="h-4 w-4" />
-          {school.is_registered ? "Verified school" : "Profile active · verification pending"}
+          {registrationLabel(school.verification_status, school.is_registered)}
         </div>
       </div>
+
+      {workspace.role === "school_admin" && !workspace.is_platform_admin &&
+        <SchoolRegistration key={school.id} school={school} dirty={dirty || saving} refresh={refreshWorkspace}/>}
 
       <form onSubmit={saveProfile} className="grid gap-6 xl:grid-cols-3">
         <Card className="xl:col-span-2">
@@ -161,6 +169,10 @@ export default function SchoolProfilePage() {
             <div className="grid gap-2 md:col-span-2">
               <Label htmlFor="school-name">School name</Label>
               <Input id="school-name" value={form.name} onChange={(e) => setField("name", e.target.value)} disabled={!canManage} required />
+            </div>
+            <div className="grid gap-2 md:col-span-2">
+              <Label htmlFor="registration-number">Registration number</Label>
+              <Input id="registration-number" maxLength={100} value={form.registration_number} onChange={e => setField("registration_number", e.target.value)} disabled={!canManage}/>
             </div>
             <div className="grid gap-2 md:col-span-2">
               <Label htmlFor="motto">Motto</Label>
@@ -200,8 +212,8 @@ export default function SchoolProfilePage() {
                 <div className="grid gap-2" key={field}>
                   <Label htmlFor={field}>{field.replace("_", " ")}</Label>
                   <div className="flex gap-2">
-                    <Input id={field} value={form[field]} onChange={(e) => setField(field, e.target.value)} disabled={!canManage} placeholder="#1d4ed8" />
-                    <input type="color" value={form[field] || "#1d4ed8"} onChange={(e) => setField(field, e.target.value)} disabled={!canManage} className="h-9 w-12 rounded border bg-background p-1" />
+                    <Input id={field} value={form[field]} onChange={(e) => setField(field, e.target.value)} disabled={!canManage} placeholder="#007568" />
+                    <input type="color" value={form[field] || "#007568"} onChange={(e) => setField(field, e.target.value)} disabled={!canManage} className="h-9 w-12 rounded border bg-background p-1" />
                   </div>
                 </div>
               ))}
