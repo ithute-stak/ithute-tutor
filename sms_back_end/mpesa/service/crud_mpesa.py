@@ -14,6 +14,7 @@ def create_pending_mpesa_transaction(
     phone: str,
 ):
     tx = MpesaTransaction(
+        school_id=db.info["school_id"],
         student_id=student_id,
         conversation_id=conversation_id,
         transaction_reference=transaction_reference,

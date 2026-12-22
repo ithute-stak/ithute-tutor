@@ -1,5 +1,7 @@
 "use client"
 
+import api from "@/lib/axios-setup"
+import { failure } from "@/components/school-services"
 import * as React from "react"
 import { CalendarDays, Loader2, Plus } from "lucide-react"
 
@@ -18,7 +20,7 @@ export default function TimetablePage() {
   const { teachers, classes } = useAppData()
   const [entries, setEntries] = React.useState<TimetableEntry[]>([])
   const [assignments, setAssignments] = React.useState<TeachingAssignment[]>([])
-  const [terms, setTerms] = React.useState<{id:string; name:string; academic_year_id:string}[]>([])
+  const [terms, setTerms] = React.useState<{id:string; name:string; academic_year_id:string; start_date:string}[]>([])
   const [subjects, setSubjects] = React.useState<Record<string, string>>({})
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
@@ -27,13 +29,13 @@ export default function TimetablePage() {
   const canManage = workspace?.is_platform_admin || ["school_admin", "principal", "vice_principal"].includes(workspace?.role ?? "")
 
   const refresh = React.useCallback(async () => {
-    setLoading(true)
     try {
       const [overview, nextTerms, nextAssignments, nextEntries, curriculum] = await Promise.all([getAcademicOverview(), getAcademicTerms(), getTeachingAssignments(), getTimetable(), getCurriculum()])
+      setError(null)
       setTerms(nextTerms); setAssignments(nextAssignments); setEntries(nextEntries)
       setSubjects(Object.fromEntries(curriculum.map((item) => [item.subject_id, item.subject ?? item.subject_id])))
       const term = overview.current_term ?? nextTerms[0]
-      setForm((v) => ({ ...v, academic_year_id: v.academic_year_id || term?.academic_year_id || overview.current_year?.id || "", term_id: v.term_id || term?.id || "", teaching_assignment_id: v.teaching_assignment_id || nextAssignments[0]?.id || "" }))
+      setForm((v) => ({ ...v, academic_year_id: v.academic_year_id || term?.academic_year_id || overview.current_year?.id || "", term_id: v.term_id || term?.id || "", teaching_assignment_id: v.teaching_assignment_id || "" }))
     } catch (err) { setError(err instanceof Error ? err.message : "Unable to load timetable") }
     finally { setLoading(false) }
   }, [])
@@ -50,7 +52,7 @@ export default function TimetablePage() {
   const submit = async (event: React.FormEvent) => {
     event.preventDefault(); setSaving(true); setError(null)
     try { await createTimetableEntry({ ...form, room: form.room || null, notes: form.notes || null }); await refresh() }
-    catch (err) { setError(err instanceof Error ? err.message : "Unable to add timetable period") }
+    catch (err) { setError(failure(err)) }
     finally { setSaving(false) }
   }
 
@@ -59,7 +61,12 @@ export default function TimetablePage() {
   return <div className="space-y-6">
     <div className="rounded-2xl border bg-card p-6"><div className="flex items-center gap-2 text-sm text-muted-foreground"><CalendarDays className="h-4 w-4" />Academic operations</div><h1 className="mt-2 text-3xl font-bold">School Timetable</h1><p className="mt-2 text-sm text-muted-foreground">Tutor blocks overlapping periods for both the same teacher and the same class.</p></div>
     {error && <div className="rounded-lg border border-destructive/30 p-3 text-sm text-destructive">{error}</div>}
-    {canManage && <Card><CardHeader><CardTitle>Add timetable period</CardTitle><CardDescription>Teaching assignments must be configured before scheduling.</CardDescription></CardHeader><CardContent><form onSubmit={submit} className="grid gap-4 md:grid-cols-4"><div className="grid gap-1.5 md:col-span-2"><Label>Teaching assignment</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.teaching_assignment_id} onChange={(e) => setForm((v) => ({...v, teaching_assignment_id:e.target.value}))}>{assignments.map((a) => <option key={a.id} value={a.id}>{assignmentLabel(a.id)}</option>)}</select></div><div className="grid gap-1.5"><Label>Term</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.term_id} onChange={(e) => { const t=terms.find((x)=>x.id===e.target.value); setForm((v)=>({...v,term_id:e.target.value,academic_year_id:t?.academic_year_id??v.academic_year_id})) }}>{terms.map((t)=><option key={t.id} value={t.id}>{t.name}</option>)}</select></div><div className="grid gap-1.5"><Label>Day</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.day_of_week} onChange={(e)=>setForm((v)=>({...v,day_of_week:Number(e.target.value)}))}>{DAYS.map((day,index)=><option key={day} value={index+1}>{day}</option>)}</select></div><div className="grid gap-1.5"><Label>Start</Label><Input type="time" value={form.start_time} onChange={(e)=>setForm((v)=>({...v,start_time:e.target.value}))}/></div><div className="grid gap-1.5"><Label>End</Label><Input type="time" value={form.end_time} onChange={(e)=>setForm((v)=>({...v,end_time:e.target.value}))}/></div><div className="grid gap-1.5"><Label>Room</Label><Input value={form.room} onChange={(e)=>setForm((v)=>({...v,room:e.target.value}))}/></div><div className="flex items-end"><Button type="submit" disabled={saving || !form.term_id || !form.teaching_assignment_id}><Plus className="mr-2 h-4 w-4"/>Add period</Button></div></form></CardContent></Card>}
-    <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">{DAYS.map((day,index)=>{const dayEntries=entries.filter((e)=>e.day_of_week===index+1);return <Card key={day}><CardHeader><CardTitle>{day}</CardTitle><CardDescription>{dayEntries.length} period{dayEntries.length===1?"":"s"}</CardDescription></CardHeader><CardContent className="space-y-2">{dayEntries.length===0?<p className="text-sm text-muted-foreground">No periods.</p>:dayEntries.map((entry)=><div key={entry.id} className="rounded-lg border p-3"><p className="font-medium">{entry.start_time.slice(0,5)}–{entry.end_time.slice(0,5)}</p><p className="text-sm">{assignmentLabel(entry.teaching_assignment_id)}</p>{entry.room&&<p className="text-xs text-muted-foreground">Room: {entry.room}</p>}</div>)}</CardContent></Card>})}</div>
+    <div className="grid gap-1.5"><Label>Term</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.term_id} onChange={(e) => { const t=terms.find((x)=>x.id===e.target.value); setForm((v)=>({...v,teaching_assignment_id:"",term_id:e.target.value,academic_year_id:t?.academic_year_id??v.academic_year_id})) }}>{terms.map((t)=><option key={t.id} value={t.id}>{t.name} · {t.start_date}</option>)}</select></div>
+    {canManage && <Card><CardHeader><CardTitle>Add timetable period</CardTitle><CardDescription>Teaching assignments must be configured before scheduling.</CardDescription></CardHeader><CardContent><form onSubmit={submit} className="grid gap-4 md:grid-cols-4"><div className="grid gap-1.5 md:col-span-2"><Label>Teaching assignment</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.teaching_assignment_id} onChange={(e) => setForm((v) => ({...v, teaching_assignment_id:e.target.value}))}><option value="">Select assignment</option>{assignments.filter(a=>a.academic_year_id===form.academic_year_id&&(!a.term_id||a.term_id===form.term_id)).map((a) => <option key={a.id} value={a.id}>{assignmentLabel(a.id)}</option>)}</select></div><div className="grid gap-1.5"><Label>Day</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.day_of_week} onChange={(e)=>setForm((v)=>({...v,day_of_week:Number(e.target.value)}))}>{DAYS.map((day,index)=><option key={day} value={index+1}>{day}</option>)}</select></div><div className="grid gap-1.5"><Label>Start</Label><Input type="time" value={form.start_time} onChange={(e)=>setForm((v)=>({...v,start_time:e.target.value}))}/></div><div className="grid gap-1.5"><Label>End</Label><Input type="time" value={form.end_time} onChange={(e)=>setForm((v)=>({...v,end_time:e.target.value}))}/></div><div className="grid gap-1.5"><Label>Room</Label><Input value={form.room} onChange={(e)=>setForm((v)=>({...v,room:e.target.value}))}/></div><div className="flex items-end"><Button type="submit" disabled={saving || !form.term_id || !form.teaching_assignment_id}><Plus className="mr-2 h-4 w-4"/>Add period</Button></div></form></CardContent></Card>}
+    <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">{DAYS.map((day,index)=>{const dayEntries=entries.filter((e)=>e.term_id===form.term_id&&e.day_of_week===index+1);return <Card key={day}><CardHeader><CardTitle>{day}</CardTitle><CardDescription>{dayEntries.length} period{dayEntries.length===1?"":"s"}</CardDescription></CardHeader><CardContent className="space-y-2">{dayEntries.length===0?<p className="text-sm text-muted-foreground">No periods.</p>:dayEntries.map((entry)=><div key={entry.id} className="rounded-lg border p-3"><p className="font-medium">{entry.start_time.slice(0,5)}–{entry.end_time.slice(0,5)}</p><p className="text-sm">{assignmentLabel(entry.teaching_assignment_id)}</p>{entry.room&&<p className="text-xs text-muted-foreground">Room: {entry.room}</p>}{canManage&&<Button variant="link" size="sm" onClick={async()=>{
+          if(!window.confirm("Remove this timetable period?"))return
+          try{await api.delete("/api/academic/timetable/"+entry.id,{headers:{"X-School-ID":workspace?.school.id}});await refresh()}
+          catch(e){setError(failure(e))}
+        }}>Remove</Button>}</div>)}</CardContent></Card>})}</div>
   </div>
 }

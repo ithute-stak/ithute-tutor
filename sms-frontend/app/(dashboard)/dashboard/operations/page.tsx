@@ -1,10 +1,12 @@
 "use client"
 
+import { OperationsRegister } from "@/components/operations-register"
+import { failure } from "@/components/school-services"
 import * as React from "react"
 import { BookOpen, Bus, CalendarDays, Loader2, Package, Plus } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { addAsset, addCalendarEvent, addLibraryBook, addTransportRoute, getAssets, getCalendar, getLibraryBooks, getTransportRoutes, type CalendarEvent, type InventoryAsset, type LibraryBook, type TransportRoute } from "@/api/operations"
@@ -14,6 +16,11 @@ type Tab = "calendar" | "library" | "transport" | "assets"
 
 export default function OperationsPage() {
   const { workspace } = useSchoolWorkspace()
+  const role=workspace?.role
+  const manager=!!workspace?.is_platform_admin || ["school_admin","principal","vice_principal","registrar"].includes(role??"")
+  const library=manager || role==="librarian"
+  const transport=manager || role==="transport_manager"
+  const inventory=manager || role==="procurement_officer" || role==="store_keeper"
   const [tab, setTab] = React.useState<Tab>("calendar")
   const [events, setEvents] = React.useState<CalendarEvent[]>([])
   const [books, setBooks] = React.useState<LibraryBook[]>([])
@@ -29,10 +36,10 @@ export default function OperationsPage() {
 
   const refresh = React.useCallback(async () => {
     setLoading(true); setError(null)
-    try { const [a, b, c, d] = await Promise.all([getCalendar(), getLibraryBooks(), getTransportRoutes(), getAssets()]); setEvents(a); setBooks(b); setRoutes(c); setAssets(d) }
-    catch (err) { setError(err instanceof Error ? err.message : "Unable to load school operations") }
+    try { const [a, b, c, d] = await Promise.all([getCalendar(), getLibraryBooks(), transport?getTransportRoutes():[], inventory?getAssets():[]]); setEvents(a); setBooks(b); setRoutes(c); setAssets(d) }
+    catch (err) { setError(failure(err)) }
     finally { setLoading(false) }
-  }, [])
+  }, [transport,inventory])
   React.useEffect(() => { void refresh() }, [workspace?.school.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (action: () => Promise<unknown>) => { setSaving(true); setError(null); try { await action(); await refresh() } catch (err) { setError(err instanceof Error ? err.message : "Unable to save") } finally { setSaving(false) } }
@@ -41,11 +48,14 @@ export default function OperationsPage() {
 
   const tabs: Array<[Tab, string, React.ReactNode, number]> = [["calendar", "Calendar", <CalendarDays key="c" className="h-4 w-4" />, events.length], ["library", "Library", <BookOpen key="b" className="h-4 w-4" />, books.length], ["transport", "Transport", <Bus key="t" className="h-4 w-4" />, routes.length], ["assets", "Assets", <Package key="a" className="h-4 w-4" />, assets.length]]
 
-  return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}<div className="flex flex-wrap gap-2">{tabs.map(([key, label, icon, count]) => <Button key={key} variant={tab === key ? "default" : "outline"} onClick={() => setTab(key)}>{icon}<span className="ml-2">{label} ({count})</span></Button>)}</div>
+  return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}<div className="flex flex-wrap gap-2">{tabs.filter(([k])=>k==="calendar"||k==="library"||(k==="transport"?transport:inventory)).map(([key, label, icon, count]) => <Button key={key} variant={tab === key ? "default" : "outline"} onClick={() => setTab(key)}>{icon}<span className="ml-2">{label} ({count})</span></Button>)}</div>
 
-  {tab === "calendar" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]"><Card><CardHeader><CardTitle>School calendar</CardTitle></CardHeader><CardContent className="space-y-3">{events.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{new Date(item.starts_at).toLocaleString()} · {item.audience}</div></div>)}{events.length === 0 && <div className="text-sm text-muted-foreground">No events.</div>}</CardContent></Card><Card><CardHeader><CardTitle>Add event</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Title</Label><Input value={eventForm.title} onChange={(e) => setEventForm((v) => ({ ...v, title: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Starts</Label><Input type="datetime-local" value={eventForm.starts_at} onChange={(e) => setEventForm((v) => ({ ...v, starts_at: e.target.value }))} /></div><Button disabled={saving || !eventForm.title || !eventForm.starts_at} onClick={() => void run(() => addCalendarEvent({ ...eventForm, starts_at: new Date(eventForm.starts_at).toISOString(), ends_at: eventForm.ends_at ? new Date(eventForm.ends_at).toISOString() : null }))}><Plus className="mr-2 h-4 w-4" />Add event</Button></CardContent></Card></div>}
+  {workspace && tab!=="calendar" && (tab==="library"?library:tab==="transport"?transport:inventory) &&
+    <OperationsRegister key={workspace.school.id+tab} school={workspace.school.id} mode={tab} refresh={refresh}
+      options={tab==="library"?books.map(b=>({id:b.id,name:b.title})):tab==="transport"?routes:assets.map(a=>({...a,name:a.asset_code+" · "+a.name}))}/>}
+  {tab === "calendar" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]"><Card><CardHeader><CardTitle>School calendar</CardTitle></CardHeader><CardContent className="space-y-3">{events.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{new Date(item.starts_at).toLocaleString()} · {item.audience}</div></div>)}{events.length === 0 && <div className="text-sm text-muted-foreground">No events.</div>}</CardContent></Card>{manager && <Card><CardHeader><CardTitle>Add event</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Title</Label><Input value={eventForm.title} onChange={(e) => setEventForm((v) => ({ ...v, title: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Starts</Label><Input type="datetime-local" value={eventForm.starts_at} onChange={(e) => setEventForm((v) => ({ ...v, starts_at: e.target.value }))} /></div><Button disabled={saving || !eventForm.title || !eventForm.starts_at} onClick={() => void run(() => addCalendarEvent({ ...eventForm, starts_at: new Date(eventForm.starts_at).toISOString(), ends_at: eventForm.ends_at ? new Date(eventForm.ends_at).toISOString() : null }))}><Plus className="mr-2 h-4 w-4" />Add event</Button></CardContent></Card>}</div>}
 
-  {tab === "library" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]"><Card><CardHeader><CardTitle>Library catalogue</CardTitle></CardHeader><CardContent className="space-y-3">{books.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{item.author || "Unknown author"} · {item.copies_available}/{item.copies_total} available</div></div>)}</CardContent></Card><Card><CardHeader><CardTitle>Add book</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Title</Label><Input value={bookForm.title} onChange={(e) => setBookForm((v) => ({ ...v, title: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Author</Label><Input value={bookForm.author} onChange={(e) => setBookForm((v) => ({ ...v, author: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Copies</Label><Input type="number" min={0} value={bookForm.copies_total} onChange={(e) => setBookForm((v) => ({ ...v, copies_total: Number(e.target.value) }))} /></div><Button disabled={saving || !bookForm.title} onClick={() => void run(() => addLibraryBook(bookForm))}>Add book</Button></CardContent></Card></div>}
+  {tab === "library" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]"><Card><CardHeader><CardTitle>Library catalogue</CardTitle></CardHeader><CardContent className="space-y-3">{books.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{item.author || "Unknown author"} · {item.copies_available}/{item.copies_total} available</div></div>)}</CardContent></Card>{library && <Card><CardHeader><CardTitle>Add book</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Title</Label><Input value={bookForm.title} onChange={(e) => setBookForm((v) => ({ ...v, title: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Author</Label><Input value={bookForm.author} onChange={(e) => setBookForm((v) => ({ ...v, author: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Copies</Label><Input type="number" min={0} value={bookForm.copies_total} onChange={(e) => setBookForm((v) => ({ ...v, copies_total: Number(e.target.value) }))} /></div><Button disabled={saving || !bookForm.title} onClick={() => void run(() => addLibraryBook(bookForm))}>Add book</Button></CardContent></Card>}</div>}
 
   {tab === "transport" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]"><Card><CardHeader><CardTitle>Transport routes</CardTitle></CardHeader><CardContent className="space-y-3">{routes.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.name}</div><div className="mt-1 text-xs text-muted-foreground">{item.driver_name || "Driver not assigned"} · {item.vehicle_registration || "Vehicle not assigned"}</div></div>)}</CardContent></Card><Card><CardHeader><CardTitle>Add route</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Route name</Label><Input value={routeForm.name} onChange={(e) => setRouteForm((v) => ({ ...v, name: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Driver</Label><Input value={routeForm.driver_name} onChange={(e) => setRouteForm((v) => ({ ...v, driver_name: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Vehicle</Label><Input value={routeForm.vehicle_registration} onChange={(e) => setRouteForm((v) => ({ ...v, vehicle_registration: e.target.value }))} /></div><Button disabled={saving || !routeForm.name} onClick={() => void run(() => addTransportRoute(routeForm))}>Add route</Button></CardContent></Card></div>}
 

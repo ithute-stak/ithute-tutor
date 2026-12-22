@@ -6,6 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from database.multi_tenant_school_management.models import (
+    SchoolMembership,
     SchoolAdmin,
     User,
     Person,
@@ -46,6 +47,10 @@ class SchoolAdminService:
 
         db.add(user)
         db.flush()
+        db.add(SchoolMembership(user_id=user.id, school_id=payload.school_id,
+                                role="school_admin", title="School Administrator",
+                                is_active=True, is_default=True))
+        db.flush()
 
         person = Person(
             id=user.id,
@@ -56,6 +61,7 @@ class SchoolAdminService:
         db.flush()
 
         employee = Employee(
+            school_id=payload.school_id,
             employee_number=f"SAD-{generate_employee_number(db)}",
         )
 

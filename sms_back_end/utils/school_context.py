@@ -2,11 +2,13 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import School, SchoolMembership, User
-from database.session import get_db
+from database.session import bind_actor, bind_school, get_db
 from utils.auth.tokens import get_current_user
+from utils.school_date import school_today
 from utils.convex import current_school_id
 
 
@@ -22,7 +24,29 @@ class SchoolContext:
     is_platform_admin: bool = False
 
 
-def _activate(context: SchoolContext) -> SchoolContext:
+MODULES = {
+    "reports": ("reports",),
+    "operations": ("operations",),
+    "learning": ("lms", "learning", "quiz", "tutor"),
+}
+
+
+def module_enabled(db, school_id, module):
+    enabled = db.execute(text("""
+        SELECT :module = ANY(modules) AND (expires IS NULL OR expires >= :today)
+        FROM tutor_services WHERE school_id=:school
+    """), dict(module=module, school=school_id, today=school_today(db, school_id))).scalar()
+    return enabled is not False
+
+
+def _activate(request: Request, db: Session, context: SchoolContext) -> SchoolContext:
+    bind_school(db, context.school_id)
+    route = request.scope.get("route")
+    prefix = getattr(route, "path", request.scope.get("path", "")).strip("/").split("/")[0]
+    for module, prefixes in MODULES.items():
+        if prefix in prefixes:
+            if not module_enabled(db, context.school_id, module):
+                raise HTTPException(403, f"School subscription does not include {module}")
     current_school_id.set(str(context.school_id))
     return context
 
@@ -40,7 +64,9 @@ def _selected_school_id(request: Request) -> UUID | None:
 def _active_memberships(db: Session, user: User) -> list[SchoolMembership]:
     return (
         db.query(SchoolMembership)
+        .join(School, School.id == SchoolMembership.school_id)
         .filter(
+            School.is_active.is_(True),
             SchoolMembership.user_id == user.id,
             SchoolMembership.is_active.is_(True),
         )
@@ -54,6 +80,7 @@ async def get_school_context(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> SchoolContext:
+    bind_actor(db, user.id)
     selected = _selected_school_id(request)
     is_platform_admin = str(user.role) == "super_admin" or getattr(user.role, "value", None) == "super_admin"
 
@@ -63,7 +90,7 @@ async def get_school_context(
             raise HTTPException(status_code=404, detail="school workspace not found")
 
         if is_platform_admin:
-            return _activate(SchoolContext(
+            return _activate(request, db, SchoolContext(
                 school_id=selected,
                 role="super_admin",
                 user_id=user.id,
@@ -80,32 +107,24 @@ async def get_school_context(
             .first()
         )
         if membership is not None:
-            return _activate(SchoolContext(
+            return _activate(request, db, SchoolContext(
                 school_id=selected,
                 role=membership.role,
                 user_id=user.id,
                 membership_id=membership.id,
             ))
 
-        if user.school_id == selected:
-            role = getattr(user.role, "value", str(user.role))
-            return _activate(SchoolContext(school_id=selected, role=role, user_id=user.id))
-
         raise HTTPException(status_code=403, detail="you do not belong to this school workspace")
 
     memberships = _active_memberships(db, user)
     if len(memberships) == 1:
         membership = memberships[0]
-        return _activate(SchoolContext(
+        return _activate(request, db, SchoolContext(
             school_id=membership.school_id,
             role=membership.role,
             user_id=user.id,
             membership_id=membership.id,
         ))
-
-    if user.school_id is not None:
-        role = getattr(user.role, "value", str(user.role))
-        return _activate(SchoolContext(school_id=user.school_id, role=role, user_id=user.id))
 
     if is_platform_admin:
         raise HTTPException(
@@ -126,7 +145,7 @@ def require_school_roles(*allowed_roles: str):
     allowed = set(allowed_roles)
 
     def dependency(context: SchoolContext = Depends(get_school_context)) -> SchoolContext:
-        if context.is_platform_admin or context.role in allowed:
+        if context.is_platform_admin or (context.role != "super_admin" and context.role in allowed):
             return context
         raise HTTPException(status_code=403, detail="insufficient permission in this school workspace")
 

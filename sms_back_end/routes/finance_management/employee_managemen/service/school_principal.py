@@ -5,6 +5,7 @@ from passlib.context import CryptContext
 from sqlalchemy.orm import Session, joinedload
 
 from database.multi_tenant_school_management.models import (
+    SchoolMembership,
     Principal,
     User,
     Person,
@@ -65,6 +66,10 @@ class PrincipalService:
         db.add(user)
         db.flush()
 
+        db.add(SchoolMembership(
+            user_id=user.id, school_id=payload.school_id, role="principal",
+            is_active=True, is_default=True,
+        ))
         person = Person(
             id=user.id,
             **payload.user.person.model_dump(),
@@ -74,6 +79,7 @@ class PrincipalService:
         db.flush()
 
         employee = Employee(
+            school_id=payload.school_id,
             employee_number=f"SP-{generate_employee_number(db)}",
         )
 
@@ -98,20 +104,21 @@ class PrincipalService:
         )
 
     @staticmethod
-    def get_all_principals(db: Session):
+    def get_all_principals(db: Session, school_id: UUID):
         return (
             PrincipalService
             ._principal_query(db)
+            .filter(Principal.school_id == school_id)
             .order_by(Principal.created_at.desc())
             .all()
         )
 
     @staticmethod
-    def get_principal(db: Session, principal_id: UUID):
+    def get_principal(db: Session, principal_id: UUID, school_id: UUID):
         return (
             PrincipalService
             ._principal_query(db)
-            .filter(Principal.id == principal_id)
+            .filter(Principal.id == principal_id, Principal.school_id == school_id)
             .first()
         )
 
@@ -126,5 +133,10 @@ class PrincipalService:
 
     @staticmethod
     def delete_principal(db: Session, principal: Principal):
+        db.query(SchoolMembership).filter(
+            SchoolMembership.user_id == principal.user_id,
+            SchoolMembership.school_id == principal.school_id,
+            SchoolMembership.role == "principal",
+        ).update({"is_active": False, "is_default": False})
         db.delete(principal)
         db.commit()

@@ -42,8 +42,29 @@ type AppDataContextType = {
 
 const AppDataContext = createContext<AppDataContextType | null>(null)
 
-export function AppDataProvider({ children }: { children: React.ReactNode }) {
+// Mount after workspace selection. A global account role cannot determine
+// which directories the user can open in a particular school.
+export function SchoolCollections({ role }: { role: string }) {
     const dispatch = useAppDispatch()
+    useEffect(() => {
+        if (["student", "parent", "guardian", "prefect"].includes(role)) return
+        const leadership = ["super_admin", "school_admin", "principal", "vice_principal"].includes(role)
+        const academic = leadership || ["teacher", "class_teacher", "registrar"].includes(role)
+        const finance = leadership || ["bursar", "accountant", "cashier"].includes(role)
+        if (academic || finance || role === "admissions_officer") dispatch(fetchStudentsThunk())
+        if (academic || role === "hr_manager") dispatch(fetchTeachersThunk())
+        if (finance) {
+            dispatch(fetchFeePlans())
+            dispatch(fetchSchoolFeeConfigurations())
+        }
+        dispatch(getClassesThunk())
+        dispatch(getSchoolsThunk())
+        dispatch(getGradesThunk())
+    }, [dispatch, role])
+    return null
+}
+
+export function AppDataProvider({ children }: { children: React.ReactNode }) {
     const user = useAppSelector((state) => state.auth.user)
 
     const students = useAppSelector((state) => state.students.students)
@@ -53,27 +74,6 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     const grade = useAppSelector((state) => state.grade.grades)
     const feePlans = useAppSelector((state) => state.feePlan.feePlans)
     const schoolFeeConfigs = useAppSelector((state) => state.schoolFeeConfiguration.configurations)
-
-    useEffect(() => {
-        if (!user) return
-        if (students.length === 0) dispatch(fetchStudentsThunk())
-        if (classes.length === 0) dispatch(getClassesThunk())
-        if (teachers.length === 0) dispatch(fetchTeachersThunk())
-        if (schools.length === 0) dispatch(getSchoolsThunk())
-        if (grade.length === 0) dispatch(getGradesThunk())
-        if (feePlans.length === 0) dispatch(fetchFeePlans())
-        if (schoolFeeConfigs.length === 0) dispatch(fetchSchoolFeeConfigurations())
-    }, [
-        user,
-        students.length,
-        classes.length,
-        teachers.length,
-        schools.length,
-        grade.length,
-        feePlans.length,
-        schoolFeeConfigs.length,
-        dispatch,
-    ])
 
     const value = useMemo(
         () => ({ students, classes, teachers, schools, grade, feePlans, schoolFeeConfigs }),

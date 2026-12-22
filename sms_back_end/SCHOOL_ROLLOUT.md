@@ -1,0 +1,62 @@
+# School isolation rollout
+
+Each school uses its existing schools.id. Central accounts, schools, subjects, grades, classes and the public research workflow are shared. School access comes from an active school_memberships row for an active school. Platform administrators use a signed platform claim or the configured bootstrap subject. The school selector accepts X-School-ID or the workspace cookie. A session binds to one validated school.
+
+## Staging
+
+1. Restore a backup to a dedicated staging database. Use a migration owner for schema changes and a separate login with NOSUPERUSER, NOBYPASSRLS, NOCREATEDB and NOCREATEROLE for the API. Give the login no inherited owner or elevated privileges.
+2. Set DATABASE_URL to the runtime connection, TUTOR_MIGRATION_DATABASE_URL to the schema owner connection, and TUTOR_RUNTIME_ROLE to the runtime login. The entrypoint grants privileges for a dedicated Tutor database. Keep other applications in separate databases. Mount private_receipts on persistent storage outside public web roots.
+3. Stop old API workers before migrating. Run the backend entrypoint once with the command true and confirm the Alembic head. Start the matching API and desktop releases together. The API rejects authenticated school access using a superuser or BYPASSRLS login.
+4. Check historical memberships, especially former students and staff. Reconcile legacy payments, attendance and mobile transactions with missing school ownership from source records. Keep ambiguous records out of school views. Migrate legacy public receipt files only after validating payment ownership. Remove old public web server mappings.
+5. Test the platform directory at /platform, the school selector and /dashboard/access. Verify changes appear in the audit trail. Check suspension, reactivation, stale edits, and transfer release, claim, review and acceptance. Confirm previous school funds remain private. Verify real authentication, push and provider callbacks separately before enabling live operations.
+
+## Recovery
+
+Keep a tested pre-release backup and the previous image tags. On a failed rollout, stop application writes, preserve logs and reconcile any newer records before restoring the staging-tested snapshot and matching application versions. Downgrades deliberately retain access history and payment ownership. An older API has no school transaction context and cannot safely serve the protected schema.
+
+## School services and daily registers
+
+Before upgrading, run the following query using the migration owner with access to all schools. Reconcile any duplicates against the original register before proceeding. The new unique index fails on conflicts and never discards records.
+
+```sql
+SELECT school_id, student_id, attendance_date, count(*)
+FROM student_attendance
+WHERE school_id IS NOT NULL
+GROUP BY school_id, student_id, attendance_date
+HAVING count(*) > 1;
+```
+
+- In /platform, select a school and open Manage. Core retains school administration, admissions, enrolment and academics. Complete adds reports, operations and learning. Custom enables individual groups. Existing schools default to Complete without an expiry. The end date is inclusive in the school time zone. Packages do not charge money. Active membership and private receipt byte counts are operational measures, not login activity or total disk usage.
+- To appoint an administrator, verify the central account ID and email independently. The account must already be linked to Tutor. For an existing member, use Staff access in the school. No invitation emails are sent.
+- In /dashboard/setup, select the year, terms and classes. Subjects are shared across classes of the same grade within that school. New links default to one daily and five weekly credit hours. Check the school profile, time zone and curriculum before scheduling. Support tickets and replies stay in the application.
+- In /dashboard/students/attendance, assign a teacher to a class and subject, then verify the register as that teacher. The register shows current placements valid on the chosen day. Attendance requires an open term. Verify moves before attendance and test a full class. Test assessment creation, score entry, publication and locking on a disposable school.
+
+## Calendar, results and accounts
+
+1. In Academics, activate the correct term. Timetables are filtered by term. Test a room conflict and removal. A closed term blocks further attendance and results. Before closing a term or year, review the register and publish and lock assessments. Closure is final in the desktop interface.
+2. Use Results to reload saved scores, mark absences and download reports. Locking requires a score, absence or excusal for each current class member. Report means use published, scored work and exclude absences and excusals. Test a linked parent and an unrelated account.
+3. In Payments, review the school currency and billing dates. Configure one fee plan per grade. Annual billing sums all four amounts. Monthly billing requires twelve months and divides each quarter into three instalments, assigning any remaining cents to the earliest months. The last day of each instalment is its due date. Plan changes apply to future invoices. Existing overlaps block automatic reissue.
+4. Confirm payment evidence before recording a payment. Use a unique reference per school for fees and per employee for payroll. Both fee routes allocate oldest outstanding invoices first. Extra funds become credit and are applied on future billing. Receipts are immutable. Reconcile legacy unallocated payments and credits before enabling entry. Keep private receipt storage persistent and backed up with the database. No payment provider is called.
+5. Select Payroll, review the employee number and configure salary amounts and approved rates. Deductions use the combined configured percentages of gross pay rounded to cents. This is a configurable calculation, with no automatic statutory rate tables or filing. Generating the same employee month returns the original payroll record. Payments apply to the oldest unpaid periods. Check the payslip and reconcile the payment records before release.
+6. Test with a cashier, payroll officer and accountant in two schools. Verify school-specific PDFs cannot be fetched from the other school. Verify the learner and linked-parent dashboard uses only the selected school's fees, attendance and published reports. Confirm local policies on live staging data before enabling these features.
+
+## Family access, mobile school and learning
+
+1. Apply tutor20261225_family as the migration owner while old workers are stopped. Verify forced row security on parent_students and tutor_practice. The migration assigns an existing link only when the active family membership and current active enrolment agree and the learner has no other school history. Reconcile unresolved links with the migration owner. They have no school ID and remain hidden. Recovery requires restoring the backup.
+2. As school admin open /dashboard/access. Verify the adult’s authority, central account ID and matching email before linking an existing Tutor account. Check each sibling separately. Removing a link preserves membership and any other verified children. Suspend membership separately when offboarding. Test report access after unlinking and after switching schools.
+3. Deploy the matching Flutter web build under /research/ on the same origin as /api/ and the desktop site. Keep /research/ available for the survey. Test /research/?view=school with the configured central sign-in callback, school selection, account logout and a PDF download on a phone. Mobile administration and family views are read-only. Learners can submit text answers on mobile. Desktop supports editing and submissions.
+4. Enable Learning. Assign a teacher to an active class and subject. Publish a lesson and assignment, submit as an enrolled learner and mark as that teacher. Check the linked family view. For online assessments, add questions totalling the maximum mark, open the quiz, complete marking and only then publish and lock. Keep graded items separate from practice.
+5. Add an independent question under Tutor. Practice accepts one response per learner, question and school day. Short answers use normalised matching. Lesson search returns ranked passages from the current class using local TF-IDF retrieval. It does not generate new explanations. Verify an unpublished lesson and another class never appear. Review a generated plan after a wrong answer.
+6. Test notices with staff, learners and linked families. Only in-app delivery is provided here. Removing a link does not erase notices already delivered. Use school-wide notices only for non-confidential updates.
+
+## School operations
+
+With Operations enabled, verify a librarian can issue and return a copy, a transport manager can assign and remove a passenger, and a store keeper can reconcile stock with a reason. Check that a stale count is rejected. Verify manager access and that specialist roles see only the registers they manage. Review outstanding loans and passenger lists when a learner transfers.
+
+## Subscription invoices
+
+The final migration head is tutor20261226_invoices. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+
+## Post-restore verification
+
+Restore a consistent database backup to a separate database with the application roles and grants preserved. Set DATABASE_URL to the restored database using the runtime login. From sms_back_end run `python -m scripts.check_school_release`. This read-only check verifies the migration head, runtime privileges, active row security and empty family, practice and subscription queries without a workspace. Compare table counts with the source snapshot, reconcile private receipt files separately and exercise the two-school and identity checks above. Do not route production traffic to the rehearsal database.

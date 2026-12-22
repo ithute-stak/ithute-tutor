@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from database.employee_management.schemas.schoo_principal import PrincipalRead, PrincipalCreate
 from database.multi_tenant_school_management.models import Principal
 from database.session import get_db
+from utils.school_context import SchoolContext, require_school_roles
 from routes.finance_management.employee_managemen.service.school_principal import PrincipalService
 
 router = APIRouter(
@@ -21,7 +22,10 @@ router = APIRouter(
 def create_principal(
     payload: PrincipalCreate,
     db: Session = Depends(get_db),
+    context: SchoolContext = Depends(require_school_roles("school_admin")),
 ):
+    if payload.school_id != context.school_id:
+        raise HTTPException(403, "School does not match active workspace")
     return PrincipalService.create_principal(
         db=db,
         payload=payload,
@@ -34,8 +38,9 @@ def create_principal(
 )
 def get_all_principals(
     db: Session = Depends(get_db),
+    context: SchoolContext = Depends(require_school_roles("school_admin")),
 ):
-    return PrincipalService.get_all_principals(db)
+    return PrincipalService.get_all_principals(db, context.school_id)
 
 
 @router.get(
@@ -45,10 +50,12 @@ def get_all_principals(
 def get_principal(
     principal_id: UUID,
     db: Session = Depends(get_db),
+    context: SchoolContext = Depends(require_school_roles("school_admin")),
 ):
     principal = PrincipalService.get_principal(
         db=db,
         principal_id=principal_id,
+        school_id=context.school_id,
     )
 
     if not principal:
@@ -67,7 +74,10 @@ def get_principal(
 def get_principal_by_school(
     school_id: UUID,
     db: Session = Depends(get_db),
+    context: SchoolContext = Depends(require_school_roles("school_admin")),
 ):
+    if school_id != context.school_id:
+        raise HTTPException(404, "School not found")
     principal = PrincipalService.get_principal_by_school(
         db=db,
         school_id=school_id,
@@ -86,10 +96,11 @@ def get_principal_by_school(
 def delete_principal(
     principal_id: UUID,
     db: Session = Depends(get_db),
+    context: SchoolContext = Depends(require_school_roles("school_admin")),
 ):
     principal = (
         db.query(Principal)
-        .filter(Principal.id == principal_id)
+        .filter(Principal.id == principal_id, Principal.school_id == context.school_id)
         .first()
     )
 

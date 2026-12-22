@@ -14,18 +14,14 @@ from database.multi_tenant_school_management.schemas.student_attendance import S
 
 def create_attendance(
     db: Session,
-    payload: StudentAttendanceCreate
+    payload: StudentAttendanceCreate, school_id: UUID
 ):
 
     attendance = StudentAttendance(
-        **payload.model_dump()
+        school_id=school_id, **payload.model_dump()
     )
 
     db.add(attendance)
-
-    db.commit()
-
-    db.refresh(attendance)
 
     return attendance
 

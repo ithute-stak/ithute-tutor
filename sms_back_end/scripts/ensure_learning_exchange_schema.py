@@ -21,6 +21,11 @@ TABLES = [
 ]
 
 
-if __name__ == "__main__":
-    Base.metadata.create_all(bind=engine, tables=TABLES, checkfirst=True)
+def ensure_schema(connection):
+    Base.metadata.create_all(bind=connection, tables=TABLES, checkfirst=True)
     print("Tutor transfer and cross-school learning exchange schema is ready.")
+
+
+if __name__ == "__main__":
+    with engine.begin() as connection:
+        ensure_schema(connection)

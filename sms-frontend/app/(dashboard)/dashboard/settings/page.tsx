@@ -65,7 +65,7 @@ export default function SchoolFeeConfigurationPage() {
 
                 <div
                     className="absolute inset-0 bg-cover bg-center opacity-10"
-                    style={{ backgroundImage: "url('/burner.png')" }}
+                    style={{ backgroundImage: "linear-gradient(130deg, #10263e, #126c75)" }}
                 />
 
                 <div className="absolute inset-0 bg-linear-to-r from-background via-background/80 to-background/60" />

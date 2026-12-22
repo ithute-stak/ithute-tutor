@@ -18,7 +18,7 @@ class ClassBase(BaseModel):
 # =========================
 
 class ClassCreate(ClassBase):
-    pass
+    school_id: UUID | None = None
 
 
 # =========================

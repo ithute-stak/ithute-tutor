@@ -1,5 +1,8 @@
 "use client"
 
+import { ComposePractice, LessonSearch, Practice } from "@/components/practice"
+import { Plans } from "@/components/family-hub"
+import { failure } from "@/components/school-services"
 import * as React from "react"
 import { BookOpenCheck, Brain, ClipboardCheck, Loader2, Sparkles, Target, Users } from "lucide-react"
 
@@ -42,14 +45,18 @@ export default function TutorDashboardPage() {
       await generateStudyPlan(tutor.student_id)
       setMessage("A new study plan was created from your weak topics and current assignments.")
       await refresh()
-    } catch (err) { setError(err instanceof Error ? err.message : "Unable to generate study plan") }
+    } catch (err) { setError(failure(err)) }
     finally { setSaving(false) }
   }
 
   const startPractice = async () => {
     if (!tutor) return
     setSaving(true); setError(null); setMessage(null)
-    try { setPractice(await getPracticeQuestions(tutor.student_id, 10)) }
+    try {
+      const questions=await getPracticeQuestions(tutor.student_id, 10)
+      setPractice(questions)
+      if (!questions.length) setMessage("No more practice questions available today.")
+    }
     catch (err) { setError(err instanceof Error ? err.message : "Unable to prepare practice") }
     finally { setSaving(false) }
   }
@@ -61,8 +68,8 @@ export default function TutorDashboardPage() {
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <div className="mb-2 flex items-center gap-2 text-sm font-medium text-muted-foreground"><Sparkles className="h-4 w-4" />Personalised learning workspace</div>
-          <h1 className="text-3xl font-bold tracking-tight">!thute Tutor</h1>
-          <p className="mt-2 max-w-3xl text-sm text-muted-foreground">The same learner identity keeps its mastery history when changing schools. Current assignments come from this school; learning strengths and gaps follow the learner.</p>
+          <h1 className="text-3xl font-bold tracking-tight">Ithute Tutor</h1>
+          <p className="mt-2 max-w-3xl text-sm text-muted-foreground">Review your progress, lessons and assignments at this school.</p>
         </div>
         <Button variant="outline" onClick={() => void refresh()}>Refresh</Button>
       </div>
@@ -71,7 +78,11 @@ export default function TutorDashboardPage() {
     {error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}
     {message && <div className="rounded-lg border p-3 text-sm">{message}</div>}
 
-    {portal?.portal === "student" && tutor && <>
+    {workspace && (portal?.portal==="teacher" || workspace.is_platform_admin || ["school_admin","principal","vice_principal"].includes(workspace.role)) &&
+      <ComposePractice key={workspace.school.id} id={workspace.school.id}/>}
+    {portal?.portal === "student" && tutor && workspace && <>
+      <LessonSearch key={workspace.school.id} id={workspace.school.id}/>
+      <Plans plans={portal.study_plans}/>
       <div className="grid gap-4 md:grid-cols-4">
         <Card><CardHeader className="pb-2"><CardDescription>Weak topics</CardDescription><CardTitle className="text-3xl">{tutor.weak_topics.length}</CardTitle></CardHeader></Card>
         <Card><CardHeader className="pb-2"><CardDescription>Current assignments</CardDescription><CardTitle className="text-3xl">{tutor.assignments.length}</CardTitle></CardHeader></Card>
@@ -96,7 +107,13 @@ export default function TutorDashboardPage() {
         </div>
       </div>
 
-      {practice.length > 0 && <Card><CardHeader><CardTitle className="flex items-center gap-2"><BookOpenCheck className="h-5 w-5" />Tutor practice set</CardTitle><CardDescription>Questions are selected from weak topics first. Correct answers are never sent in this practice payload.</CardDescription></CardHeader><CardContent className="space-y-4">{practice.map((question, index) => <div key={question.id} className="rounded-xl border p-4"><div className="text-xs font-semibold text-muted-foreground">QUESTION {index + 1} · {question.topic_key || "General"}</div><div className="mt-2 font-medium">{question.prompt}</div>{question.choices?.length ? <div className="mt-3 grid gap-2">{question.choices.map((choice) => <div key={choice} className="rounded-lg border px-3 py-2 text-sm">{choice}</div>)}</div> : null}</div>)}</CardContent></Card>}
+      {practice.length>0 && <Card>
+        <CardHeader><CardTitle className="flex items-center gap-2"><BookOpenCheck/>Tutor practice</CardTitle>
+          <CardDescription>Practise each question once per school day. Weaker topics come first.</CardDescription></CardHeader>
+        <CardContent className="space-y-3">{practice.map(q=>
+          <Practice key={q.id} q={q} id={workspace.school.id}
+            refresh={()=>{void getMyTutor().then(setTutor).catch(e=>setError(failure(e)))}}/>)}</CardContent>
+      </Card>}
     </>}
 
     {portal?.portal === "parent" && <Card><CardHeader><CardTitle className="flex items-center gap-2"><Users className="h-5 w-5" />Parent portal</CardTitle><CardDescription>See current schoolwork, results and learning progress for linked children.</CardDescription></CardHeader><CardContent className="grid gap-4 lg:grid-cols-2">{portal.children.map((child) => <div key={child.student_id} className="rounded-xl border p-4"><div className="font-semibold">Learner {child.student_id.slice(0, 8)}</div><div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs"><div className="rounded-lg bg-muted p-2"><div className="text-lg font-bold">{child.assignments.length}</div>Assignments</div><div className="rounded-lg bg-muted p-2"><div className="text-lg font-bold">{child.results.length}</div>Results</div><div className="rounded-lg bg-muted p-2"><div className="text-lg font-bold">{child.mastery.length}</div>Topics</div></div></div>)}</CardContent></Card>}

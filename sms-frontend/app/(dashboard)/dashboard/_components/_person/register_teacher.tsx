@@ -1,5 +1,7 @@
 "use client"
 
+import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
+
 import * as React from "react"
 import { useAppDispatch, useAppSelector } from "@/store/hooks"
 import { toast } from "sonner"
@@ -17,35 +19,18 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
 
-import {
-    Command,
-    CommandEmpty,
-    CommandGroup,
-    CommandInput,
-    CommandItem,
-    CommandList,
-} from "@/components/ui/command"
-
-import {
-    Popover,
-    PopoverContent,
-    PopoverTrigger,
-} from "@/components/ui/popover"
-
-import { Check, ChevronsUpDown, Plus } from "lucide-react"
-import { cn } from "@/lib/utils"
+import { Plus } from "lucide-react"
 
 import { TeacherCreate } from "@/types/teacher"
 import { createTeacherThunk } from "@/store/features/thunks/teacherThunks"
 import { GenderEnum, UserRole } from "@/types/shared.primitive"
 
 export function TeacherRegisterDialog() {
+    const { workspace } = useSchoolWorkspace()
     const dispatch = useAppDispatch()
     const { loading } = useAppSelector((state) => state.teacher)
-    const { schools } = useAppSelector((state) => state.schools)
 
     const [open, setOpen] = React.useState(false)
-    const [schoolOpen, setSchoolOpen] = React.useState(false)
 
     const teacherForm = React.useCallback((): TeacherCreate => ({
         school_id: "",
@@ -71,13 +56,6 @@ export function TeacherRegisterDialog() {
     /* =========================
        SAFE UPDATERS
     ========================= */
-    const setTeacher = <K extends keyof TeacherCreate>(
-        key: K,
-        value: TeacherCreate[K]
-    ) => {
-        setForm((prev) => ({ ...prev, [key]: value }))
-    }
-
     const setUser = <K extends keyof TeacherCreate["user"]>(
         key: K,
         value: TeacherCreate["user"][K]
@@ -101,7 +79,6 @@ export function TeacherRegisterDialog() {
         }))
     }
 
-    const selectedSchool = schools.find((s) => s.id === form.school_id)
 
     /* =========================
        SUBMIT
@@ -109,7 +86,9 @@ export function TeacherRegisterDialog() {
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault()
 
-        const res = await dispatch(createTeacherThunk(form))
+        if (!workspace) return
+        const school_id = workspace.school.id
+        const res = await dispatch(createTeacherThunk({...form, school_id, user: {...form.user, school_id}}))
 
         if (createTeacherThunk.fulfilled.match(res)) {
             toast.success("Teacher created successfully")
@@ -123,7 +102,7 @@ export function TeacherRegisterDialog() {
         <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
                 <Button className="rounded-xl px-5">
-                    <Plus className="size-4" />
+                    <Plus className="size-4" /> Add teacher
                 </Button>
             </DialogTrigger>
 
@@ -140,52 +119,7 @@ export function TeacherRegisterDialog() {
                     <div className="space-y-2">
                         <Label>School</Label>
 
-                        <Popover open={schoolOpen} onOpenChange={setSchoolOpen}>
-                            <PopoverTrigger asChild>
-                                <Button
-                                    variant="outline"
-                                    role="combobox"
-                                    className="w-full justify-between"
-                                >
-                                    {selectedSchool
-                                        ? selectedSchool.name
-                                        : "Select school"}
-                                    <ChevronsUpDown className="ml-2 h-4 w-4 opacity-50" />
-                                </Button>
-                            </PopoverTrigger>
-
-                            <PopoverContent className="w-full p-0">
-                                <Command>
-                                    <CommandInput placeholder="Search school..." />
-                                    <CommandList>
-                                        <CommandEmpty>No school found.</CommandEmpty>
-                                        <CommandGroup>
-                                            {schools.map((school) => (
-                                                <CommandItem
-                                                    key={school.id}
-                                                    value={school.name}
-                                                    onSelect={() => {
-                                                        setTeacher("school_id", school.id)
-                                                        setUser("school_id", school.id)
-                                                        setSchoolOpen(false)
-                                                    }}
-                                                >
-                                                    <Check
-                                                        className={cn(
-                                                            "mr-2 h-4 w-4",
-                                                            form.school_id === school.id
-                                                                ? "opacity-100"
-                                                                : "opacity-0"
-                                                        )}
-                                                    />
-                                                    {school.name}
-                                                </CommandItem>
-                                            ))}
-                                        </CommandGroup>
-                                    </CommandList>
-                                </Command>
-                            </PopoverContent>
-                        </Popover>
+                        <p>{workspace?.school.name}</p>
                     </div>
 
                     {/* ================= USER INFO ================= */}

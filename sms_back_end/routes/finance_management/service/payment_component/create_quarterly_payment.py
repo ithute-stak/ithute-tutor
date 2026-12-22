@@ -56,7 +56,7 @@ def create_student_quarter_invoices(
         invoice = FeeInvoice(
             invoice_number=generate_invoice_number(db),
             student_id=student.id,
-            school_id=student.user.school_id,
+            school_id=fee_config.school_id,
             fee_plan_id=fee_plan.id,
             quarter=f"Q{i+1}",
             description=f"Quarter {i+1}",

@@ -120,4 +120,10 @@ def resolve_tutor_user(db: Session, claims: dict[str, Any]) -> User:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tutor profile is not linked to this !thute account",
         )
+    if user.role == UserRole.super_admin:
+        import os
+        bootstrap = os.getenv("TUTOR_BOOTSTRAP_AUTH_USER_ID", "").strip()
+        if claims.get("is_platform_admin") is not False and bootstrap == str(subject):
+            return user
+        raise HTTPException(status_code=403, detail="Platform access has been revoked")
     return user

@@ -42,7 +42,7 @@ export function HeroWithBurner({
                     pointer-events-none
                 "
                 style={{
-                    backgroundImage: `url(/burner.png)`,
+                    backgroundImage: "linear-gradient(130deg, #10263e, #126c75)",
                 }}
             />
 

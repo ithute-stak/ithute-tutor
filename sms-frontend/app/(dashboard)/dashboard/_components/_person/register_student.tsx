@@ -1,5 +1,7 @@
 "use client"
 
+import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
+
 import * as React from "react"
 import { format } from "date-fns"
 
@@ -50,7 +52,7 @@ import {
 
 import { generateAdmissionNumber } from "@/lib/admition_number"
 import {DialogHeroHeader} from "@/components/customUI/dialogHeader";
-import {SchoolSelectPopover} from "@/components/customUI/schoolSelectPopover";
+
 import {ClassSelectPopover} from "@/components/customUI/classSelectPopover";
 
 /* ================= TYPES ================= */
@@ -130,6 +132,7 @@ interface props {
 }
 
 export function StudentRegisterDialog({button}:props) {
+    const { workspace } = useSchoolWorkspace()
     const dispatch = useAppDispatch()
 
     const {
@@ -259,8 +262,8 @@ export function StudentRegisterDialog({button}:props) {
     ) => {
         e.preventDefault()
 
-        const payload =
-            cleanPayload(form)
+        if (!workspace) return
+        const payload = cleanPayload({...form, user: {...form.user, school_id: workspace.school.id}})
 
         const res = await dispatch(
             createStudentThunk(payload)
@@ -307,7 +310,7 @@ export function StudentRegisterDialog({button}:props) {
             {/* TRIGGER */}
             <DialogTrigger asChild>
                 {button?button:<Button className="gap-2 rounded-xl shadow-sm">
-                    <Plus className="size-4" />
+                    <Plus className="size-4" /> Add student
                 </Button>}
             </DialogTrigger>
 
@@ -330,12 +333,7 @@ export function StudentRegisterDialog({button}:props) {
                         {/* SCHOOL + CLASS */}
                         <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                             {/* SCHOOL */}
-                            <SchoolSelectPopover
-                                id={form.user.school_id??""}
-                                setId={(schoolId: string) =>
-                                    setUserField("school_id", schoolId)
-                                }
-                            />
+                            <div><Label>School</Label><p>{workspace?.school.name}</p></div>
 
                             {/* CLASS */}
                             <ClassSelectPopover

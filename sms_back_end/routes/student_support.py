@@ -11,7 +11,7 @@ from database.session import get_db
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/student-support", tags=["Student Support"])
-SUPPORT_STAFF = ("school_admin", "principal", "vice_principal", "teacher", "class_teacher", "counsellor", "nurse")
+SUPPORT_STAFF = ("school_admin", "principal", "vice_principal", "teacher", "class_teacher", "counselor", "nurse")
 HEALTH_STAFF = ("school_admin", "principal", "vice_principal", "nurse")
 
 

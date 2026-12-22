@@ -1,3 +1,4 @@
+import 'features/school/school_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'research_bloc.dart';
@@ -14,7 +15,7 @@ export 'features/research/survey_panel.dart';
 export 'features/dashboard/dashboard_page.dart';
 export 'shared/widgets/ranking_card.dart';
 
-void main() => runApp(const TutorApp());
+void main() => runApp(Uri.base.queryParameters['view'] == 'school' ? const SchoolApp() : const TutorApp());
 
 class TutorApp extends StatelessWidget {
   const TutorApp({super.key, this.autoLoad = true, this.repository});

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from database.multi_tenant_school_management.models import SchoolClass
 from database.multi_tenant_school_management.schemas.school_class import SchoolClassCreate
 from database.session import get_db
+from routes.service.capacity import occupancy
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/school-classes", tags=["School Classes"])
@@ -17,7 +18,11 @@ def assign_class(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles("school_admin", "principal", "vice_principal", "registrar")),
 ):
+    if payload.school_id != context.school_id:
+        raise HTTPException(409, "Active school changed. Refresh before assigning a class.")
     data = payload.model_dump(exclude={"school_id"})
+    if data["capacity"] < 1:
+        raise HTTPException(422, "Capacity must be positive")
     existing = (
         db.query(SchoolClass)
         .filter(
@@ -69,10 +74,12 @@ def update_capacity(
             SchoolClass.id == school_class_id,
             SchoolClass.school_id == context.school_id,
         )
-        .first()
+        .with_for_update().first()
     )
     if not school_class:
         raise HTTPException(status_code=404, detail="School class not found")
+    if capacity < occupancy(db, context.school_id, school_class.class_id):
+        raise HTTPException(409, "Capacity is below current enrolment")
     school_class.capacity = capacity
     db.commit()
     db.refresh(school_class)

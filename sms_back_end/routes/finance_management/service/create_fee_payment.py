@@ -1,392 +1,191 @@
+"""Serialize billing and receipts per school, keeping allocations and credits balanced."""
+import logging
 from decimal import Decimal
-from fastapi import HTTPException
-from sqlalchemy.orm import Session
+from uuid import uuid4
 
-from database.finace_management.models.fee_payment_allocation import FeePaymentAllocation
+from dateutil.relativedelta import relativedelta
+from fastapi import HTTPException
+from sqlalchemy import func
+
 from database.multi_tenant_school_management.models import (
-    Student,
-    Class,
-    Grade,
-    FeePlan,
-    FeeInvoice,
-    FeePayment,
-    StudentCredit,
-    SchoolFeeConfiguration
+    Class, FeeInvoice, FeePayment, FeePaymentAllocation, FeePlan, School,
+    SchoolFeeConfiguration, Student, StudentCredit, StudentEnrollment,
 )
 from database.multi_tenant_school_management.schemas.notification import NotificationRead
-from routes.finance_management.service.payment_component.create_quarterly_payment import create_student_quarter_invoices
 from routes.finance_management.service.payment_component.generate_payment_number import generate_receipt_number
-from routes.finance_management.service.payment_component.inner_components.reciept_creator import \
-    build_payment_receipt_pdf
-from sqlalchemy.exc import IntegrityError
-
+from routes.finance_management.service.payment_component.inner_components.reciept_creator import receipt_path
 from routes.service.notifications import create_notification
+from routes.workspace_access import record
+from utils.school_date import school_today
+from utils.school_pdf import document
 from ws.broadcasting.stundent_payment import student_payment_socket
 
 
-async def create_student_payment_nit(db: Session, payLoad):
-    # =====================================================
-    # 1. GET STUDENT
-    # =====================================================
-    student = db.get(Student, payLoad.student_id)
+def money(value):
+    amount = Decimal(str(value))
+    if not amount.is_finite() or amount < 0 or amount >= 10**10 or amount != amount.quantize(Decimal(".01")):
+        raise HTTPException(422, "Use non-negative amounts with at most two decimal places")
+    return amount.quantize(Decimal(".01"))
 
-    if not student:
-        raise HTTPException(404, "Student not found")
 
-    # =====================================================
-    # 2. CONFIG
-    # =====================================================
-    fee_config = (
-        db.query(SchoolFeeConfiguration)
-        .filter(SchoolFeeConfiguration.school_id == student.user.school_id)
-        .first()
-    )
+def billing_context(db, student_id):
+    sid = db.info["school_id"]
+    school = db.query(School).filter_by(id=sid).with_for_update().one()
+    enrollment = db.query(StudentEnrollment).filter_by(
+        student_id=student_id, school_id=sid, is_current=True, status="active"
+    ).with_for_update().first()
+    if not enrollment or not enrollment.class_id:
+        raise HTTPException(404, "No active class placement in this school")
+    config = db.query(SchoolFeeConfiguration).filter_by(school_id=sid).first()
+    if not config:
+        raise HTTPException(409, "Configure school fees before billing")
+    return school, config, db.get(Class, enrollment.class_id).grade_id
 
-    if not fee_config:
-        raise HTTPException(404, "Fee config not found")
 
-    # =====================================================
-    # 3. CLASS + GRADE + PLAN
-    # =====================================================
-    student_class = db.query(Class).filter(Class.id == student.class_id).first()
-    student_grade = db.query(Grade).filter(Grade.id == student_class.grade_id).first()
-
-    fee_plan = (
-        db.query(FeePlan)
-        .filter(
-            FeePlan.feeConfig_id == fee_config.id,
-            FeePlan.grade_id == student_grade.id
-        )
-        .first()
-    )
-
-    if not fee_plan:
-        raise HTTPException(404, "Fee plan not found")
-
-    # =====================================================
-    # 4. ENSURE INVOICES EXIST
-    # =====================================================
-    create_student_quarter_invoices(
-        db=db,
-        student=student,
-        fee_plan=fee_plan,
-        fee_config=fee_config
-    )
-
-    # =====================================================
-    # 5. PAYMENT AMOUNT
-    # =====================================================
-    payment_amount = Decimal(str(payLoad.amount_paid)).quantize(Decimal("0.01"))
-
-    if payment_amount <= 0:
-        raise HTTPException(400, "Invalid payment amount")
-
-    # =====================================================
-    # 6. CREATE PAYMENT RECORD
-    # =====================================================
-    payment = FeePayment(
-        student_id=student.id,
-        amount_paid=payment_amount,
-        payment_method=payLoad.payment_method or "cash",
-        reference=payLoad.reference or "manual",
-        payment_number=generate_receipt_number(db)
-    )
-
-    for _ in range(5):
-        payment.payment_number = generate_receipt_number(db)
-
-        try:
-            db.add(payment)
-            db.flush()
-            break
-        except IntegrityError:
-            db.rollback()
+def issue(db, student_id, config, grade_id):
+    plans = db.query(FeePlan).filter_by(feeConfig_id=config.id, grade_id=grade_id).all()
+    if len(plans) != 1:
+        raise HTTPException(409, "Configure exactly one fee plan for this grade")
+    plan = plans[0]
+    start, end = config.year_start, config.year_end
+    if end < start:
+        raise HTTPException(422, "Invalid fee dates")
+    if db.query(FeeInvoice).filter_by(school_id=config.school_id, student_id=student_id).filter(
+        FeeInvoice.period_start <= end, FeeInvoice.period_end >= start
+    ).first():
+        return 0
+    quarters = [money(v) for v in (plan.first_quarter, plan.second_quarter, plan.third_quarter, plan.fourth_quarter)]
+    if not sum(quarters):
+        raise HTTPException(422, "This plan has no charges")
+    frequency = config.fee_structure.value
+    if frequency == "quarterly":
+        starts = [start + relativedelta(months=i*3) for i in range(4)]
+        amounts = quarters
+    elif frequency == "annual":
+        starts, amounts = [start], [money(sum(quarters))]
     else:
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to generate unique payment number",
-        )
-
-    # =====================================================
-    # 7. GET UNPAID INVOICES
-    # =====================================================
-    invoices = (
-        db.query(FeeInvoice)
-        .filter(
-            FeeInvoice.student_id == student.id,
-            FeeInvoice.fee_plan_id == fee_plan.id,
-            FeeInvoice.balance > 0
-        )
-        .order_by(FeeInvoice.period_start.asc())
-        .all()
-    )
-
-    allocation_results = []
-    # =====================================================
-    # STEP 1: APPLY EXISTING CREDITS TO INVOICES
-    # =====================================================
-    credit_rows = (
-        db.query(StudentCredit)
-        .filter(
-            StudentCredit.student_id == student.id,
-            StudentCredit.amount > 0
-        )
-        .order_by(StudentCredit.created_at.asc())
-        .all()
-    )
-
-    for invoice in invoices:
-
-        if invoice.balance <= 0:
+        starts = [start + relativedelta(months=i) for i in range(12)]
+        if end != start + relativedelta(months=12, days=-1):
+            raise HTTPException(422, "Monthly fees require a full twelve-month billing period")
+        amounts = []
+        for amount in quarters:
+            cents, extra = divmod(int(amount*100), 3)
+            amounts.extend(Decimal(cents + (i < extra))/100 for i in range(3))
+    if starts[-1] > end:
+        raise HTTPException(422, "The configured year is too short for the fee schedule")
+    created = 0
+    for i, (first, amount) in enumerate(zip(starts, amounts)):
+        if not amount:
             continue
+        last = starts[i+1] - relativedelta(days=1) if i+1 < len(starts) else end
+        label = {"annual":"Annual", "monthly":first.strftime("%b %Y"), "quarterly":f"Q{i+1}"}[frequency]
+        db.add(FeeInvoice(student_id=student_id, school_id=config.school_id, fee_plan_id=plan.id,
+            invoice_number="INV-" + uuid4().hex[:16], academic_year=str(start.year), quarter=label,
+            description=plan.name, period_start=first, period_end=last, due_date=last,
+            amount_due=amount, amount_paid=0, balance=amount, status="unpaid"))
+        created += 1
+    db.flush()
+    return created
 
-        invoice_balance = Decimal(str(invoice.balance))
 
-        for credit in credit_rows:
+def outstanding(db, sid, student_id):
+    return db.query(FeeInvoice).filter_by(school_id=sid, student_id=student_id).filter(
+        FeeInvoice.balance > 0
+    ).order_by(FeeInvoice.period_start, FeeInvoice.id).with_for_update().all()
 
-            if credit.amount <= 0:
-                continue
 
-            apply_amount = min(
-                Decimal(str(credit.amount)),
-                invoice_balance
-            )
-
-            # APPLY CREDIT TO INVOICE
-            invoice.amount_paid = (
-                    Decimal(str(invoice.amount_paid))
-                    + apply_amount
-            )
-
-            invoice.balance = (
-                    invoice_balance
-                    - apply_amount
-            )
-
-            invoice.status = (
-                "paid"
-                if invoice.balance == 0
-                else "partial"
-            )
-
-            # REDUCE CREDIT
-            credit.amount = (
-                    Decimal(str(credit.amount))
-                    - apply_amount
-            )
-
-            invoice_balance = Decimal(str(invoice.balance))
-
-            db.add(invoice)
-            db.add(credit)
-
-            allocation_results.append({
-                "type": "credit",
-                "quarter": invoice.quarter,
-                "allocated": str(apply_amount),
-                "balance": str(invoice.balance),
-                "status": invoice.status
-            })
-
-            if invoice.balance == 0:
-                break
-
-    # =====================================================
-    # STEP 2: APPLY CASH PAYMENT
-    # =====================================================
-    remaining_payment = payment_amount
-
-    for invoice in invoices:
-
-        if remaining_payment <= 0:
-            break
-
-        balance = Decimal(str(invoice.balance))
-
-        if balance <= 0:
+def allocate(db, invoices, payment_id, amount, kind, partial=True):
+    applied = []
+    for inv in invoices:
+        if not inv.balance or amount <= 0:
             continue
+        if not partial and amount < inv.balance:
+            raise HTTPException(422, "This school requires full invoice payments")
+        used = min(amount, inv.balance)
+        inv.amount_paid += used
+        inv.balance -= used
+        inv.status = "partial" if inv.balance else "paid"
+        amount -= used
+        db.add(FeePaymentAllocation(payment_id=payment_id, invoice_id=inv.id, amount_allocated=used))
+        applied.append(dict(type=kind, quarter=inv.quarter, invoice=inv.invoice_number,
+                            allocated=str(used), balance=str(inv.balance), status=inv.status))
+    return amount, applied
 
-        allocated = min(balance, remaining_payment)
 
-        # -----------------------------
-        # UPDATE INVOICE
-        # -----------------------------
-        invoice.amount_paid = (
-                Decimal(str(invoice.amount_paid))
-                + allocated
-        )
+def apply_credit(db, sid, student_id, invoices):
+    allocations = []
+    credits = db.query(StudentCredit).join(FeePayment).filter(
+        StudentCredit.student_id == student_id, FeePayment.school_id == sid,
+        FeePayment.student_id == student_id, StudentCredit.amount > 0
+    ).order_by(StudentCredit.created_at, StudentCredit.id).with_for_update().all()
+    for credit in credits:
+        credit.amount, used = allocate(db, invoices, credit.source_payment_id, credit.amount, "credit")
+        allocations.extend(used)
+    return allocations
 
-        invoice.balance = balance - allocated
 
-        invoice.status = (
-            "paid"
-            if invoice.balance == 0
-            else "partial"
-        )
-
-        db.add(invoice)
-
-        # -----------------------------
-        # CREATE ALLOCATION RECORD
-        # -----------------------------
-        allocation = FeePaymentAllocation(
-            payment_id=payment.id,
-            invoice_id=invoice.id,
-            amount_allocated=allocated
-        )
-
-        db.add(allocation)
-
-        # -----------------------------
-        # RESPONSE DATA
-        # -----------------------------
-        allocation_results.append({
-            "type": "cash",
-            "invoice": invoice.invoice_number,
-            "quarter": invoice.quarter,
-            "allocated": str(allocated),
-            "balance": str(invoice.balance),
-            "status": invoice.status
-        })
-
-        remaining_payment -= allocated
-
-    # =====================================================
-    # 9. CREATE CREDIT (DYNAMIC)
-    # =====================================================
-    remaining_payment = remaining_payment.quantize(
-        Decimal("0.01")
-    )
-
-    if remaining_payment > 0:
-        new_credit = StudentCredit(
-            student_id=student.id,
-            source_payment_id=payment.id,
-            amount=remaining_payment,
-            academic_year=f"{fee_config.year_start.year}/{fee_config.year_end.year}"
-        )
-
-        db.add(new_credit)
-    # =====================================================
-    # 10. COMMIT
-    # =====================================================
+async def create_student_payment_nit(db, payLoad):
+    learner = payLoad.student_id
+    school, config, grade = billing_context(db, learner)
+    sid = school.id
+    amount = money(payLoad.amount_paid)
+    ref = payLoad.reference.strip()
+    method = payLoad.payment_method.strip()
+    if not amount or not ref or not method:
+        raise HTTPException(422, "Enter a positive payment, method and unique reference")
+    if db.query(FeePayment).filter_by(school_id=sid).filter(
+        func.lower(func.trim(FeePayment.reference)) == ref.lower()
+    ).first():
+        raise HTTPException(409, "This payment reference is already recorded")
+    if not outstanding(db, sid, learner):
+        issue(db, learner, config, grade)
+    invoices = outstanding(db, sid, learner)
+    credits = apply_credit(db, sid, learner, invoices)
+    if not config.allow_late_payments and any(
+        i.balance and i.due_date and i.due_date < school_today(db, sid) for i in invoices
+    ):
+        raise HTTPException(409, "Late payments are disabled for this school")
+    payment = FeePayment(school_id=sid, student_id=learner, amount_paid=amount, reference=ref,
+                         payment_method=method, payment_number=generate_receipt_number(db))
+    db.add(payment)
+    db.flush()
+    remaining, applied = allocate(db, invoices, payment.id, amount, "payment", config.allow_partial_payments)
+    if remaining:
+        db.add(StudentCredit(student_id=learner, source_payment_id=payment.id,
+                             amount=remaining, academic_year=str(config.year_start.year)))
+    total = sum((inv.balance for inv in invoices), Decimal("0.00"))
+    student = db.get(Student, learner)
+    person = student.user.person
+    name = f"{person.first_name} {person.last_name}" if person else student.admission_number
+    lines = [(name, student.admission_number), ("Reference", ref[:28]), ("Method", method[:25]),
+             ("Received", f"{school.currency} {amount:,.2f}")]
+    lines.extend((row["invoice"], row["allocated"]) for row in applied)
+    lines.extend([("New credit", f"{remaining:,.2f}"), ("Outstanding", f"{total:,.2f}")])
+    pdf = document(school, "Fee receipt", f"{payment.payment_number} / {school_today(db,sid)}",
+                   lines, payment.payment_number)
+    path = receipt_path(sid, payment.id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record(db, sid, db.info["actor"], "finance.receipt", {"payment":str(payment.id)}, learner)
+    path.write_bytes(pdf.body)
     db.commit()
-    db.refresh(payment)
-
-    total_allocated = sum(
-        Decimal(a["allocated"])
-        for a in allocation_results
-    )
-
-    total_balance = sum(
-        Decimal(str(inv.balance))
-        for inv in invoices
-    )
-
-    fully_paid_count = len([
-        a for a in allocation_results
-        if a["status"] == "paid"
-    ])
-
-    partial_count = len([
-        a for a in allocation_results
-        if a["status"] == "partial"
-    ])
-
-    # =====================================================
-    # 16. BUILD RECEIPT
-    # =====================================================
-    receipt = build_payment_receipt_pdf(
-        student=student,
-        payment=payment,
-        allocation_results=allocation_results,
-        remaining_credit=remaining_payment,
-        total_balance=total_balance
-    )
-
-    # =====================================================
-    # 11. RESPONSE
-    # =====================================================
-    response = {
-            "message": "Payment processed successfully",
-
-            # =========================
-            # PAYMENT SUMMARY
-            # =========================
-            "payment": {
-                "payment_id": str(payment.id),
-                "student_id": str(student.id),
-                "amount_paid": str(payment_amount),
-                "payment_method": payment.payment_method,
-                "reference": payment.reference,
-                "created_at": payment.created_at.isoformat() if payment.created_at else None
-            },
-
-            # =========================
-            # ALLOCATION SUMMARY
-            # =========================
-            "allocation_summary": {
-                "total_allocated": str(
-                    sum(Decimal(a["allocated"]) for a in allocation_results)
-                ),
-                "total_invoices_affected": len(allocation_results),
-                "fully_paid_invoices": len([
-                    a for a in allocation_results if a["status"] == "paid"
-                ]),
-                "partially_paid_invoices": len([
-                    a for a in allocation_results if a["status"] == "partial"
-                ])
-            },
-
-            # =========================
-            # DETAILED ALLOCATIONS
-            # =========================
-            "allocations": allocation_results,
-
-            # =========================
-            # CREDIT INFO
-            # =========================
-            "credit": {
-                "remaining_credit": str(remaining_payment),
-                "credit_created": remaining_payment > 0
-            },
-
-            # =========================
-            # STUDENT FINANCIAL SNAPSHOT
-            # =========================
-            "student_snapshot": {
-                "student_id": str(student.id),
-                "total_outstanding_after_payment": str(
-                    sum(
-                        Decimal(str(inv.balance))
-                        for inv in invoices
-                    )
-                ),
-                "status": (
-                    "fully_paid"
-                    if sum(Decimal(str(inv.balance)) for inv in invoices) == 0
-                    else "partial"
-                )
-            },
-            # RECEIPT
-            "receipt": receipt
-        }
-
-    notification = create_notification(
-        db=db,
-        channel='finance',
-        title="Payment Received",
-        message=f"M{float(str(payment_amount)):.2f} payment received. Paying for Student: {student.admission_number}.",
-        event="PAYMENT_COMPLETED",
-    )
-
-    notification_data = NotificationRead.model_validate(
-        notification
-    ).model_dump()
-
-    await student_payment_socket(
-        notification = notification_data,
-        data= response
-    )
-
+    response = dict(message="Payment processed successfully",
+        payment=dict(payment_id=str(payment.id), student_id=str(learner), amount_paid=str(amount),
+                     payment_method=method, reference=ref, created_at=payment.created_at.isoformat()),
+        allocation_summary=dict(total_allocated=str(amount-remaining), total_invoices_affected=len(applied),
+            fully_paid_invoices=sum(a["status"] == "paid" for a in applied),
+            partially_paid_invoices=sum(a["status"] == "partial" for a in applied)),
+        allocations=applied, prior_credit_allocations=credits,
+        credit=dict(remaining_credit=str(remaining), credit_created=remaining > 0),
+        student_snapshot=dict(student_id=str(learner), total_outstanding_after_payment=str(total),
+                              status="partial" if total else "fully_paid"),
+        receipt=dict(receipt_number=payment.payment_number, receipt_sequence=payment.payment_number,
+                     academic_year=str(config.year_start.year),
+                     receipt_file=f"/api/student-fee-payments/{payment.id}/receipt"))
+    try:
+        notice = create_notification(db, "finance", "Payment received", payment.payment_number,
+                                     "PAYMENT_COMPLETED", school_id=sid)
+        await student_payment_socket(notification=NotificationRead.model_validate(notice).model_dump(), data=response)
+    except Exception:
+        logging.exception("Notification failed after receipt was committed")
+        db.rollback()
     return response

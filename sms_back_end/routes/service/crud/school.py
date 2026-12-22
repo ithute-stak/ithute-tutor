@@ -11,7 +11,7 @@ from database.multi_tenant_school_management.schemas.school import SchoolCreate,
 def create_school(db: Session, data: SchoolCreate) -> School:
     payload = data.model_dump()
 
-    for field_name in ("school_code", "registration_number", "slug"):
+    for field_name in ("name", "school_code", "registration_number", "slug"):
         value = payload.get(field_name)
         if not value:
             continue

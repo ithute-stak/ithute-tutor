@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import Notification, User
@@ -17,12 +17,12 @@ _ADMIN_ROLES = {"school_admin", "principal", "vice_principal", "super_admin"}
 def _visible_notifications(db: Session, current_user: User, context: SchoolContext):
     query = db.query(Notification).filter(Notification.school_id == context.school_id)
     if context.is_platform_admin or context.role in _ADMIN_ROLES:
-        return query
+        return query.filter(or_(Notification.user_id == current_user.id, Notification.user_id.is_(None)))
 
     return query.filter(
         or_(
             Notification.user_id == current_user.id,
-            Notification.channel == current_user.channel,
+            and_(Notification.user_id.is_(None), Notification.channel == current_user.channel),
         )
     )
 
@@ -42,7 +42,7 @@ def mark_all_notifications_read(
     current_user: User = Depends(get_current_user),
     context: SchoolContext = Depends(get_school_context),
 ):
-    notifications = _visible_notifications(db, current_user, context).filter(Notification.is_read.is_(False)).all()
+    notifications = _visible_notifications(db, current_user, context).filter(Notification.user_id == current_user.id).filter(Notification.is_read.is_(False)).all()
     for notification in notifications:
         notification.is_read = True
     db.commit()
@@ -55,7 +55,7 @@ def clear_notifications(
     current_user: User = Depends(get_current_user),
     context: SchoolContext = Depends(get_school_context),
 ):
-    notifications = _visible_notifications(db, current_user, context).all()
+    notifications = _visible_notifications(db, current_user, context).filter(Notification.user_id == current_user.id).all()
     count = len(notifications)
     for notification in notifications:
         db.delete(notification)
@@ -70,7 +70,7 @@ def mark_notification_read(
     current_user: User = Depends(get_current_user),
     context: SchoolContext = Depends(get_school_context),
 ):
-    notification = _visible_notifications(db, current_user, context).filter(Notification.id == notification_id).first()
+    notification = _visible_notifications(db, current_user, context).filter(Notification.user_id == current_user.id).filter(Notification.id == notification_id).first()
     if not notification:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     notification.is_read = True
@@ -99,7 +99,7 @@ def delete_notification(
     current_user: User = Depends(get_current_user),
     context: SchoolContext = Depends(get_school_context),
 ):
-    notification = _visible_notifications(db, current_user, context).filter(Notification.id == notification_id).first()
+    notification = _visible_notifications(db, current_user, context).filter(Notification.user_id == current_user.id).filter(Notification.id == notification_id).first()
     if not notification:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     db.delete(notification)

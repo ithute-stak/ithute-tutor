@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
-from decimal import Decimal
+from sqlalchemy.exc import IntegrityError
+from routes.workspace_access import record
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,11 +15,15 @@ from database.multi_tenant_school_management.models.tutor_completion import (
     TransportAssignment,
     TransportRoute,
 )
+from database.multi_tenant_school_management.models import StudentEnrollment, Student, Person
 from database.session import get_db
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/operations", tags=["School Operations"])
-MANAGERS = ("school_admin", "principal", "vice_principal", "registrar", "librarian", "transport_manager", "asset_manager")
+MANAGERS = ("school_admin", "principal", "vice_principal", "registrar")
+LIBRARY = (*MANAGERS, "librarian")
+TRANSPORT = (*MANAGERS, "transport_manager")
+INVENTORY = (*MANAGERS, "procurement_officer", "store_keeper")
 
 
 class CalendarCreate(BaseModel):
@@ -84,16 +89,23 @@ def books(db: Session = Depends(get_db), context: SchoolContext = Depends(get_sc
 
 
 @router.post("/library/books")
-def add_book(payload: BookCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def add_book(payload: BookCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*LIBRARY))):
     book = LibraryBook(school_id=context.school_id, copies_available=payload.copies_total, **payload.model_dump())
     db.add(book); db.commit(); db.refresh(book); return book
 
 
 @router.post("/library/loans")
-def borrow_book(payload: LoanCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def borrow_book(payload: LoanCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*LIBRARY))):
+    if not db.query(StudentEnrollment).filter_by(student_id=payload.student_id, school_id=context.school_id, is_current=True,status="active").with_for_update().first():
+        raise HTTPException(404, "Student not enrolled in this school")
     book = db.query(LibraryBook).filter(LibraryBook.id == payload.book_id, LibraryBook.school_id == context.school_id).with_for_update().first()
     if not book or book.copies_available <= 0:
         raise HTTPException(status_code=409, detail="book is not available")
+    if payload.due_at.tzinfo is None or payload.due_at <= datetime.now(timezone.utc):
+        raise HTTPException(422, "Select a future return date with a time zone")
+    if db.query(LibraryLoan).filter_by(school_id=context.school_id, student_id=payload.student_id,
+                                      book_id=book.id, returned_at=None).first():
+        raise HTTPException(409, "This learner already has this book")
     book.copies_available -= 1
     loan = LibraryLoan(
         school_id=context.school_id,
@@ -106,12 +118,12 @@ def borrow_book(payload: LoanCreate, db: Session = Depends(get_db), context: Sch
 
 
 @router.put("/library/loans/{loan_id}/return")
-def return_book(loan_id: UUID, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def return_book(loan_id: UUID, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*LIBRARY))):
     loan = db.query(LibraryLoan).filter(LibraryLoan.id == loan_id, LibraryLoan.school_id == context.school_id).with_for_update().first()
     if not loan:
         raise HTTPException(status_code=404, detail="loan not found")
     if loan.returned_at is None:
-        book = db.get(LibraryBook, loan.book_id)
+        book = db.query(LibraryBook).filter_by(id=loan.book_id, school_id=context.school_id).with_for_update().one()
         loan.returned_at = datetime.now(timezone.utc)
         loan.status = "returned"
         if book:
@@ -120,28 +132,97 @@ def return_book(loan_id: UUID, db: Session = Depends(get_db), context: SchoolCon
 
 
 @router.get("/transport/routes")
-def routes(db: Session = Depends(get_db), context: SchoolContext = Depends(get_school_context)):
+def routes(db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*TRANSPORT))):
     return db.query(TransportRoute).filter(TransportRoute.school_id == context.school_id, TransportRoute.is_active.is_(True)).all()
 
 
 @router.post("/transport/routes")
-def add_route(payload: RouteCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def add_route(payload: RouteCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*TRANSPORT))):
     route = TransportRoute(school_id=context.school_id, **payload.model_dump())
     db.add(route); db.commit(); db.refresh(route); return route
 
 
 @router.post("/transport/assignments")
-def assign_transport(payload: TransportAssign, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
-    item = TransportAssignment(school_id=context.school_id, **payload.model_dump())
+def assign_transport(payload: TransportAssign, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*TRANSPORT))):
+    if not db.query(StudentEnrollment).filter_by(student_id=payload.student_id, school_id=context.school_id, is_current=True,status="active").with_for_update().first():
+        raise HTTPException(404, "Student not enrolled in this school")
+    if not db.query(TransportRoute).filter_by(id=payload.route_id, school_id=context.school_id, is_active=True).first():
+        raise HTTPException(404, "Transport route not found")
+    item = db.query(TransportAssignment).filter_by(school_id=context.school_id,route_id=payload.route_id,
+                                                  student_id=payload.student_id).with_for_update().first()
+    if item:
+        if item.is_active:
+            raise HTTPException(409, "Learner already on this route")
+        item.is_active = True
+        item.pickup_stop, item.dropoff_stop = payload.pickup_stop, payload.dropoff_stop
+    else:
+        item = TransportAssignment(school_id=context.school_id, **payload.model_dump())
     db.add(item); db.commit(); db.refresh(item); return item
 
 
 @router.get("/assets")
-def assets(db: Session = Depends(get_db), context: SchoolContext = Depends(get_school_context)):
+def assets(db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*INVENTORY))):
     return db.query(InventoryAsset).filter(InventoryAsset.school_id == context.school_id).order_by(InventoryAsset.name.asc()).all()
 
 
 @router.post("/assets")
-def add_asset(payload: AssetCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def add_asset(payload: AssetCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*INVENTORY))):
     asset = InventoryAsset(school_id=context.school_id, **payload.model_dump())
-    db.add(asset); db.commit(); db.refresh(asset); return asset
+    db.add(asset)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Check the asset code for duplicates") from exc
+    db.refresh(asset)
+    return asset
+
+
+@router.get("/learners")
+def learners(db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*LIBRARY,*TRANSPORT))):
+    rows = db.query(Student,Person).join(Person,Person.id==Student.id).join(
+        StudentEnrollment,StudentEnrollment.student_id==Student.id).filter(
+        StudentEnrollment.school_id==context.school_id,StudentEnrollment.status=="active",
+        StudentEnrollment.is_current.is_(True)).order_by(Person.last_name)
+    return [dict(id=s.id,name=f"{p.first_name} {p.last_name} · {s.admission_number}") for s,p in rows]
+
+
+@router.get("/library/loans")
+def loans(db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*LIBRARY))):
+    return db.query(LibraryLoan).filter_by(school_id=context.school_id,returned_at=None).order_by(LibraryLoan.due_at).all()
+
+
+@router.get("/transport/assignments")
+def passengers(db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*TRANSPORT))):
+    return db.query(TransportAssignment).filter_by(school_id=context.school_id,is_active=True).all()
+
+
+@router.delete("/transport/assignments/{item_id}")
+def remove_passenger(item_id: UUID, db: Session = Depends(get_db),
+                     context: SchoolContext = Depends(require_school_roles(*TRANSPORT))):
+    item = db.query(TransportAssignment).filter_by(school_id=context.school_id,id=item_id).with_for_update().first()
+    if not item:
+        raise HTTPException(404, "Assignment not found")
+    item.is_active = False
+    db.commit()
+    return {"removed":True}
+
+
+class StockCount(BaseModel):
+    expected: int = Field(ge=0)
+    quantity: int = Field(ge=0)
+    reason: str = Field(min_length=3,max_length=200)
+
+
+@router.put("/assets/{item_id}/count")
+def count_asset(item_id: UUID, payload: StockCount, db: Session = Depends(get_db),
+                context: SchoolContext = Depends(require_school_roles(*INVENTORY))):
+    item = db.query(InventoryAsset).filter_by(school_id=context.school_id,id=item_id).with_for_update().first()
+    if not item:
+        raise HTTPException(404, "Asset not found")
+    if item.quantity != payload.expected:
+        raise HTTPException(409, "Stock count changed. Refresh and check the current quantity.")
+    item.quantity = payload.quantity
+    record(db,context.school_id,context.user_id,"asset.count",{"asset":str(item.id),**payload.model_dump()})
+    db.commit()
+    return {"quantity":item.quantity}

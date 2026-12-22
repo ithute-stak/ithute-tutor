@@ -1,0 +1,921 @@
+"""Run only on an explicitly selected disposable, migrated PostgreSQL database."""
+import asyncio
+import os
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import ProgrammingError
+from starlette.requests import Request
+
+from database.session import SessionLocal
+from database.multi_tenant_school_management.models import School, SchoolMembership, User
+from routes.service.layer.school import get_school_service, get_schools_service
+from utils.school_context import get_school_context, require_school_roles
+
+
+@pytest.fixture
+def workspace():
+    url = os.getenv("TUTOR_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires disposable Tutor database")
+    engine = create_engine(url, pool_size=1, max_overflow=0)
+    role = "tutor_test_" + uuid4().hex
+    with engine.connect() as conn:
+        tx = conn.begin()
+        try:
+            conn.execute(text(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS"))
+            conn.execute(text(f"GRANT USAGE ON SCHEMA public TO {role}"))
+            conn.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}"))
+            with SessionLocal(bind=conn, join_transaction_mode="create_savepoint") as db:
+                schools = [School(name=str(uuid4()), category="primary_school") for _ in range(2)]
+                db.add_all(schools)
+                db.flush()
+                user = User(username="Test", email=f"{uuid4()}@example.org", role="teacher",
+                            school_id=schools[0].id)
+                db.add(user)
+                db.flush()
+                links = [SchoolMembership(user_id=user.id, school_id=s.id, role=r)
+                         for s, r in zip(schools, ("teacher", "school_admin"))]
+                db.add_all(links)
+                db.flush()
+                conn.execute(text(f"SET LOCAL ROLE {role}"))
+                from database.session import bind_actor
+                bind_actor(db, user.id)
+                yield db, user, schools, links
+        finally:
+            tx.rollback()
+    engine.dispose()
+
+
+def select_school(db, user, school=None):
+    headers = [] if school is None else [(b"x-school-id", str(school.id).encode())]
+    request = Request({"type": "http", "headers": headers})
+    return asyncio.run(get_school_context(request, db, user))
+
+
+def test_inactive_membership_cannot_use_profile_default(workspace):
+    db, user, (a, b), links = workspace
+    db.execute(text("SELECT set_config('app.tutor_school_id', :school, true)"), {"school": str(a.id)})
+    links[0].is_active = False
+    db.flush()
+    with pytest.raises(HTTPException) as denied:
+        select_school(db, user, a)
+    assert denied.value.status_code == 403
+    with pytest.raises(PermissionError):
+        get_school_service(db, a.id, user)
+    assert get_schools_service(db, user) == [b]
+    assert select_school(db, user).school_id == b.id
+
+
+def test_suspended_school_and_role_permissions(workspace):
+    db, user, (a, b), links = workspace
+    with pytest.raises(HTTPException) as ambiguous:
+        select_school(db, user)
+    assert ambiguous.value.status_code == 409
+    b.is_active = False
+    db.flush()
+    with pytest.raises(HTTPException) as suspended:
+        select_school(db, user, b)
+    assert suspended.value.status_code == 404
+    context = select_school(db, user)
+    assert context.school_id == a.id
+    with pytest.raises(HTTPException) as denied:
+        require_school_roles("school_admin")(context)
+    assert denied.value.status_code == 403
+
+
+def test_calendar_rls_without_context_and_cross_school_writes(workspace):
+    db, user, (a, b), _ = workspace
+    insert = text("""INSERT INTO school_calendar_events
+        (id, school_id, title, category, starts_at, audience)
+        VALUES (:id, :school, 'Test', 'school', now(), 'all')""")
+    for school in (a, b):
+        db.execute(text("SELECT set_config('app.tutor_school_id', :value, true)"),
+                   {"value": str(school.id)})
+        db.execute(insert, {"id": uuid4(), "school": school.id})
+    db.execute(text("SELECT set_config('app.tutor_school_id', '', true)"))
+    rows = text("SELECT school_id FROM school_calendar_events")
+    assert not db.scalars(rows).all()
+    select_school(db, user, a)
+    assert db.scalars(rows).all() == [a.id]
+    assert db.execute(text("DELETE FROM school_calendar_events WHERE school_id=:b"),
+                      {"b": b.id}).rowcount == 0
+    with pytest.raises(ProgrammingError) as blocked, db.begin_nested():
+        db.execute(insert, {"id": uuid4(), "school": b.id})
+    assert getattr(blocked.value.orig, "sqlstate", None) == "42501" or blocked.value.orig.pgcode == "42501"
+    with pytest.raises(ProgrammingError), db.begin_nested():
+        db.execute(text("UPDATE school_calendar_events SET school_id=:b"), {"b": b.id})
+
+
+def test_connection_return_clears_context_and_commit_restores_it():
+    url = os.getenv("TUTOR_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires disposable Tutor database")
+    from database.session import bind_school
+
+    engine = create_engine(url, pool_size=1, max_overflow=0)
+    key = uuid4()
+    setting = text("SELECT nullif(current_setting('app.tutor_school_id', true), '')")
+    with SessionLocal(bind=engine) as db:
+        bind_school(db, key)
+        db.commit()
+        assert db.scalar(setting) == str(key)
+        db.rollback()
+        assert db.scalar(setting) == str(key)
+        with pytest.raises(RuntimeError):
+            bind_school(db, uuid4())
+    with SessionLocal(bind=engine) as other:
+        assert other.scalar(setting) is None
+    engine.dispose()
+
+
+def test_all_user_roles_are_available(workspace):
+    from database.multi_tenant_school_management.schemas.user import UserRole
+    db, *_ = workspace
+    available = db.scalars(text("SELECT unnest(enum_range(NULL::userrole))::text"))
+    assert {role.value for role in UserRole} <= set(available)
+
+
+@pytest.mark.parametrize("path,role,expected", [
+    ("/student-attendance/", "parent", 403),
+    ("/student-attendance/", "teacher", 200),
+    ("/student-fee-payments/", "student", 403),
+    ("/student-fee-payments/", "cashier", 200),
+    ("/fee-invoices/", "teacher", 403),
+    ("/fee-invoices/", "bursar", 200),
+    ("/principals/", "teacher", 403),
+    ("/vice-principals/", "teacher", 403),
+    ("/principals/", "school_admin", 200),
+    ("/vice-principals/", "school_admin", 200),
+])
+def test_school_register_permissions(workspace, path, role, expected):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from routes import student_attendance
+    from routes.finance_management import feeInvoice, feePayment
+    from routes.finance_management.employee_managemen import school_principal, school_vice_principal
+    from utils.auth.tokens import get_current_user
+
+    db, user, (a, b), links = workspace
+    db.execute(text("SELECT set_config('app.tutor_school_id', :school, true)"), {"school": str(a.id)})
+    links[0].role = role
+    db.flush()
+    app = FastAPI()
+    for module in (student_attendance, feeInvoice, feePayment, school_principal, school_vice_principal):
+        app.include_router(module.router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user
+    with TestClient(app) as client:
+        response = client.get(path, headers={"X-School-ID": str(a.id)})
+        assert response.status_code == expected
+        if expected == 200:
+            assert response.json() == []
+
+
+def test_independent_school_onboarding_and_suspension(workspace):
+    from database.multi_tenant_school_management.schemas.school import SchoolCreate, SchoolUpdate
+    from routes.service.layer.school import create_school_service, update_school_service
+
+    db, _, _, _ = workspace
+    owners = [User(username="Owner", email=f"{uuid4()}@example.org", role="school_admin")
+              for _ in range(2)]
+    platform = User(username="Platform", email=f"{uuid4()}@example.org", role="super_admin")
+    db.add_all([*owners, platform])
+    db.flush()
+    a, b = [create_school_service(db, SchoolCreate(name=f"School {uuid4()}",
+                                                   category="primary_school"), owner)
+            for owner in owners]
+    from database.session import bind_actor
+    def as_owner(owner):
+        db.info.pop("actor", None)
+        bind_actor(db, owner.id)
+    as_owner(owners[0])
+    assert get_schools_service(db, owners[0]) == [a]
+    as_owner(owners[1])
+    assert get_schools_service(db, owners[1]) == [b]
+    assert not a.is_registered and not b.is_registered
+    as_owner(owners[0])
+    with pytest.raises(PermissionError):
+        update_school_service(db, b.id, SchoolUpdate(name="Wrong school"), owners[0])
+    with pytest.raises(PermissionError):
+        update_school_service(db, a.id, SchoolUpdate(is_registered=True), owners[0])
+    update_school_service(db, a.id, SchoolUpdate(is_active=False), platform)
+    assert not get_schools_service(db, owners[0])
+    with pytest.raises(HTTPException) as denied:
+        select_school(db, owners[0])
+    assert denied.value.status_code == 403
+    as_owner(owners[1])
+    assert select_school(db, owners[1], b).role == "school_admin"
+
+
+def test_real_transfer_preserves_finance_and_attendance(workspace):
+    from datetime import date
+    from uuid import UUID
+    from database.multi_tenant_school_management.models import (
+        Class, Grade, SchoolClass, Student, StudentAttendance, StudentEnrollment, FeePayment, Person,
+    )
+    from database.session import bind_school
+    from routes import student_transfers as transfers
+    from utils.school_context import SchoolContext
+
+    db, user, (a, b), _ = workspace
+    source, destination, actor = a.id, b.id, user.id
+    bind_school(db, source)
+    user_id = uuid4()
+    db.add(User(id=user_id, username="Learner", email=f"{user_id}@example.org",
+                role="student", school_id=source))
+    db.flush()
+    db.add(SchoolMembership(school_id=source, user_id=user_id, role="student"))
+    db.flush()
+    db.add(Person(id=user_id, first_name="Test", last_name="Learner", gender="female",
+                  date_of_birth=date(2010, 1, 1), nationality="Mosotho"))
+    db.add(Student(id=user_id, admission_number=uuid4().hex[:10]))
+    grade = Grade(name=uuid4().hex[:10])
+    db.add(grade)
+    db.flush()
+    classroom = Class(name=uuid4().hex[:10], grade_id=grade.id)
+    db.add(classroom)
+    db.flush()
+    class_id = classroom.id
+    db.add(StudentEnrollment(school_id=source, student_id=user_id, start_date=date.today()))
+    db.add(StudentAttendance(school_id=source, student_id=user_id, attendance_date=date.today()))
+    db.add(FeePayment(school_id=source, student_id=user_id, amount_paid=100,
+                      payment_number=uuid4().hex[:14]))
+    db.flush()
+    issuing = SchoolContext(source, "registrar", actor)
+    release = transfers.issue_transfer_code(user_id, transfers.TransferIssue(
+        consent_confirmed=True, transfer_reason="Relocation"), db, issuing)
+    transfer_id = UUID(release["transfer_id"])
+    connection = db.get_bind()
+    db.close()
+    with SessionLocal(bind=connection, join_transaction_mode="create_savepoint") as receiving:
+        bind_school(receiving, destination)
+        ctx = SchoolContext(destination, "school_admin", actor)
+        receiving.add(SchoolClass(school_id=destination, class_id=class_id, capacity=30))
+        receiving.flush()
+        assert receiving.get(Student, user_id) is None
+        assert receiving.get(Person, user_id) is None
+        assert receiving.query(StudentAttendance).count() == 0
+        assert receiving.query(FeePayment).count() == 0
+        transfers.claim_transfer(transfers.TransferClaim(code=release["code"]), receiving, ctx)
+        packet = transfers.review_transfer_packet(transfer_id, receiving, ctx)
+        assert packet["attendance_summary"]["records_reviewed"] == 1
+        assert receiving.query(FeePayment).count() == 0
+        transfers.accept_transfer(transfer_id, transfers.TransferAccept(
+            class_id=class_id, records_verified=True), receiving, ctx)
+        assert receiving.query(StudentEnrollment).filter_by(is_current=True).one().school_id == destination
+        assert receiving.query(FeePayment).count() == 0
+        records = transfers.transferred_learner_records(transfer_id, receiving, ctx)
+        assert records["attendance"][0]["school_id"] == str(source)
+        assert receiving.query(FeePayment).count() == 0
+    with SessionLocal(bind=connection, join_transaction_mode="create_savepoint") as original:
+        bind_school(original, source)
+        assert original.query(FeePayment).one().amount_paid == 100
+        assert not original.query(StudentEnrollment).one().is_current
+        assert not original.query(SchoolMembership).filter_by(user_id=user_id).one().is_active
+
+
+def test_access_guardrails_and_audit(workspace):
+    from routes.workspace_access import AccessAction, change_access, directory, guard_admin
+    db, user, (a, b), links = workspace
+    ctx = select_school(db, user, b)
+    target = User(username="Staff", email=f"{uuid4()}@example.org", role="teacher", school_id=b.id)
+    db.add(target)
+    db.flush()
+    membership = SchoolMembership(user_id=target.id, school_id=b.id, role="teacher")
+    db.add(membership)
+    db.flush()
+    action = AccessAction(role="registrar", active=False, expected_active=True,
+                          expected_role="teacher", reason="Job change")
+    with pytest.raises(HTTPException, match="administrator"):
+        guard_admin(db, links[1])
+    with pytest.raises(HTTPException, match="Protected"):
+        change_access(links[1].id, action, db, ctx)
+    with pytest.raises(HTTPException, match="Membership not found"):
+        change_access(links[0].id, action, db, ctx)
+    with pytest.raises(HTTPException, match="Only school staff"):
+        change_access(membership.id, AccessAction(**{**action.model_dump(), "role":"super_admin"}), db, ctx)
+    assert change_access(membership.id, action, db, ctx)["active"] is False
+    with pytest.raises(HTTPException, match="Access changed"):
+        change_access(membership.id, action, db, ctx)
+    changes = directory(db, ctx)["history"]
+    assert len(changes) == 1 and changes[0]["subject_id"] == target.id
+    assert changes[0]["details"]["reason"] == "Job change"
+
+
+def test_platform_status_api_and_audit(workspace):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.workspace_access import router
+    from database.session import get_db
+    from utils.auth.tokens import get_current_user
+    db, user, (a, b), _ = workspace
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user
+    base = f"/platform/schools/{a.id}"
+    data = dict(active=False, verified=True, expected_active=True, expected_verified=False,
+                reason="Registration confirmed, pending opening")
+    with TestClient(app) as client:
+        assert client.get("/platform/schools").status_code == 403
+        assert client.patch(base, json=data).status_code == 403
+        user.role = "super_admin"
+        db.flush()
+        assert client.get("/platform/schools").status_code == 200
+        assert client.patch(base, json=data).json()["active"] is False
+        assert client.patch(base, json=data).status_code == 409
+        changes = client.get(base + "/history").json()
+        assert changes[0]["details"]["reason"] == data["reason"]
+        assert b.is_active
+
+
+def test_websocket_sends_only_to_authorized_workspace():
+    from unittest.mock import AsyncMock
+    from utils.convex import current_school_id
+    from utils.school_context import SchoolContext
+    from ws.connection_manager import ConnectionManager
+    manager = ConnectionManager()
+    a, b = uuid4(), uuid4()
+    allowed, other, unauthorized = AsyncMock(), AsyncMock(), AsyncMock()
+    for socket, school, role in [(allowed, a, "bursar"), (other, b, "bursar"), (unauthorized, a, "teacher")]:
+        asyncio.run(manager.connect(socket, SchoolContext(school, role, uuid4())))
+    token = current_school_id.set(str(a))
+    try:
+        asyncio.run(manager.broadcast({"event":"PAYMENT_COMPLETED", "channel":"finance", "data":{"student":"private"}}))
+    finally:
+        current_school_id.reset(token)
+    allowed.send_json.assert_awaited_once_with({"event":"PAYMENT_COMPLETED", "channel":"finance"})
+    other.send_json.assert_not_awaited()
+    unauthorized.send_json.assert_not_awaited()
+
+
+def test_private_materials_and_school_scoped_payroll(workspace):
+    from database.multi_tenant_school_management.models import LearningMaterial, Employee
+    from database.session import bind_school
+    db, user, (a, b), _ = workspace
+    source, other = a.id, b.id
+    bind_school(db, source)
+    db.add(Employee(school_id=source, employee_number=uuid4().hex[:10]))
+    db.add(LearningMaterial(school_id=source, body="Lesson content", title="Private"))
+    db.add(LearningMaterial(school_id=source, body="Lesson content", title="Shared", visibility="public", moderation_status="approved"))
+    db.commit()
+    assert db.query(Employee).count() == 1
+    conn = db.get_bind()
+    db.close()
+    with SessionLocal(bind=conn, join_transaction_mode="create_savepoint") as second:
+        bind_school(second, other)
+        assert second.query(Employee).count() == 0
+        assert second.query(LearningMaterial).one().title == "Shared"
+
+
+def test_no_unprotected_school_owned_tables(workspace):
+    db, *_ = workspace
+    # users.school_id is a legacy profile preference. Users, schools and the
+    # grade catalog are shared. Membership is the source of school permissions.
+    unprotected = db.scalars(text("""
+        SELECT c.relname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid
+        WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
+        AND a.attname IN ('school_id', 'source_school_id', 'destination_school_id')
+        AND c.relname <> 'users'
+        AND NOT (c.relforcerowsecurity AND row_security_active(c.oid))
+    """)).all()
+    assert unprotected == []
+    tables = db.scalars(text("""SELECT relname FROM pg_class
+        WHERE relnamespace='public'::regnamespace AND relforcerowsecurity""")).all()
+    assert {"persons", "students", "student_enrollments", "student_attendance",
+            "fee_payments", "fee_invoices", "employee_payrolls", "student_transfers",
+            "school_memberships", "tutor_access_log"}.issubset(tables)
+    for table in tables:
+        # Compile each policy on the restricted connection to detect circular policies.
+        db.execute(text('SELECT 1 FROM "' + table.replace('"', '""') + '" LIMIT 1'))
+
+
+def test_report_card_rejects_unrelated_learner(workspace):
+    from routes.academic_core import report_card
+    from utils.school_context import SchoolContext
+    db, user, (a, b), _ = workspace
+    with pytest.raises(HTTPException) as denied:
+        report_card(uuid4(), uuid4(), db, SchoolContext(a.id, "student", user.id))
+    assert denied.value.status_code == 403
+
+
+def test_database_rejects_cross_school_write_and_missing_context(workspace):
+    db, user, (a, b), _ = workspace
+    with pytest.raises(ProgrammingError), db.begin_nested():
+        db.execute(text("INSERT INTO employees (id,school_id,employee_number) VALUES (:id,:school,'fixture')"),
+                   {"id":uuid4(),"school":a.id})
+    select_school(db, user, a)
+    with pytest.raises(ProgrammingError), db.begin_nested():
+        db.execute(text("INSERT INTO employees (id,school_id,employee_number) VALUES (:id,:school,'other')"),
+                   {"id":uuid4(),"school":b.id})
+
+
+def test_dashboard_counts_use_selected_school(workspace):
+    from routes.portal import my_portal
+    from utils.school_context import SchoolContext
+    db, user, (a, b), _ = workspace
+    context = select_school(db, user, b)
+    overview = my_portal(db, context)
+    assert overview["portal"] == "management"
+    assert overview["school_id"] == b.id
+    assert overview["teachers"] == overview["classes"] == overview["active_students"] == 0
+    assert my_portal(db, SchoolContext(b.id, "cashier", user.id)) == {"portal":"staff","role":"cashier"}
+    with pytest.raises(HTTPException, match="No active enrolment"):
+        my_portal(db, SchoolContext(b.id, "student", user.id))
+
+
+def test_school_registration_flows_and_wrong_workspace(workspace):
+    from database.multi_tenant_school_management.models import Grade
+    from database.multi_tenant_school_management.schemas.class_schema import ClassCreate
+    from routes.class_route import create_class
+    from database.multi_tenant_school_management.schemas.student import StudentCreate
+    from database.multi_tenant_school_management.schemas.teacher import TeacherCreate
+    from routes.students import create_student
+    from routes.teacher import create_teacher
+    from routes.portal import my_portal
+    from utils.school_context import SchoolContext
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    grade = Grade(name=uuid4().hex[:9])
+    db.add(grade)
+    db.flush()
+    payload = ClassCreate(name=uuid4().hex[:9], grade_id=grade.id, school_id=b.id)
+    with pytest.raises(HTTPException) as conflict:
+        asyncio.run(create_class(payload.model_copy(update={"school_id":a.id}), db, ctx))
+    assert conflict.value.status_code == 409
+    room = asyncio.run(create_class(payload, db, ctx))
+
+    def profile(role):
+        return dict(username=role, email=f"{uuid4()}@example.org", role=role, password="",
+                    school_id=b.id, person=dict(first_name="Test", last_name=role,
+                    gender="female", date_of_birth="2000-02-02", nationality="Mosotho"))
+    teacher = TeacherCreate(school_id=b.id, user=profile("teacher"))
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(create_teacher(teacher.model_copy(update={"school_id":a.id}), db, ctx))
+    assert denied.value.status_code == 409
+    created = asyncio.run(create_teacher(teacher, db, ctx))
+    assert created.user.person.first_name == "Test"
+    student = StudentCreate(admission_number=uuid4().hex[:9], class_id=room.id, user=profile("student"))
+    learner = create_student(student, db, ctx)
+    assert my_portal(db, ctx)["active_students"] == 1
+    assert my_portal(db, ctx)["teachers"] == 1
+    assert my_portal(db, SchoolContext(b.id, "student", learner.id))["name"] == "Test student"
+
+
+def test_packages_support_and_expiry(workspace):
+    from routes.school_services import (Subscription, subscribe, Message, request_support, answer, services)
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    sub = Subscription(package="Custom", modules={"reports"}, version=0, expires=None, reason="test package")
+    assert subscribe(b.id, sub, db, user)["version"] == 1
+    with pytest.raises(HTTPException, match="changed"):
+        subscribe(b.id, sub, db, user)
+
+    def visit(path):
+        req = Request(dict(type="http", path=path, headers=[(b"x-school-id", str(b.id).encode())]))
+        asyncio.run(get_school_context(req, db, user))
+
+    visit("/reports/export")
+    with pytest.raises(HTTPException, match="subscription"):
+        visit("/lms/classes")
+    subscribe(b.id, Subscription(package="Complete", modules={"reports", "learning", "operations"},
+                                 version=1, expires="2020-01-01", reason="expiry"), db, user)
+    with pytest.raises(HTTPException, match="subscription"):
+        visit("/reports/export")
+    ticket = request_support(Message(message="Help with setup"), db, ctx)["id"]
+    assert not services(db, a.id)["tickets"]
+    answer(b.id, ticket, Message(message="Resolved"), db, user)
+    assert services(db, b.id)["tickets"][0]["reply"] == "Resolved"
+    with pytest.raises(HTTPException, match="No open"):
+        answer(b.id, ticket, Message(message="Duplicate"), db, user)
+
+
+def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
+    from datetime import date
+    from routes.school_setup import configure, Setup, options
+    from routes.register import classes, roster, mark, Roll, move, Move
+    from routes.academic_core import TeachingAssignmentCreate, create_teaching_assignment
+    from routes.students import create_student
+    from routes.teacher import create_teacher
+    from database.multi_tenant_school_management.schemas.student import StudentCreate
+    from database.multi_tenant_school_management.schemas.teacher import TeacherCreate
+    from database.multi_tenant_school_management.models import Grade, Subject
+    from utils.school_context import SchoolContext
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    db.add_all([Grade(name=uuid4().hex), Subject(name=uuid4().hex)])
+    db.flush()
+    catalog = options(db, ctx)
+    from utils.school_date import school_today
+    today = school_today(db, b.id)
+    dates = dict(start_date=today.replace(month=1, day=1), end_date=today.replace(month=12, day=31))
+    config = Setup(school_id=b.id, calendar=dict(name="Year", **dates, terms=[dict(name="First", **dates)]),
+                   classes=[dict(grade_id=catalog["grades"][0]["id"], name=uuid4().hex,
+                                 capacity=1, subjects=[catalog["subjects"][0]["id"]]) for _ in range(2)])
+    with pytest.raises(HTTPException, match="changed"):
+        configure(config.model_copy(update={"school_id": a.id}), db, ctx)
+    configure(config, db, ctx)
+    data = classes(db, ctx)
+    src, dest = [r["id"] for r in data["rooms"]]
+
+    def profile(role):
+        return dict(username=role, email=f"{uuid4()}@example.org", role=role, password="",
+                    school_id=b.id, person=dict(first_name="Test", last_name=role,
+                    gender="female", date_of_birth="2000-02-02", nationality="Mosotho"))
+    teacher = asyncio.run(create_teacher(TeacherCreate(school_id=b.id, user=profile("teacher")), db, ctx))
+    assignment = TeachingAssignmentCreate(teacher_id=teacher.id, class_id=dest,
+        subject_id=data["subjects"][0]["id"], academic_year_id=data["year"])
+    classes_assignment = create_teaching_assignment(assignment, db, ctx)
+    with pytest.raises(HTTPException, match="already"):
+        create_teaching_assignment(assignment, db, ctx)
+    staff = SchoolContext(b.id, "teacher", teacher.user_id)
+    assert [r["id"] for r in classes(db, staff)["rooms"]] == [dest]
+    with pytest.raises(HTTPException, match="assigned"):
+        roster(src, today, db, staff)
+    def enrol():
+        return create_student(StudentCreate(admission_number=uuid4().hex, class_id=src,
+                                            user=profile("student")), db, ctx)
+    student = enrol()
+    with pytest.raises(HTTPException, match="full"):
+        enrol()
+    row = roster(src, today, db, ctx)[0]
+    move(src, Move(destination=dest, enrollment=row["enrollment"]), db, ctx)
+    assert roster(src, today, db, ctx) == []
+    with pytest.raises(HTTPException, match="changed"):
+        mark(dest, Roll(day=today, marks={student.id:"present", uuid4():"absent"}), db, staff)
+    roll = Roll(day=today, marks={student.id:"late"})
+    assert mark(dest, roll, db, staff)["recorded"] == 1
+    assert roster(dest, today, db, staff)[0]["status"] == "late"
+    with pytest.raises(HTTPException, match="changed"):
+        mark(dest, roll, db, staff)
+    from routes.student_attendance import get_all_student_attendance, attendance_dashboard_kpi
+    from routes.academic_core import (AssessmentCreate, ResultUpsert, create_assessment,
+        publish_assessment, upsert_assessment_result, report_card, AcademicTerm)
+    assert len(get_all_student_attendance(db, staff)) == 1
+    assert attendance_dashboard_kpi(db, staff)["summary"]["late"] == 1
+    outsider = SchoolContext(b.id, "teacher", user.id)
+    assert not get_all_student_attendance(db, outsider)
+    term = db.query(AcademicTerm).filter_by(school_id=b.id).one()
+    test = AssessmentCreate(academic_year_id=data["year"], term_id=term.id, class_id=dest,
+        subject_id=assignment.subject_id, title="Exam", max_score=50, assessment_date=today)
+    with pytest.raises(HTTPException, match="publish"):
+        create_assessment(test.model_copy(update={"is_published":True}), db, staff)
+    exam = create_assessment(test, db, staff)
+    score = ResultUpsert(student_id=student.id, score=45)
+    with pytest.raises(HTTPException, match="assignment"):
+        upsert_assessment_result(exam.id, score, db, outsider)
+    upsert_assessment_result(exam.id, score, db, staff)
+    assert report_card(student.id, term.id, db, ctx)["overall_percentage"] is None
+    from routes.academic_core import (report_pdf, mark_sheet, change_term, list_assessments,
+        TimetableEntryCreate, create_timetable_entry, remove_period)
+    assert mark_sheet(exam.id,db,staff)[0]["score"] == "45.00"
+    assert list_assessments(db=db,context=outsider)==[]
+    with pytest.raises(HTTPException,match="outstanding"):
+        change_term(term.id,"close",db,ctx)
+    slot = TimetableEntryCreate(academic_year_id=data["year"],term_id=term.id,
+        teaching_assignment_id=classes_assignment.id,day_of_week=1,start_time="08:00",end_time="09:00",room="Lab")
+    period = create_timetable_entry(slot,db,ctx)
+    with pytest.raises(HTTPException,match="already"):
+        create_timetable_entry(slot,db,ctx)
+    remove_period(period.id,db,ctx)
+    publish_assessment(exam.id, True, db, ctx)
+    assert report_card(student.id, term.id, db, ctx)["overall_percentage"] == 90
+    from routes.portal import my_portal
+    learner = SchoolContext(b.id, "student", student.id)
+    assert report_pdf(student.id, term.id, db, learner).body.startswith(b"%PDF")
+    with pytest.raises(HTTPException,match="denied"):
+        report_pdf(student.id, term.id, db, SchoolContext(b.id,"parent",user.id))
+    assert my_portal(db,learner)["attendance"]=={"late":1}
+    assert my_portal(db,learner)["reports"][0]["id"]==term.id
+    with pytest.raises(HTTPException, match="locked"):
+        upsert_assessment_result(exam.id, score, db, staff)
+    from routes import quiz
+    monkeypatch.setattr(quiz,"notify_user",lambda *args,**kwargs:None)
+    online = create_assessment(test.model_copy(update={"title":"Online","assessment_type":"quiz"}), db, staff)
+    with pytest.raises(HTTPException,match="full assessment"):
+        quiz.open_quiz(online.id,db,ctx)
+    question = quiz.add_quiz_question(online.id,quiz.QuizQuestionCreate(
+        prompt="Half of ten",topic_key="Fractions",correct_answer="5",points=50),db,staff)
+    quiz.open_quiz(online.id,db,ctx)
+    attempt=quiz.start_attempt(online.id,db,learner)
+    assert quiz.start_attempt(online.id,db,learner).id==attempt.id
+    submitted=quiz.submit_attempt(attempt.id,quiz.AttemptSubmission(responses={str(question.id):"5"}),db,learner)
+    assert submitted.score==50 and submitted.status=="graded"
+    publish_assessment(online.id,True,db,ctx)
+    with pytest.raises(HTTPException,match="locked"):
+        quiz.start_attempt(online.id,db,learner)
+    change_term(term.id,"activate",db,ctx)
+    change_term(term.id,"close",db,ctx)
+    with pytest.raises(HTTPException,match="closed"):
+        create_timetable_entry(slot,db,ctx)
+
+
+def test_setup_and_support_http_roles(workspace):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from routes import school_setup, school_services, register
+    from utils.auth.tokens import get_current_user
+    db, user, (a, b), _ = workspace
+    app = FastAPI()
+    for module in (school_setup, school_services, register):
+        app.include_router(module.router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user
+    with TestClient(app, headers={"X-School-ID": str(b.id)}) as client:
+        assert client.get("/workspace/setup").status_code == 200
+        assert client.get("/workspace/register").json()["rooms"] == []
+        assert client.post("/workspace/services/tickets", json={"message":"Help please"}).status_code == 201
+        assert client.get("/workspace/services").json()["tickets"][0]["message"] == "Help please"
+        assert client.get(f"/platform/schools/{b.id}/services").status_code == 403
+
+
+def test_appoint_requires_existing_identity_and_never_overwrites(workspace):
+    from routes.school_services import Appointment, appoint
+    db, actor, (a, b), _ = workspace
+    select_school(db, actor, b)
+    target = User(auth_user_id=uuid4(), username="Test", email=f"{uuid4()}@example.org", role="teacher")
+    db.add(target)
+    db.flush()
+    payload = Appointment(auth_user_id=target.auth_user_id, email=target.email, reason="School opened")
+    with pytest.raises(HTTPException, match="Confirm"):
+        appoint(b.id, payload.model_copy(update={"email":"other@example.org"}), db, actor)
+    appoint(b.id, payload, db, actor)
+    assert db.query(SchoolMembership).filter_by(school_id=b.id,user_id=target.id).one().role == "school_admin"
+    with pytest.raises(HTTPException, match="Existing"):
+        appoint(b.id, payload, db, actor)
+
+
+def test_payroll_ledger_and_payslip(workspace):
+    from decimal import Decimal
+    from routes.finance_management.desk import salary, Salary, payroll, payslip
+    from routes.finance_management.employee_managemen.service.payrol_service import EmployeePayrollService
+    from routes.finance_management.employee_managemen.service.payment_allocation_service import EmployeePaymentService
+    from database.multi_tenant_school_management.models import Employee
+    db,user,(a,b),_ = workspace
+    ctx = select_school(db,user,b)
+    employee = Employee(school_id=b.id,employee_number="TEST")
+    db.add(employee)
+    db.flush()
+    payload = Salary(basic_salary="1000",housing_allowance="120",tax_percentage="10",pension_percentage="5",expected=None)
+    assert salary(employee.id,payload,db,ctx)["net_salary"] == Decimal("952.00")
+    with pytest.raises(HTTPException,match="changed"):
+        salary(employee.id,payload,db,ctx)
+    generate = EmployeePayrollService.generate_payroll
+    first = generate(db,employee.id,"January",2027)
+    assert generate(db,employee.id,"01",2027).id == first.id
+    pay = EmployeePaymentService.pay_employee
+    pay(db,employee.id,400,"cash","PAY-1")
+    assert first.balance == 552
+    with pytest.raises(HTTPException, match="already"):
+        pay(db,employee.id,400,"cash","pay-1")
+    assert pay(db,employee.id,600,"cash","PAY-2")["remaining_credit"] == 48
+    second = generate(db,employee.id,"2",2027)
+    assert second.amount_paid == 48 and second.balance == 904
+    assert len(payroll(db,ctx)["payments"]) == 2
+    assert payslip(second.id,db,ctx).body.startswith(b"%PDF")
+    from database.session import bind_school
+    from utils.school_context import SchoolContext
+    conn, other_id, payroll_id, actor = db.get_bind(), a.id, second.id, user.id
+    db.close()
+    with SessionLocal(bind=conn,join_transaction_mode="create_savepoint") as other:
+        bind_school(other,other_id)
+        other_ctx=SchoolContext(other_id,"school_admin",actor)
+        assert payroll(other,other_ctx)["payrolls"]==[]
+        with pytest.raises(HTTPException,match="not found"):
+            payslip(payroll_id,other,other_ctx)
+
+
+def test_billing_and_receipt(workspace, tmp_path, monkeypatch):
+    from datetime import date
+    from routes.finance_management.desk import fees,bill
+    from routes.finance_management.feePayment import create_payment,receipt
+    from database.finace_management.schemas.feePayment import FeePaymentCreate
+    from database.multi_tenant_school_management.models import (
+        Person, Student, StudentEnrollment, Grade, Class, SchoolClass,
+        SchoolFeeConfiguration, FeePlan, FeePaymentAllocation
+    )
+    monkeypatch.chdir(tmp_path)
+    db,user,(a,b),_ = workspace
+    ctx = select_school(db,user,b)
+    grade=Grade(name=uuid4().hex)
+    config=SchoolFeeConfiguration(school_id=b.id, year_start=date(2027,1,1),year_end=date(2027,12,31),
+                                  fee_structure="QUARTERLY")
+    db.add_all([config,grade])
+    db.flush()
+    room=Class(grade_id=grade.id,name="A")
+    db.add(room)
+    db.flush()
+    db.add(SchoolClass(school_id=b.id,class_id=room.id,capacity=10))
+    db.add(FeePlan(feeConfig_id=config.id,grade_id=grade.id,name="Tuition",
+                   first_quarter=100,second_quarter=100,third_quarter=100,fourth_quarter=100))
+    db.add(Person(id=user.id,first_name="Test",last_name="Learner",gender="female",
+                  date_of_birth=date(2010,1,1),nationality="Mosotho"))
+    db.add(Student(id=user.id, admission_number=uuid4().hex,class_id=room.id))
+    db.flush()
+    db.add(StudentEnrollment(school_id=b.id,student_id=user.id,class_id=room.id,start_date=date.today()))
+    db.commit()
+    assert bill(user.id,db,ctx)["created"]==4
+    with pytest.raises(HTTPException,match="already"):
+        bill(user.id,db,ctx)
+    data=FeePaymentCreate(amount_paid=125.25,student_id=user.id,payment_method="cash",reference="TEST-1")
+    payment=asyncio.run(create_payment(data,db,ctx))
+    assert receipt(payment.id,db,ctx).path.read_bytes().startswith(b"%PDF")
+    with pytest.raises(HTTPException,match="already"):
+        asyncio.run(create_payment(data,db,ctx))
+    snapshot=fees(db,ctx)
+    assert sum(i.balance for i in snapshot["invoices"])==274.75
+    assert len(snapshot["payments"])==1
+    asyncio.run(create_payment(data.model_copy(update={"amount_paid":300,"reference":"TEST-2"}),db,ctx))
+    assert fees(db,ctx)["credits"][0].amount==25.25
+    config.year_start,config.year_end=date(2028,1,1),date(2028,12,31)
+    db.commit()
+    bill(user.id,db,ctx)
+    assert sum(i.amount_allocated for i in db.query(FeePaymentAllocation))==425.25
+    assert not fees(db,ctx)["credits"]
+    from database.session import bind_school
+    from utils.school_context import SchoolContext
+    conn, other_id, receipt_id, actor = db.get_bind(), a.id, payment.id, user.id
+    db.close()
+    with SessionLocal(bind=conn,join_transaction_mode="create_savepoint") as other:
+        bind_school(other,other_id)
+        other_ctx=SchoolContext(other_id,"school_admin",actor)
+        assert fees(other,other_ctx)["payments"]==[]
+        with pytest.raises(HTTPException,match="not found"):
+            receipt(receipt_id,other,other_ctx)
+
+
+@pytest.mark.parametrize("role,fees,payroll", [
+    ("teacher",403,403), ("cashier",200,403), ("payroll_officer",403,200),
+    ("accountant",200,200), ("student",403,403), ("parent",403,403)
+])
+def test_finance_access_matrix(workspace, role, fees, payroll):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from routes.finance_management import desk
+    from utils.auth.tokens import get_current_user
+    db,user,(a,b),links=workspace
+    select_school(db,user,a)
+    links[0].role=role
+    db.flush()
+    app=FastAPI()
+    app.include_router(desk.router)
+    app.dependency_overrides[get_db]=lambda: db
+    app.dependency_overrides[get_current_user]=lambda: user
+    with TestClient(app,headers={"X-School-ID":str(a.id)}) as client:
+        assert client.get("/finance/fees").status_code==fees
+        assert client.get("/finance/payroll").status_code==payroll
+
+
+def test_family_access_and_adaptive_practice(workspace, monkeypatch):
+    from datetime import date
+    from database.multi_tenant_school_management.models import (
+        Grade, Subject, Class, SchoolClass, SchoolGradeSubject, Student, StudentEnrollment,
+        Person, ParentStudent,
+    )
+    from database.multi_tenant_school_management.models.tutor_completion import MasteryRecord, Lesson
+    from routes import families, lms, tutor_coach as coach
+    from routes.portal import my_portal
+    from utils.school_context import SchoolContext
+    db,user,(a,b),_=workspace
+    ctx=select_school(db,user,b)
+    student=User(username="Learner",role="student",email=f"{uuid4()}@example.org",school_id=b.id)
+    parent=User(username="Family",role="parent",email=f"{uuid4()}@example.org",auth_user_id=uuid4())
+    grade=Grade(name=uuid4().hex)
+    subject=Subject(name=uuid4().hex)
+    db.add_all([student,parent,grade,subject])
+    db.flush()
+    room=Class(name="A",grade_id=grade.id)
+    other=Class(name="B",grade_id=grade.id)
+    db.add_all([room,other,SchoolMembership(school_id=b.id,user_id=student.id,role="student")])
+    db.flush()
+    db.add_all([Person(id=student.id,first_name="Test",last_name="Child",gender="female",
+                       date_of_birth=date(2014,1,1),nationality="Mosotho"),
+                Student(id=student.id,class_id=room.id,admission_number=uuid4().hex),
+                SchoolClass(school_id=b.id,class_id=room.id,capacity=25),
+                SchoolClass(school_id=b.id,class_id=other.id,capacity=25),
+                SchoolGradeSubject(school_id=b.id,grade_id=grade.id,subject_id=subject.id,
+                                   daily_credit_hours=1,weekly_credit_hours=5)])
+    db.flush()
+    db.add(StudentEnrollment(student_id=student.id,school_id=b.id,class_id=room.id,start_date=date.today()))
+    db.commit()
+    learner=SchoolContext(b.id,"student",student.id)
+    family=SchoolContext(b.id,"parent",parent.id)
+    assert not my_portal(db,family)["children"]
+    payload=families.FamilyLink(student_id=student.id,auth_user_id=parent.auth_user_id,email=parent.email,
+                                role="parent",verified=True)
+    link=families.link_family(payload,db,ctx)
+    assert len(my_portal(db,family)["children"])==1
+    with pytest.raises(HTTPException,match="already"):
+        families.link_family(payload,db,ctx)
+    notice=families.Notice(audience="families",title="School day",message="Open at seven")
+    assert families.announce(notice,db,ctx)["recipients"]==1
+    from routes.notification import _visible_notifications
+    assert not _visible_notifications(db,user,ctx).filter_by(event="school.announcement").count()
+    assert my_portal(db,family)["notices"][0]["message"]==notice.message
+    assert not my_portal(db,learner).get("notices")
+    course=dict(class_id=room.id,subject_id=subject.id)
+    lesson=lms.create_lesson(lms.LessonCreate(**course,title="Fractions",body="The denominator counts equal parts."),db,ctx)
+    prompt=coach.Prompt(text="What is the denominator?")
+    assert not coach.ask(prompt,db,learner)["sources"]
+    lms.publish_lesson(lesson.id,db,ctx)
+    db.add(Lesson(school_id=b.id,class_id=other.id,subject_id=subject.id,status="published",
+                  title="Other class",body="Different denominator"))
+    db.commit()
+    assert [s["lesson_id"] for s in coach.ask(prompt,db,learner)["sources"]]==[lesson.id]
+    assert len(my_portal(db,family)["children"][0]["lessons"])==1
+    q=lms.QuestionCreate(**course,topic_key="Fractions",prompt="Half of 6?",correct_answer="3",explanation="Divide by two.")
+    first=lms.create_question(q,db,ctx)
+    lms.create_question(q.model_copy(update={"class_id":other.id}),db,ctx)
+    with pytest.raises(HTTPException,match="quiz editor"):
+        lms.create_question(q.model_copy(update={"assessment_id":uuid4()}),db,ctx)
+    practice=coach.practice_questions(student.id,10,db,learner)
+    assert [r["id"] for r in practice]==[first.id] and "correct_answer" not in practice[0]
+    assert not coach.answer(first.id,coach.Prompt(text="4"),db,learner)["correct"]
+    with pytest.raises(HTTPException,match="today"):
+        coach.answer(first.id,coach.Prompt(text="3"),db,learner)
+    assert db.query(MasteryRecord).one().evidence_count==1
+    assert not coach.practice_questions(student.id,10,db,learner)
+    assert coach.auto_study_plan(student.id,db,learner).items[0]["topic"]=="Fractions"
+    monkeypatch.setattr(lms,"notify_user",lambda *args,**kwargs:None)
+    task=lms.create_assignment(lms.AssignmentCreate(**course,title="Practice",instructions="Show your calculation",
+                                                     allow_resubmission=False),db,ctx)
+    lms.publish_assignment(task.id,db,ctx)
+    submission=lms.submit_assignment(task.id,lms.SubmissionCreate(answer_text="6 / 2"),db,learner)
+    with pytest.raises(HTTPException,match="resubmission"):
+        lms.submit_assignment(task.id,lms.SubmissionCreate(answer_text="Again"),db,learner)
+    lms.grade_submission(submission.id,lms.GradeSubmission(score=90,feedback="Good"),db,ctx)
+    assert my_portal(db,family)["children"][0]["submissions"][0].feedback=="Good"
+    families.unlink(link["id"],db,ctx)
+    assert not my_portal(db,family)["children"]
+    with pytest.raises(HTTPException):
+        lms.learner_mastery(student.id,db,family)
+    assert not db.query(ParentStudent).count()
+    exercise_operations(db,ctx,student.id)
+    with pytest.raises(HTTPException,match="No active"):
+        families.announce(notice,db,ctx)
+
+
+def exercise_operations(db,ctx,student_id):
+    from datetime import datetime, timezone, timedelta
+    from routes import school_operations as ops
+    assert [row["id"] for row in ops.learners(db,ctx)]==[student_id]
+    book=ops.add_book(ops.BookCreate(title="Geometry",copies_total=2),db,ctx)
+    data=ops.LoanCreate(book_id=book.id,student_id=student_id,due_at=datetime.now(timezone.utc)+timedelta(days=7))
+    loan=ops.borrow_book(data,db,ctx)
+    assert len(ops.loans(db,ctx))==1 and book.copies_available==1
+    with pytest.raises(HTTPException,match="already"):
+        ops.borrow_book(data,db,ctx)
+    ops.return_book(loan.id,db,ctx)
+    ops.return_book(loan.id,db,ctx)
+    assert not ops.loans(db,ctx) and book.copies_available==2
+    route=ops.add_route(ops.RouteCreate(name="Campus"),db,ctx)
+    ride=ops.TransportAssign(student_id=student_id,route_id=route.id,pickup_stop="North")
+    item=ops.assign_transport(ride,db,ctx)
+    with pytest.raises(HTTPException,match="already"):
+        ops.assign_transport(ride,db,ctx)
+    ops.remove_passenger(item.id,db,ctx)
+    assert not ops.passengers(db,ctx)
+    assert ops.assign_transport(ride,db,ctx).id==item.id
+    asset=ops.add_asset(ops.AssetCreate(name="Chairs",asset_code="CH",quantity=10),db,ctx)
+    count=ops.StockCount(expected=10,quantity=9,reason="Damaged chair")
+    assert ops.count_asset(asset.id,count,db,ctx)["quantity"]==9
+    with pytest.raises(HTTPException,match="changed"):
+        ops.count_asset(asset.id,count,db,ctx)
+
+
+def test_subscription_billing(workspace):
+    from routes.school_services import (Invoice, Resolution, issue_invoice, resolve_invoice,
+        subscribe, Subscription, services)
+    from routes.workspace_access import platform
+    db,user,(a,b),_=workspace
+    select_school(db,user,b)
+    with pytest.raises(HTTPException,match="Platform"):
+        platform(user)
+    invoice=Invoice(starts="2027-01-01",ends="2027-01-31",due="2027-01-10",amount="50.25",version=1,currency="LSL")
+    with pytest.raises(HTTPException,match="saved package"):
+        issue_invoice(b.id,invoice,db,user)
+    subscribe(b.id,Subscription(package="Core",modules=set(),version=0,expires=None,reason="Test"),db,user)
+    first=issue_invoice(b.id,invoice,db,user)["id"]
+    with pytest.raises(HTTPException,match="overlaps"):
+        issue_invoice(b.id,invoice,db,user)
+    assert not services(db,a.id)["invoices"]
+    void=Resolution(status="void",reference="Correction")
+    resolve_invoice(b.id,first,void,db,user)
+    second=issue_invoice(b.id,invoice,db,user)["id"]
+    paid=Resolution(status="paid",reference="Test-123")
+    resolve_invoice(b.id,second,paid,db,user)
+    with pytest.raises(HTTPException,match="unavailable"):
+        resolve_invoice(b.id,second,void,db,user)
+    from datetime import date
+    third=issue_invoice(b.id,invoice.model_copy(update={"starts":date(2027,2,1),"ends":date(2027,2,28)}),db,user)["id"]
+    with pytest.raises(HTTPException,match="already"):
+        resolve_invoice(b.id,third,paid,db,user)
+    rows=services(db,b.id)["invoices"]
+    assert {i["status"] for i in rows}=={"open","void","paid"}
+    assert all(i["amount"]=="50.25" and "resolution" not in i for i in rows)

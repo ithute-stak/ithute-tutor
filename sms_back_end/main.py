@@ -7,7 +7,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from sqlalchemy import text
 from starlette.middleware.cors import CORSMiddleware
-from starlette.staticfiles import StaticFiles
+from starlette.responses import FileResponse
 
 from database.config.config import settings
 from database.session import engine
@@ -52,6 +52,12 @@ from routes.finance_management.employee_managemen import (
 )
 from routes.social import feed
 from utils.authContextMiddleware import AuthContextMiddleware
+from routes import workspace_access
+from routes import school_services
+from routes import school_setup
+from routes import register
+from routes import families
+from routes.finance_management import desk
 from utils.startup_seed import run_startup_seed
 from ws import connection_api
 
@@ -76,7 +82,10 @@ app = FastAPI(
     ),
 )
 
-app.mount("/media", StaticFiles(directory="media"), name="media")
+@app.get("/media/logo.png", include_in_schema=False)
+def public_logo():
+    return FileResponse("media/logo.png")
+
 app.add_middleware(AuthContextMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -134,6 +143,12 @@ def dependency_health():
     return result
 
 
+app.include_router(workspace_access.router)
+app.include_router(school_services.router)
+app.include_router(school_setup.router)
+app.include_router(register.router)
+app.include_router(families.router)
+app.include_router(desk.router)
 app.include_router(onboarding.router)
 app.include_router(school.router)
 app.include_router(person.router)

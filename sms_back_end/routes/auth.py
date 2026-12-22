@@ -14,9 +14,9 @@ from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
 from database.config.config import settings
-from database.multi_tenant_school_management.models import SchoolMembership, User
+from database.multi_tenant_school_management.models import School, SchoolMembership, User
 from database.multi_tenant_school_management.schemas.user import UserLogin, UserRead, UserUpdate
-from database.session import get_db
+from database.session import get_db, bind_actor
 from utils.auth.password_hash_verify import hash_password, verify_password
 from utils.auth.tokens import authenticate_user, get_current_user
 from utils.central_auth import (
@@ -76,6 +76,7 @@ def _clear_session_cookies(response) -> None:
         settings.AUTH_OIDC_STATE_COOKIE_NAME,
         settings.AUTH_OIDC_NONCE_COOKIE_NAME,
         settings.AUTH_OIDC_VERIFIER_COOKIE_NAME,
+        "tutor_mobile_login",
         SCHOOL_WORKSPACE_COOKIE,
     ):
         response.delete_cookie(name, path="/")
@@ -120,11 +121,11 @@ def _membership_for_school(
 
 
 def _user_belongs_to_school(db: Session, user: User, school_id: uuid.UUID) -> bool:
-    return user.school_id == school_id or _membership_for_school(db, user.id, school_id) is not None
+    return _membership_for_school(db, user.id, school_id) is not None
 
 
 @router.get("/oidc/login")
-def oidc_login() -> RedirectResponse:
+def oidc_login(mobile: bool = False) -> RedirectResponse:
     verifier = secrets.token_urlsafe(64)[:96]
     state_value = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -142,6 +143,7 @@ def oidc_login() -> RedirectResponse:
     )
     response = RedirectResponse(f"{settings.auth_authorization_url}?{query}", status_code=303)
     short_cookie = _cookie_kwargs(600)
+    response.set_cookie("tutor_mobile_login", "1" if mobile else "0", **short_cookie)
     response.set_cookie(settings.AUTH_OIDC_STATE_COOKIE_NAME, state_value, **short_cookie)
     response.set_cookie(settings.AUTH_OIDC_NONCE_COOKIE_NAME, nonce, **short_cookie)
     response.set_cookie(settings.AUTH_OIDC_VERIFIER_COOKIE_NAME, verifier, **short_cookie)
@@ -210,25 +212,31 @@ def oidc_callback(
     if linked_user is None:
         destination = "/login?link_required=1"
     elif claims.get("is_platform_admin") is True:
-        destination = "/dashboard"
+        destination = "/platform"
     else:
+        bind_actor(db, linked_user.id)
         has_membership = (
             db.query(SchoolMembership)
+            .join(School, School.id == SchoolMembership.school_id)
             .filter(
+                School.is_active.is_(True),
                 SchoolMembership.user_id == linked_user.id,
                 SchoolMembership.is_active.is_(True),
             )
             .first()
             is not None
         )
-        destination = "/dashboard" if has_membership or linked_user.school_id is not None else "/onboarding/school"
+        destination = "/dashboard" if has_membership else "/onboarding/school"
 
+    if destination in ("/platform", "/dashboard") and request.cookies.get("tutor_mobile_login") == "1":
+        destination = "/research/?view=school"
     response = RedirectResponse(f"{settings.TUTOR_FRONTEND_URL.rstrip('/')}{destination}", status_code=303)
     _set_session_cookies(response, access_token, refresh_token)
     for name in (
         settings.AUTH_OIDC_STATE_COOKIE_NAME,
         settings.AUTH_OIDC_NONCE_COOKIE_NAME,
         settings.AUTH_OIDC_VERIFIER_COOKIE_NAME,
+        "tutor_mobile_login",
     ):
         response.delete_cookie(name, path="/")
     return _no_store(response)
@@ -409,11 +417,7 @@ def get_users(
         )
         .all()
     ]
-    query = db.query(User)
-    if user_ids:
-        query = query.filter(User.id.in_(user_ids))
-    else:
-        query = query.filter(User.school_id == context.school_id)
+    query = db.query(User).filter(User.id.in_(user_ids))
     return query.order_by(User.username.asc()).all()
 
 
@@ -427,6 +431,10 @@ def get_user(
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.id != current_user.id and not (context.is_platform_admin or context.role in {
+        "school_admin", "principal", "hr_manager", "system_administrator"
+    }):
+        raise HTTPException(403, "Access limited to your profile")
     if user.id != current_user.id and not _user_belongs_to_school(db, user, context.school_id):
         raise HTTPException(status_code=404, detail="User not found in this school")
     return user
@@ -445,6 +453,8 @@ def update_user(
     if user is None or not _user_belongs_to_school(db, user, context.school_id):
         raise HTTPException(status_code=404, detail="User not found in this school")
 
+    if not context.is_platform_admin and user.id != context.user_id:
+        raise HTTPException(403, "Only the account holder can edit shared identity details")
     update_data = payload.model_dump(exclude_unset=True)
     if "password" in update_data:
         if not settings.LEGACY_AUTH_ENABLED:
@@ -475,8 +485,14 @@ def remove_user_from_school(
     if user.id == context.user_id and not context.is_platform_admin:
         raise HTTPException(status_code=400, detail="You cannot remove your own active school membership")
 
+    from routes.workspace_access import lock_admins, guard_admin, record
+    lock_admins(db, context.school_id)
     membership = _membership_for_school(db, user.id, context.school_id)
     if membership is not None:
+        if membership.role == "school_admin" and not context.is_platform_admin and context.role != "school_admin":
+            raise HTTPException(403, "School administrator required")
+        guard_admin(db, membership)
+        record(db, context.school_id, context.user_id, "staff.removed", {"role": membership.role}, user.id)
         membership.is_active = False
         membership.is_default = False
 

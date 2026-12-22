@@ -1,7 +1,7 @@
 import hashlib
 import secrets
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -27,7 +27,8 @@ from database.multi_tenant_school_management.models.academic_core import (
     AssessmentResult,
 )
 from database.multi_tenant_school_management.models.student_transfer import StudentTransfer, StudentTransferEvent
-from database.session import get_db
+from database.session import get_db, transfer_scope
+from routes.service.capacity import reserve_place
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/student-transfers", tags=["Student Transfers"])
@@ -67,7 +68,7 @@ def _hash(code: str) -> str:
 
 
 def _now() -> datetime:
-    return datetime.utcnow()
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _reference(db: Session) -> str:
@@ -218,6 +219,7 @@ def _record_school_ids(db: Session, transfer: StudentTransfer, context: SchoolCo
     if transfer.accepted_at is None:
         raise HTTPException(409, "Accepted transfer is missing its acceptance timestamp")
 
+    transfer_scope(db, history_learner=transfer.student_id, cutoff=transfer.accepted_at)
     lineage = db.query(StudentTransfer).filter(
         StudentTransfer.student_id == transfer.student_id,
         StudentTransfer.status == "accepted",
@@ -307,6 +309,7 @@ def claim_transfer(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*TRANSFER_MANAGERS)),
 ):
+    transfer_scope(db, claim=_hash(payload.code))
     transfer = db.query(StudentTransfer).filter(
         StudentTransfer.code_hash == _hash(payload.code),
         StudentTransfer.status == "released",
@@ -355,13 +358,14 @@ def legacy_redeem_transfer_code():
 def review_transfer_packet(
     transfer_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*TRANSFER_MANAGERS)),
 ):
     transfer = _load_transfer(db, transfer_id)
     _require_party(transfer, context)
     if transfer.status != "under_review":
         raise HTTPException(410, "Admission-review packet access closes when the transfer leaves under-review status")
 
+    transfer_scope(db, transfer=transfer.id)
     student = db.get(Student, transfer.student_id)
     person = db.get(Person, transfer.student_id)
     source_school = db.get(School, transfer.source_school_id)
@@ -482,6 +486,8 @@ def accept_transfer(
     if class_link is None:
         raise HTTPException(404, "Selected class is not enabled in the receiving school")
 
+    reserve_place(db, context.school_id, payload.class_id)
+    transfer_scope(db, transfer=transfer.id, operation="accept")
     source_enrollment = db.query(StudentEnrollment).filter(
         StudentEnrollment.student_id == transfer.student_id,
         StudentEnrollment.school_id == transfer.source_school_id,
@@ -516,7 +522,11 @@ def accept_transfer(
         SchoolMembership.school_id == transfer.source_school_id,
     ).first()
     if source_membership:
+        if source_membership.role != "student":
+            raise HTTPException(409, "Source membership is not a learner")
         source_membership.is_active = False
+        source_membership.is_default = False
+    db.flush()
 
     year, term = _period(db, context.school_id, payload.start_date)
     destination = StudentEnrollment(
@@ -547,10 +557,13 @@ def accept_transfer(
             is_default=False,
         ))
     else:
+        if membership.role != "student":
+            raise HTTPException(409, "Destination account already has a staff role")
         membership.is_active = True
         membership.role = "student"
 
     student.class_id = payload.class_id
+    db.flush()
     transfer.status = "accepted"
     transfer.proposed_start_date = payload.start_date
     transfer.destination_class_id = payload.class_id
@@ -632,7 +645,7 @@ def cancel_transfer(
 @router.get("")
 def list_school_transfers(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*TRANSFER_MANAGERS)),
 ):
     query = db.query(StudentTransfer)
     if not context.is_platform_admin:
@@ -653,11 +666,12 @@ def list_school_transfers(
 def transferred_learner_records(
     transfer_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*TRANSFER_MANAGERS)),
 ):
     transfer = _load_transfer(db, transfer_id)
     school_ids = _record_school_ids(db, transfer, context)
 
+    transfer_scope(db, transfer=transfer.id)
     student = db.get(Student, transfer.student_id)
     person = db.get(Person, transfer.student_id)
     if student is None:

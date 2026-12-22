@@ -7,6 +7,7 @@ from database.base import Base
 
 class ParentStudent(Base):
     __tablename__ = "parent_students"
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=True)
 
     parent_id = Column(UUID(as_uuid=True), ForeignKey("parents.id"), primary_key=True)
     student_id = Column(UUID(as_uuid=True), ForeignKey("students.id"), primary_key=True)
@@ -15,5 +16,5 @@ class ParentStudent(Base):
     student = relationship("Student", back_populates="parents")
 
     __table_args__ = (
-        UniqueConstraint("parent_id", "student_id", name="uix_parent_student"),
+        UniqueConstraint("school_id", "parent_id", "student_id", name="uix_parent_student"),
     )

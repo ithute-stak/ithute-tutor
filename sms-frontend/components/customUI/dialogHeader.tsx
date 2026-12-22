@@ -24,7 +24,7 @@ export function DialogHeroHeader({
                                      title,
                                      description,
                                      icon,
-                                     image = '/burner.png',
+                                     image,
                                      className,
                                      children,
                                      ...props
@@ -46,7 +46,7 @@ export function DialogHeroHeader({
                     pointer-events-none
                 "
                 style={{
-                    backgroundImage: `url(${image})`,
+                    backgroundImage: image ? `url(${image})` : "linear-gradient(130deg, #10263e, #126c75)",
                 }}
             />
 

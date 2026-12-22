@@ -54,7 +54,7 @@ def _school_payrolls(db: Session, school_id: UUID):
 def create_school_admin(
     payload: SchoolAdminCreate,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
+    context: SchoolContext = Depends(require_school_roles("school_admin")),
 ):
     if payload.school_id != context.school_id:
         raise HTTPException(status_code=403, detail="Cannot create an administrator for another school")
@@ -64,37 +64,13 @@ def create_school_admin(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # Complete tenant metadata for legacy service-created records.
-    if admin.employee is not None:
-        admin.employee.school_id = context.school_id
-    membership = (
-        db.query(SchoolMembership)
-        .filter(
-            SchoolMembership.user_id == admin.user_id,
-            SchoolMembership.school_id == context.school_id,
-        )
-        .first()
-    )
-    if membership is None:
-        db.add(
-            SchoolMembership(
-                user_id=admin.user_id,
-                school_id=context.school_id,
-                role="school_admin",
-                title="School Administrator",
-                is_active=True,
-                is_default=True,
-            )
-        )
-    db.commit()
-    db.refresh(admin)
     return admin
 
 
 @router.get("/", response_model=list[SchoolAdminRead])
 def get_all_school_admins(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     return db.query(SchoolAdmin).filter(SchoolAdmin.school_id == context.school_id).all()
 
@@ -103,7 +79,7 @@ def get_all_school_admins(
 def get_school_admin(
     admin_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     admin = (
         db.query(SchoolAdmin)
@@ -119,7 +95,7 @@ def get_school_admin(
 def get_school_admins_by_school(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     return db.query(SchoolAdmin).filter(SchoolAdmin.school_id == context.school_id).all()
@@ -129,7 +105,7 @@ def get_school_admins_by_school(
 def delete_school_admin(
     admin_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles("school_admin", "principal")),
+    context: SchoolContext = Depends(require_school_roles("school_admin")),
 ):
     admin = (
         db.query(SchoolAdmin)
@@ -139,6 +115,16 @@ def delete_school_admin(
     if not admin:
         raise HTTPException(status_code=404, detail="School admin not found in this school")
 
+    from routes.workspace_access import lock_admins, guard_admin, record
+    lock_admins(db, context.school_id)
+    if context.user_id == admin.user_id:
+        raise HTTPException(403, "Cannot remove your own administrator access")
+    membership = db.query(SchoolMembership).filter_by(school_id=context.school_id, user_id=admin.user_id).first()
+    if membership and membership.role == "school_admin":
+        guard_admin(db, membership)
+        membership.is_active = False
+        membership.is_default = False
+        record(db, context.school_id, context.user_id, "admin.removed", {}, admin.user_id)
     SchoolAdminService.delete_school_admin(db=db, admin=admin)
     return {"message": "School admin deleted successfully"}
 
@@ -147,7 +133,7 @@ def delete_school_admin(
 def school_admin_dashboard(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
 
@@ -190,7 +176,7 @@ def school_admin_dashboard(
 def get_school_students(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     return (
@@ -206,7 +192,7 @@ def get_school_students(
 def get_school_teachers(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     return db.query(Teacher).filter(Teacher.school_id == context.school_id).all()
@@ -216,7 +202,7 @@ def get_school_teachers(
 def get_school_classes(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     return (
@@ -231,7 +217,7 @@ def get_school_classes(
 def get_school_grades(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     return (
@@ -248,7 +234,7 @@ def get_school_grades(
 def get_school_finance_summary(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     payments = _school_payments(db, context.school_id).all()
@@ -263,7 +249,7 @@ def get_school_finance_summary(
 def get_school_payments(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     return _school_payments(db, context.school_id).all()
@@ -273,7 +259,7 @@ def get_school_payments(
 def get_school_payroll_summary(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     payrolls = _school_payrolls(db, context.school_id).all()
@@ -289,7 +275,7 @@ def get_school_payroll_summary(
 def get_school_employees(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     return db.query(Employee).filter(Employee.school_id == context.school_id).all()
@@ -299,7 +285,7 @@ def get_school_employees(
 def get_school_payrolls(
     school_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*ADMIN_ROLES)),
 ):
     _require_requested_school(school_id, context)
     return _school_payrolls(db, context.school_id).all()

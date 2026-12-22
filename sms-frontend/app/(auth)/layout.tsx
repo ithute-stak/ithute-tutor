@@ -3,7 +3,6 @@ import {ArrowLeft, Edit2} from "lucide-react";
 import Link from "next/link";
 import {buttonVariants} from "@/components/ui/button";
 import Image from "next/image";
-import Logo from "@/app/favicon.ico"
 import AuthProvider from "@/provider/auth_provider";
 export default function AuthLayout({children}:Readonly<{children:React.ReactNode}>){
     return <div className="relative flex min-h-svh flex-col items-center justify-center">
@@ -17,7 +16,7 @@ export default function AuthLayout({children}:Readonly<{children:React.ReactNode
         </Link>
         <div className="flex w-full  flex-col gap-6">
             <Link href="/" className="flex items-center gap-2 self-center font-medium">
-                <Image src ={Logo} alt="logo" width={32} height={32}/>
+                <Image src="/favicon.ico" unoptimized alt="logo" width={32} height={32}/>
                 Ithute Solutions
             </Link>
             <AuthProvider> {children} </AuthProvider>

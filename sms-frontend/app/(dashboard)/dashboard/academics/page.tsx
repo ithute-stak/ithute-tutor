@@ -1,5 +1,7 @@
 "use client"
 
+import api from "@/lib/axios-setup"
+import { failure } from "@/components/school-services"
 import * as React from "react"
 import Link from "next/link"
 import {
@@ -54,8 +56,6 @@ export default function AcademicCenterPage() {
   const canManage = workspace?.is_platform_admin || ["school_admin", "principal", "vice_principal"].includes(workspace?.role ?? "")
 
   const refresh = React.useCallback(async () => {
-    setLoading(true)
-    setError(null)
     try {
       const [nextOverview, nextYears, nextTerms, assignments, timetable, assessments] = await Promise.all([
         getAcademicOverview(),
@@ -65,6 +65,7 @@ export default function AcademicCenterPage() {
         getTimetable(),
         getAssessments(),
       ])
+      setError(null)
       setOverview(nextOverview)
       setYears(nextYears)
       setTerms(nextTerms)
@@ -83,6 +84,14 @@ export default function AcademicCenterPage() {
   }, [])
 
   React.useEffect(() => { void refresh() }, [refresh])
+
+  async function changePeriod(path:string) {
+    if (!workspace || (path.endsWith("close") && !window.confirm("Close this period? Further marks and attendance will be blocked."))) return
+    try {
+      await api.post("/api/academic/"+path,{}, {headers:{"X-School-ID":workspace.school.id}})
+      await refresh()
+    } catch(e){setError(failure(e))}
+  }
 
   const submitYear = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -143,7 +152,7 @@ export default function AcademicCenterPage() {
       <div className="grid gap-4 lg:grid-cols-4">
         {[
           ["Curriculum", "Classes, grades and subjects offered by this school.", "/dashboard/subjects", BookOpen],
-          ["Teaching load", "Assign teachers to classes and subjects for the academic period.", "/dashboard/teachers/schedules", UsersRound],
+          ["Teaching load", "Assign teachers to classes and subjects for the academic period.", "/dashboard/students/attendance", UsersRound],
           ["Timetable", "Build and review school, class and teacher schedules.", "/dashboard/timetable", CalendarDays],
           ["Assessment & results", "Create assessments, capture marks and publish results.", "/dashboard/exams", ClipboardList],
         ].map(([title, description, href, Icon]) => {
@@ -158,7 +167,7 @@ export default function AcademicCenterPage() {
           <CardContent className="space-y-4">
             <div className="space-y-2">
               {years.length === 0 && <p className="text-sm text-muted-foreground">No academic years yet.</p>}
-              {years.map((year) => <div key={year.id} className="flex items-center justify-between rounded-lg border p-3"><div><div className="flex items-center gap-2 font-medium">{year.name}{year.is_current && <CheckCircle2 className="h-4 w-4" />}</div><div className="text-xs text-muted-foreground">{formatDate(year.start_date)} – {formatDate(year.end_date)}</div></div><span className="text-xs text-muted-foreground">{year.is_closed ? "Closed" : year.is_current ? "Current" : "Open"}</span></div>)}
+              {years.map((year) => <div key={year.id} className="flex items-center justify-between rounded-lg border p-3"><div><div className="flex items-center gap-2 font-medium">{year.name}{year.is_current && <CheckCircle2 className="h-4 w-4" />}</div><div className="text-xs text-muted-foreground">{formatDate(year.start_date)} – {formatDate(year.end_date)}</div></div><span className="text-xs text-muted-foreground">{year.is_closed ? "Closed" : year.is_current ? "Current" : "Open"}</span>{canManage&&!year.is_closed&&<Button size="sm" variant="outline" onClick={()=>changePeriod("years/"+year.id+"/close")}>Close year</Button>}</div>)}
             </div>
             {canManage && <form onSubmit={submitYear} className="grid gap-3 border-t pt-4 sm:grid-cols-3"><div className="grid gap-1.5"><Label>Year name</Label><Input value={yearForm.name} onChange={(e) => setYearForm((v) => ({ ...v, name: e.target.value }))} required /></div><div className="grid gap-1.5"><Label>Start date</Label><Input type="date" value={yearForm.start_date} onChange={(e) => setYearForm((v) => ({ ...v, start_date: e.target.value }))} required /></div><div className="grid gap-1.5"><Label>End date</Label><Input type="date" value={yearForm.end_date} onChange={(e) => setYearForm((v) => ({ ...v, end_date: e.target.value }))} required /></div><div className="sm:col-span-3"><Button type="submit" disabled={saving}><Plus className="mr-2 h-4 w-4" />Add academic year</Button></div></form>}
           </CardContent>
@@ -169,7 +178,11 @@ export default function AcademicCenterPage() {
           <CardContent className="space-y-4">
             <div className="space-y-2">
               {terms.length === 0 && <p className="text-sm text-muted-foreground">No academic terms yet.</p>}
-              {terms.map((term) => <div key={term.id} className="flex items-center justify-between rounded-lg border p-3"><div><div className="flex items-center gap-2 font-medium">{term.name}{term.is_current && <CheckCircle2 className="h-4 w-4" />}</div><div className="text-xs text-muted-foreground">{formatDate(term.start_date)} – {formatDate(term.end_date)}</div></div><span className="text-xs text-muted-foreground">#{term.sequence}</span></div>)}
+              {terms.map((term) => <div key={term.id} className="flex items-center justify-between rounded-lg border p-3"><div><div className="flex items-center gap-2 font-medium">{term.name}{term.is_current && <CheckCircle2 className="h-4 w-4" />}</div><div className="text-xs text-muted-foreground">{formatDate(term.start_date)} – {formatDate(term.end_date)}</div></div><span className="text-xs text-muted-foreground">{term.is_closed?"Closed":"#"+term.sequence}</span>
+                {canManage&&!term.is_closed&&<div className="flex flex-wrap gap-1">
+                  {!term.is_current&&<Button size="sm" variant="outline" onClick={()=>changePeriod("terms/"+term.id+"/activate")}>Activate</Button>}
+                  <Button size="sm" variant="outline" onClick={()=>changePeriod("terms/"+term.id+"/close")}>Close</Button>
+                </div>}</div>)}
             </div>
             {canManage && years.length > 0 && <form onSubmit={submitTerm} className="grid gap-3 border-t pt-4 sm:grid-cols-2"><div className="grid gap-1.5 sm:col-span-2"><Label>Academic year</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={termForm.academic_year_id} onChange={(e) => setTermForm((v) => ({ ...v, academic_year_id: e.target.value }))}>{years.filter((year) => !year.is_closed).map((year) => <option key={year.id} value={year.id}>{year.name}</option>)}</select></div><div className="grid gap-1.5"><Label>Term name</Label><Input value={termForm.name} onChange={(e) => setTermForm((v) => ({ ...v, name: e.target.value }))} required /></div><div className="grid gap-1.5"><Label>Sequence</Label><Input type="number" min={1} value={termForm.sequence} onChange={(e) => setTermForm((v) => ({ ...v, sequence: Number(e.target.value) }))} required /></div><div className="grid gap-1.5"><Label>Start date</Label><Input type="date" value={termForm.start_date} onChange={(e) => setTermForm((v) => ({ ...v, start_date: e.target.value }))} required /></div><div className="grid gap-1.5"><Label>End date</Label><Input type="date" value={termForm.end_date} onChange={(e) => setTermForm((v) => ({ ...v, end_date: e.target.value }))} required /></div><div className="sm:col-span-2"><Button type="submit" disabled={saving}><Plus className="mr-2 h-4 w-4" />Add term</Button></div></form>}
           </CardContent>

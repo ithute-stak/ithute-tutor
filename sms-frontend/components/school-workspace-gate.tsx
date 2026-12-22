@@ -11,6 +11,7 @@ import {
   activateSchoolWorkspace,
   createSchoolWorkspace,
 } from "@/api/schools/workspace"
+import { SchoolCollections } from "@/provider/dataProvider"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 
 const SCHOOL_CATEGORIES = [
@@ -28,6 +29,7 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
   const { workspace, memberships, loading, refreshWorkspace } = useSchoolWorkspace()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [created, remember] = useState<{id:string; name:string}>()
   const [form, setForm] = useState({
     name: "",
     category: "primary_school",
@@ -49,7 +51,7 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
     )
   }
 
-  if (workspace) return <>{children}</>
+  if (workspace) return <><SchoolCollections key={workspace.school.id} role={workspace.is_platform_admin ? "super_admin" : workspace.role}/>{children}</>
 
   if (memberships.length === 1) {
     return (
@@ -96,7 +98,7 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
     setError(null)
 
     try {
-      const school = await createSchoolWorkspace({
+      const school = created ?? await createSchoolWorkspace({
         name: form.name.trim(),
         category: form.category,
         school_code: form.school_code.trim() || null,
@@ -105,8 +107,9 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
         phone: form.phone.trim() || null,
         email: form.email.trim() || null,
       })
+      remember(school)
       await activateSchoolWorkspace(school.id)
-      window.location.reload()
+      window.location.replace("/dashboard/setup")
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to open the school workspace"
       setError(message)
@@ -133,33 +136,33 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
             <div className="grid gap-4 md:grid-cols-2">
               <div className="grid gap-2 md:col-span-2">
                 <Label htmlFor="school-name">School name</Label>
-                <Input id="school-name" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="e.g. Mountain View High School" minLength={2} required disabled={saving} />
+                <Input id="school-name" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="e.g. Mountain View High School" minLength={2} required disabled={saving || !!created} />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="school-category">School category</Label>
-                <select id="school-category" className="h-9 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50" value={form.category} onChange={(event) => setForm((current) => ({ ...current, category: event.target.value }))} disabled={saving}>
+                <select id="school-category" className="h-9 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50" value={form.category} onChange={(event) => setForm((current) => ({ ...current, category: event.target.value }))} disabled={saving || !!created}>
                   {SCHOOL_CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="school-code">School code</Label>
-                <Input id="school-code" value={form.school_code} onChange={(event) => setForm((current) => ({ ...current, school_code: event.target.value }))} placeholder="Optional" disabled={saving} />
+                <Input id="school-code" value={form.school_code} onChange={(event) => setForm((current) => ({ ...current, school_code: event.target.value }))} placeholder="Optional" disabled={saving || !!created} />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="registration-number">Registration number</Label>
-                <Input id="registration-number" value={form.registration_number} onChange={(event) => setForm((current) => ({ ...current, registration_number: event.target.value }))} placeholder="Optional" disabled={saving} />
+                <Input id="registration-number" value={form.registration_number} onChange={(event) => setForm((current) => ({ ...current, registration_number: event.target.value }))} placeholder="Optional" disabled={saving || !!created} />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="school-phone">Phone</Label>
-                <Input id="school-phone" value={form.phone} onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))} placeholder="Optional" disabled={saving} />
+                <Input id="school-phone" value={form.phone} onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))} placeholder="Optional" disabled={saving || !!created} />
               </div>
               <div className="grid gap-2 md:col-span-2">
                 <Label htmlFor="school-email">School email</Label>
-                <Input id="school-email" type="email" value={form.email} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} placeholder="Optional" disabled={saving} />
+                <Input id="school-email" type="email" value={form.email} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} placeholder="Optional" disabled={saving || !!created} />
               </div>
               <div className="grid gap-2 md:col-span-2">
                 <Label htmlFor="school-address">Address</Label>
-                <Input id="school-address" value={form.address} onChange={(event) => setForm((current) => ({ ...current, address: event.target.value }))} placeholder="Optional" disabled={saving} />
+                <Input id="school-address" value={form.address} onChange={(event) => setForm((current) => ({ ...current, address: event.target.value }))} placeholder="Optional" disabled={saving || !!created} />
               </div>
             </div>
 
@@ -167,11 +170,11 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
 
             <div className="flex flex-col gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="max-w-xl text-xs text-muted-foreground">
-                New school profiles start unverified. Verification by !thute confirms the institution but does not change the school's private workspace or ownership of its operational data.
+                New school profiles start unverified. Verification by !thute confirms the institution but does not change the school&apos;s private workspace or ownership of its operational data.
               </p>
               <Button type="submit" disabled={saving || form.name.trim().length < 2} className="shrink-0">
                 {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Open school workspace
+                {created ? "Retry opening "+created.name : "Open school workspace"}
               </Button>
             </div>
           </form>

@@ -8,11 +8,11 @@ from database.multi_tenant_school_management.models.student_transfer import Stud
 from database.session import engine
 
 
-if __name__ == "__main__":
+def ensure_schema(connection):
     # create_all handles fresh installations. The ALTER statements below make
     # this safe for existing Tutor databases that already have student_transfers.
     Base.metadata.create_all(
-        bind=engine,
+        bind=connection,
         tables=[StudentTransfer.__table__, StudentTransferEvent.__table__],
         checkfirst=True,
     )
@@ -41,8 +41,12 @@ if __name__ == "__main__":
         "CREATE INDEX IF NOT EXISTS ix_student_transfer_events_transfer_id ON student_transfer_events(transfer_id)",
     ]
 
-    with engine.begin() as connection:
-        for statement in statements:
-            connection.execute(text(statement))
+    for statement in statements:
+        connection.execute(text(statement))
 
     print("Tutor professional learner-transfer schema is ready.")
+
+
+if __name__ == "__main__":
+    with engine.begin() as connection:
+        ensure_schema(connection)

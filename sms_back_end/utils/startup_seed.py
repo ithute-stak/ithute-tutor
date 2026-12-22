@@ -7,7 +7,7 @@ import uuid
 from sqlalchemy.orm import Session
 
 from database.session import SessionLocal
-from database.multi_tenant_school_management.models import User, Grade, Class
+from database.multi_tenant_school_management.models import User, Grade, Class, Subject
 from database.multi_tenant_school_management.schemas.user import UserRole
 from utils.auth.password_hash_verify import hash_password
 
@@ -51,6 +51,9 @@ def seed_super_admin(db: Session):
 
 
 def seed_grades_and_classes(db: Session):
+    for name in ("English", "Sesotho", "Mathematics", "Science", "Social Studies", "Life Skills"):
+        if not db.query(Subject).filter_by(name=name).first():
+            db.add(Subject(name=name))
     grade_names = ["Grade-R"] + [f"Grade-{i}" for i in range(1, 13)]
 
     for grade_name in grade_names:
