@@ -1126,3 +1126,80 @@ def test_local_platform_login_and_review(workspace, monkeypatch):
         db.execute(text("UPDATE tutor_local_accounts SET enabled=false WHERE email=:email"), {"email": address})
         db.commit()
         assert client.get("/platform/schools").status_code == 401
+
+
+def test_one_time_single_admin_approval(workspace, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from routes import workspace_access as access
+    from utils.auth.tokens import get_current_user
+    from utils.school_registration import transition
+
+    db, author, (other, school), _links = workspace
+    reviewer = User(username="Operator", email=f"{uuid4()}@example.org",
+                    channel="local_platform", role="super_admin")
+    db.add(reviewer)
+    db.flush()
+    reviewer.local_login_email = reviewer.email
+    db.execute(text("""INSERT INTO tutor_local_accounts
+        (user_id, email, password_hash, school_identity_id) VALUES (:uid,:email,'fixture',:author)"""),
+        dict(uid=reviewer.id, email=reviewer.email, author=author.id))
+    transition(db, school, author.id, "pending", "Test reference")
+    db.commit()
+    revision = school.registration_review["revision"]
+    grant = f"{school.id}:{revision}:{reviewer.id}"
+    base = f"/platform/schools/{school.id}"
+    url = base + "/registration"
+    app = FastAPI()
+    app.include_router(access.router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: reviewer
+    with TestClient(app) as client:
+        def decide(**changes):
+            payload = dict(decision="verified", reason="Checked school records",
+                           acknowledge_self_review=True, expected_revision=revision)
+            return client.post(url, json={**payload, **changes})
+
+        def visible():
+            rows = client.get("/platform/schools").json()
+            return [r["id"] for r in rows if r["review"].get("allow_single_admin")]
+
+        for invalid in ("", grant.replace(revision, str(uuid4())),
+                        grant.replace(str(school.id), str(other.id)),
+                        grant.replace(str(reviewer.id), str(uuid4()))):
+            monkeypatch.setattr(access.settings, "TUTOR_SINGLE_ADMIN_APPROVAL", invalid)
+            assert visible() == [] and decide().status_code == 403
+        monkeypatch.setattr(access.settings, "TUTOR_SINGLE_ADMIN_APPROVAL", grant)
+        assert visible() == [str(school.id)]
+        assert decide(acknowledge_self_review=False).status_code == 403
+        assert decide(acknowledge_self_review="true").status_code == 422
+        assert decide(reason="  ").status_code == 422
+        assert decide(decision="changes_requested").status_code == 403
+        assert decide(expected_revision=str(uuid4())).status_code == 409
+        secondary = User(username="Second", email=f"{uuid4()}@example.org", role="super_admin")
+        db.add(secondary)
+        db.commit()
+        assert visible() == [] and decide().status_code == 403
+        db.delete(secondary)
+        db.commit()
+        school.is_active = False
+        db.commit()
+        assert decide().status_code == 403
+        school.is_active = True
+        old_name = school.name
+        school.name = "Changed"
+        db.commit()
+        assert decide().status_code == 403
+        school.name = old_name
+        db.commit()
+        result = decide().json()
+        assert result["verified"] and result["review"]["single_admin_approval"]
+        assert visible() == [] and decide().status_code == 409
+        audit = client.get(base+"/history").json()[0]
+        assert audit["actor_id"] == str(reviewer.id)
+        assert audit["details"]["submitted_by"] == str(author.id)
+        assert audit["details"]["previous_revision"] == revision
+        assert audit["details"]["single_admin_approval"] is True
+        assert audit["details"]["reason"] == "Checked school records"
+        assert not other.is_registered

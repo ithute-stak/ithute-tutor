@@ -87,3 +87,9 @@ Use a named administrator with a private, distinct email. On the API host, run
 If the person also has a local school login, include `--school-email SCHOOL_LOGIN` so Tutor blocks review of that person's own submissions. This records a conflict only. It does not grant either account the other account's permissions. Verify reviewer independence before making decisions.
 
 Deliver the single-use setup URL privately and remove the file. It expires after 24 hours. After setup, use Platform admin at /login. No public platform signup is provided. Platform sessions expire after one hour and a new login replaces the previous session. To revoke access, an operator should set enabled=false and clear session_digest, expires_at, invite_digest and invite_expires for that specific local account. Keep its user ID for audit history.
+
+## One-time platform approval
+
+For an explicitly authorized single-administrator exception, set TUTOR_SINGLE_ADMIN_APPROVAL on the API only to the exact school UUID, pending revision UUID and local platform reviewer UUID separated by colons. Leave unset by default. Never use an email or wildcard. The school must be active and unchanged, the reviewer must be linked to the submitter and Tutor must have exactly one super_admin user. An operator can disable the exception by removing the setting and restarting the API.
+
+The reviewer must acknowledge the conflict and provide a reason in Manage. The decision changes the revision and records single_admin_approval, the original submitter, decision actor and reason in the history. The old grant cannot be reused on resubmission. Remove the spent setting on the next rollout. This is internal Tutor verification only.

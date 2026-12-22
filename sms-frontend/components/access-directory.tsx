@@ -19,7 +19,7 @@ type Entry = {
 }
 type Change = {
   action: string; created_at: string; actor_id: string; subject_id?: string
-  details: { reason?: string; role?: string; active?: boolean; verified?: boolean }
+  details: { single_admin_approval?: boolean; reason?: string; role?: string; active?: boolean; verified?: boolean }
 }
 type Directory = { members: Entry[]; roles: string[]; history: Change[] }
 
@@ -148,6 +148,7 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
         <h3 className="border-t pt-5 font-semibold">Recent changes</h3>
         {!history.length && <p className="text-sm text-muted-foreground">No recent changes recorded.</p>}
         {history.map((change, i) => <div className="text-sm" key={i}>
+          {change.details.single_admin_approval && <strong>Single-administrator self-approval</strong>}
           <p>{change.action.startsWith("registration.") && label(change.action.replace(".", " ")) + " · "}{change.details.reason ?? change.action} {change.details.role && " · " + label(change.details.role)}
             {change.details.active !== undefined && (change.details.active ? " · Active" : " · Suspended")}
             {change.details.verified !== undefined && (change.details.verified ? " · Verified" : " · Unverified")}</p>

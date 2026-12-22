@@ -17,6 +17,8 @@ const labels = {
 }
 
 export type Review = {
+  allow_single_admin?: boolean
+  single_admin_approval?: boolean
   status: ReviewStatus
   revision?: string
   submitted_at?: string
@@ -85,15 +87,18 @@ export function SchoolRegistration({school, dirty, refresh}: {
 export function PlatformReview({id, review, active, reload}: {
   id:string; review:Review; active:boolean; reload:()=>void
 }) {
+  const [acknowledged,setAcknowledged] = useState(false)
+  const exception = review.status==="pending" && review.allow_single_admin
   const [reason,setReason] = useState("")
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState("")
   async function decide(decision:"verified"|"changes_requested"|"revoked") {
-    if (busy || reason.trim().length < 3) return
+    if (busy || reason.trim().length < 3 || (exception && (!acknowledged || decision!=="verified"))) return
     setBusy(true)
     setError("")
     try {
       await api.post("/api/platform/schools/"+id+"/registration", {
+        ...(exception ? {acknowledge_self_review:true} : {}),
         decision, reason:reason.trim(), expected_revision:review.revision ?? null,
       })
       toast.success(labels[decision])
@@ -103,6 +108,7 @@ export function PlatformReview({id, review, active, reload}: {
   const disabled = busy || reason.trim().length < 3
   return <section className="space-y-3 rounded-xl border bg-card p-4">
     <h3 className="font-semibold">{labels[review.status]}</h3>
+    {review.single_admin_approval && <p className="text-sm">Approved by the sole platform administrator who submitted this registration.</p>}
     {review.submitted_at && <p className="text-sm text-muted-foreground">Submitted {new Date(review.submitted_at).toLocaleString()}</p>}
     {review.profile && <dl className="grid gap-3 rounded-lg bg-muted p-4 text-sm sm:grid-cols-2">
       {Object.entries(review.profile).map(([key,value])=><div key={key} className="min-w-0">
@@ -113,14 +119,22 @@ export function PlatformReview({id, review, active, reload}: {
     {review.reason && <p className="text-sm wrap-anywhere">{review.reason}</p>}
     {review.status==="pending" && !active && <p>Reactivate the school before reviewing its submission.</p>}
     {((review.status==="pending" && active) || review.status==="verified") && <>
+      {exception && <div className="space-y-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm">
+        <h4 className="font-semibold">One-time approval by the sole administrator</h4>
+        <p>You submitted this registration. Your decision and reason will be recorded as a self-approval. This verifies the profile in Tutor only.</p>
+        <label className="flex items-start gap-2 font-medium">
+          <input type="checkbox" className="mt-1" checked={acknowledged} disabled={busy} onChange={e=>setAcknowledged(e.target.checked)}/>
+          I acknowledge that I am approving my own submission.
+        </label>
+      </div>}
       <label className="block text-sm font-medium">Review reason visible to the school
         <textarea className={field} rows={2} maxLength={400} value={reason} onChange={e=>setReason(e.target.value)}/>
       </label>
       {review.status==="verified" ?
         <Button variant="destructive" disabled={disabled} onClick={()=>decide("revoked")}>Withdraw verification</Button> :
         <div className="flex flex-wrap gap-3">
-          <Button disabled={disabled} onClick={()=>decide("verified")}>Approve registration</Button>
-          <Button variant="outline" disabled={disabled} onClick={()=>decide("changes_requested")}>Request corrections</Button>
+          <Button disabled={disabled || (exception && !acknowledged)} onClick={()=>decide("verified")}>Approve registration</Button>
+          {!exception && <Button variant="outline" disabled={disabled} onClick={()=>decide("changes_requested")}>Request corrections</Button>}
         </div>}
     </>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

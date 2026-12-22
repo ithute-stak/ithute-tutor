@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     DB_PASSWORD: str = ""
     DB_NAME: str = "ithute_tutor"
 
+    # Exact school:pending revision:platform user IDs. Empty disables the exception.
+    TUTOR_SINGLE_ADMIN_APPROVAL: str = ""
+
     # Public product URLs.
     TUTOR_PUBLIC_URL: str = "https://tutor.ithute.co.ls"
     TUTOR_FRONTEND_URL: str = "https://tutor.ithute.co.ls"
