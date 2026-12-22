@@ -18,6 +18,9 @@ from database.multi_tenant_school_management.models import School, SchoolMembers
 from database.multi_tenant_school_management.schemas.user import UserLogin, UserRead, UserUpdate
 from database.session import get_db, bind_actor
 from utils.auth.password_hash_verify import hash_password, verify_password
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+from utils.auth import local_school
 from utils.auth.tokens import authenticate_user, get_current_user
 from utils.central_auth import (
     CentralAuthError,
@@ -244,6 +247,7 @@ def oidc_callback(
     if destination in ("/platform", "/dashboard") and request.cookies.get("tutor_mobile_login") == "1":
         destination = "/research/?view=school"
     response = RedirectResponse(f"{settings.TUTOR_FRONTEND_URL.rstrip('/')}{destination}", status_code=303)
+    response.delete_cookie(local_school.COOKIE, path="/", secure=True)
     _set_session_cookies(response, access_token, refresh_token)
     for name in (
         settings.AUTH_OIDC_STATE_COOKIE_NAME,
@@ -282,6 +286,8 @@ def link_existing_tutor_profile(
 
 @router.get("/me", response_model=UserRead)
 def me(current_user: User = Depends(get_current_user)):
+    if getattr(current_user, "local_login_email", None):
+        return UserRead.model_validate(current_user).model_copy(update={"email": current_user.local_login_email})
     return current_user
 
 
@@ -365,7 +371,13 @@ def refresh(request: Request):
 
 
 @router.post("/logout")
-def logout(request: Request):
+def logout(request: Request, db: Session = Depends(get_db)):
+    if local_school.COOKIE in request.cookies:
+        local_school.revoke(request, db)
+        response = _auth_json({"message": "Logged out successfully"})
+        response.delete_cookie(local_school.COOKIE, path="/", secure=True)
+        _clear_session_cookies(response)
+        return response
     refresh_token = request.cookies.get(settings.AUTH_REFRESH_COOKIE_NAME)
     if refresh_token:
         try:
@@ -474,6 +486,8 @@ def update_user(
             raise HTTPException(status_code=400, detail="local Tutor passwords are migration-only")
         update_data["password"] = hash_password(update_data["password"])
 
+    if user.channel == "local_school" and ("email" in update_data or "password" in update_data):
+        raise HTTPException(403, "Local credentials cannot be changed here")
     if "email" in update_data and user.auth_user_id is not None and update_data["email"] != user.email:
         raise HTTPException(status_code=400, detail="central account email is managed by !thute Auth")
 
@@ -528,3 +542,27 @@ def remove_user_from_school(
         "user_id": str(user.id),
         "school_id": str(context.school_id),
     }
+
+school_limiter = Limiter(key_func=get_remote_address)
+
+
+@router.post("/school/login")
+@school_limiter.limit("5/minute")
+def school_login(request: Request, payload: UserLogin, db: Session = Depends(get_db)):
+    local_school.same_origin(request)
+    response = _auth_json({"signed_in": True})
+    _clear_session_cookies(response)
+    local_school.start(db, str(payload.email), payload.password, response)
+    return response
+
+
+class SchoolActivation(UserLogin):
+    invite: str
+
+
+@router.post("/school/activate")
+@school_limiter.limit("5/minute")
+def activate_school_login(request: Request, payload: SchoolActivation, db: Session = Depends(get_db)):
+    local_school.same_origin(request)
+    local_school.activate(db, str(payload.email), payload.invite, payload.password)
+    return _auth_json({"activated": True})

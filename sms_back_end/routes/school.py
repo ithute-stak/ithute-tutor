@@ -45,6 +45,8 @@ def create_school(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    if getattr(user, "channel", None) == "local_school":
+        raise HTTPException(403, "School accounts cannot provision other schools")
     try:
         return school_service.create_school_service(db, data, user)
     except PermissionError as exc:

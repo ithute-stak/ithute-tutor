@@ -20,6 +20,9 @@ def get_current_user(
     migration-only local JWT keypair. Production disables legacy Tutor auth, so
     importing this module must never require local JWT key material.
     """
+    from utils.auth import local_school
+    if local_school.COOKIE in request.cookies and "authorization" not in request.headers:
+        return local_school.current(request, db)
     claims = require_central_claims(request)
     user = resolve_tutor_user(db, claims)
     bind_actor(db, user.id)
