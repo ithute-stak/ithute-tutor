@@ -212,7 +212,7 @@ def close_student_enrollment(
         StudentEnrollment.student_id == student_id,
         StudentEnrollment.school_id == context.school_id,
         StudentEnrollment.is_current.is_(True),
-    ).first()
+    ).with_for_update().first()
     if enrollment is None:
         raise HTTPException(404, "Active enrolment not found in this school")
     if enrollment.start_date and payload.effective_date < enrollment.start_date:
@@ -251,7 +251,8 @@ def read_students(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*DIRECTORY)),
 ):
-    return _students_for_school(db, context.school_id).all()
+    return [dict(id=s.id, admission_number=s.admission_number, user=s.user, class_id=room)
+            for s, room in _students_for_school(db, context.school_id).add_columns(StudentEnrollment.class_id)]
 
 
 @router.get("/{student_id}", response_model=StudentRead)
@@ -263,7 +264,9 @@ def get_student(
     student = _student_for_school(db, student_id, context.school_id)
     if not student:
         raise HTTPException(404, "Student not found in this school")
-    return student
+    current = db.query(StudentEnrollment).filter_by(
+        school_id=context.school_id, student_id=student.id, is_current=True).one()
+    return dict(id=student.id, admission_number=student.admission_number, user=student.user, class_id=current.class_id)
 
 
 @router.delete("/{student_id}")

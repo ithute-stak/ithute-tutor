@@ -1366,3 +1366,132 @@ def test_extended_configuration_validation(workspace):
     assert policy.recommendation([70, 50], 60) == "Eligible"
     assert policy.recommendation([100, None], 100) == "Incomplete"
     assert rules_for(db, a.id).promotion is None
+
+
+def test_year_end_mixed_rollover(workspace, monkeypatch):
+    from datetime import date
+    from database.multi_tenant_school_management.models import (
+        Class, Grade, SchoolClass, Student, StudentEnrollment, Person, Subject)
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear, AcademicTerm, Assessment
+    from routes import year_end as end
+    from routes.academic_core import CalendarCreate, create_calendar, report_card
+    from routes.students import read_students
+    from utils.school_context import SchoolContext
+
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    monkeypatch.setattr(end, "school_today", lambda *_: date(2027, 1, 1))
+    def calendar(year, current):
+        dates = dict(start_date=date(year, 1, 1), end_date=date(year, 12, 31))
+        return create_calendar(CalendarCreate(name=str(year), **dates, current_sequence=current,
+                               terms=[dict(name="Block A", **dates)]), db, ctx)
+    old, new = calendar(2026, 1), calendar(2027, None)
+    term = db.query(AcademicTerm).filter_by(academic_year_id=old.id).one()
+    rooms = []
+    for i in range(2):
+        grade = Grade(name=uuid4().hex)
+        db.add(grade)
+        db.flush()
+        room = Class(name=uuid4().hex, grade_id=grade.id)
+        db.add(room)
+        db.flush()
+        db.add(SchoolClass(class_id=room.id, school_id=b.id, capacity=3 if not i else 1))
+        rooms.append(room.id)
+    pupils = []
+    for _ in range(3):
+        uid = uuid4()
+        db.add(User(id=uid, school_id=b.id, username=str(uid), email=f"{uid}@example.org", role="student"))
+        db.flush()
+        db.add(SchoolMembership(school_id=b.id, user_id=uid, role="student"))
+        db.flush()
+        db.add(Person(id=uid, first_name="Test", last_name="Learner", gender="female",
+                      date_of_birth=date(2010, 1, 1), nationality="Mosotho"))
+        db.add(Student(id=uid, admission_number=uuid4().hex[:12], class_id=rooms[0]))
+        db.flush()
+        row = StudentEnrollment(school_id=b.id, student_id=uid, class_id=rooms[0],
+                                academic_year_id=old.id, start_date=old.start_date)
+        db.add(row)
+        pupils.append(row)
+    db.flush()
+    assert len(end.workspace(db, ctx)["learners"]) == 3
+    plan = end.Plan(school_id=b.id, source=old.id, target=new.id, decisions=[
+        end.Choice(enrollment=pupils[0].id, action="promote", destination=rooms[1]),
+        end.Choice(enrollment=pupils[1].id, action="repeat", destination=rooms[0]),
+        end.Choice(enrollment=pupils[2].id, action="graduate")])
+    with pytest.raises(HTTPException, match="calendar changed"):
+        end.preview(plan.model_copy(update={"school_id":a.id}), db, ctx)
+    with pytest.raises(HTTPException, match="exactly once"):
+        end.preview(plan.model_copy(update={"decisions":plan.decisions[:2]}), db, ctx)
+    with pytest.raises(HTTPException, match="different grade"):
+        end.preview(plan.model_copy(update={"decisions":[plan.decisions[0].model_copy(
+            update={"destination":rooms[0]}), *plan.decisions[1:]]}), db, ctx)
+    with pytest.raises(HTTPException, match="places"):
+        end.preview(plan.model_copy(update={"decisions":[*plan.decisions[:2],
+            end.Choice(enrollment=pupils[2].id, action="promote", destination=rooms[1])]}), db, ctx)
+    reviewed = end.preview(plan, db, ctx)
+    confirm = end.Confirm(school_id=b.id, preview=reviewed["preview"], confirm=True)
+    assert all(row.is_current for row in pupils)
+    monkeypatch.setattr(end, "school_today", lambda *_: date(2026, 12, 31))
+    with pytest.raises(HTTPException, match="Finalisation opens"):
+        end.complete(confirm, db, ctx)
+    monkeypatch.setattr(end, "school_today", lambda *_: date(2027, 1, 1))
+    with pytest.raises(HTTPException, match="not found"):
+        end.complete(confirm, db, SchoolContext(b.id, "school_admin", uuid4()))
+    subject = Subject(name=uuid4().hex)
+    db.add(subject)
+    db.flush()
+    exam = Assessment(school_id=b.id, academic_year_id=old.id, term_id=term.id,
+                      subject_id=subject.id, class_id=rooms[0], title="Final", max_score=100,
+                      assessment_date=term.end_date)
+    db.add(exam)
+    db.flush()
+    with pytest.raises(HTTPException, match="lock"):
+        end.complete(confirm, db, ctx)
+    exam.is_locked = exam.is_published = True
+    db.flush()
+    capacity = db.query(SchoolClass).filter_by(school_id=b.id,class_id=rooms[1]).one()
+    capacity.capacity = 2
+    db.flush()
+    with pytest.raises(HTTPException, match="changed"):
+        end.complete(confirm, db, ctx)
+    assert old.is_current and all(row.is_current for row in pupils)
+    confirm.preview = end.preview(plan, db, ctx)["preview"]
+    result = end.complete(confirm, db, ctx)
+    assert result["counts"] == {"graduate":1,"promote":1,"repeat":1}
+    assert old.is_closed and term.is_closed and new.is_current
+    assert db.query(AcademicTerm).filter_by(academic_year_id=new.id).one().is_current
+    assert [p.status for p in pupils] == ["completed","completed","graduated"]
+    assert all(p.end_date == old.end_date and not p.is_current for p in pupils)
+    assert not db.query(SchoolMembership).filter_by(school_id=b.id,user_id=pupils[2].student_id).one().is_active
+    assert {r["id"]:r["class_id"] for r in read_students(db,ctx)} == {
+        pupils[0].student_id:rooms[1], pupils[1].student_id:rooms[0]}
+    assert report_card(pupils[2].student_id,term.id,db,ctx)["class_id"] == str(rooms[0])
+    assert any(h["action"] == "year_end.complete" for h in end.history(db,ctx))
+    assert end.register_pdf(result["id"],db,ctx).body.startswith(b"%PDF")
+    with pytest.raises(HTTPException,match="not found"):
+        end.register_pdf(result["id"],db,SchoolContext(a.id,"principal",user.id))
+    with pytest.raises(HTTPException):
+        end.complete(confirm, db, ctx)
+    assert db.query(AcademicYear).filter_by(school_id=b.id,is_current=True).count() == 1
+
+
+
+def test_year_end_permissions_and_override():
+    from routes import year_end as end
+    from utils.school_context import SchoolContext
+    school, actor, source, target, placement, room = [uuid4() for _ in range(6)]
+    with pytest.raises(HTTPException) as denied:
+        end.managers(SchoolContext(school, "teacher", actor))
+    assert denied.value.status_code == 403
+    data = dict(school_id=school,source=source,target=target,rooms=[
+        dict(id=room,grade=uuid4(),reserved=0,capacity=1,name="A")],
+        learners=[dict(enrollment=placement,room=room,recommendation="Eligible")])
+    plan = end.Plan(school_id=school,source=source,target=target,decisions=[
+        end.Choice(enrollment=placement,action="repeat",destination=room)])
+    with pytest.raises(HTTPException, match="reason"):
+        end._review(data,plan)
+    plan.reason = "Approved by staff after review"
+    assert end._review(data,plan)["overrides"] == 1
+    plan.decisions[0].destination = uuid4()
+    with pytest.raises(HTTPException, match="this school"):
+        end._review(data,plan)

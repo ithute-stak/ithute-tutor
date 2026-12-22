@@ -30,11 +30,13 @@ def platform(user: User = Depends(get_current_user)):
 
 
 def record(db, school, actor, action, details, subject=None):
+    entry_id = uuid4()
     db.execute(text("""INSERT INTO tutor_access_log
         (id,school_id,actor_id,subject_id,action,details)
         VALUES (:id,:school,:actor,:subject,:action,CAST(:details AS jsonb))"""),
-        dict(id=uuid4(), school=school, actor=actor, subject=subject,
+        dict(id=entry_id, school=school, actor=actor, subject=subject,
              action=action, details=json.dumps(details)))
+    return entry_id
 
 
 def school_row(school):
