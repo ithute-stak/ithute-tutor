@@ -11,3 +11,7 @@ venv
 *.log
 test_main.http
 media/students
+.env*
+*.pem
+*.key
+private_receipts
