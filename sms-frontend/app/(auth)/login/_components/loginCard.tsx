@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { useSearchParams } from "next/navigation";
+
 import { Building2, Loader2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 
@@ -26,8 +26,7 @@ import { PasswordInput } from "@/components/customUI/password-input";
 type Mode = "choose" | "link" | "new";
 
 export const LoginCard = () => {
-    const searchParams = useSearchParams();
-    const linkRequired = searchParams.get("link_required") === "1";
+
     const [mode, setMode] = useState<Mode>("choose");
     const [loading, setLoading] = useState(false);
     const [email, setEmail] = useState("");
@@ -45,7 +44,7 @@ export const LoginCard = () => {
         setLoading(true);
         try {
             await linkCentralAccount(email, password);
-            toast.success("Tutor profile linked to your !thute account");
+            toast.success("Tutor profile linked to your Ithute account");
             // Treat identity/profile linking as an authentication boundary. A full
             // replace starts the dashboard with a fresh Redux/session bootstrap
             // from the authoritative HttpOnly cookies and cannot race AuthProvider.
@@ -62,7 +61,7 @@ export const LoginCard = () => {
         setLoading(true);
         try {
             await provisionTutorProfile(username, email);
-            toast.success("Your !thute Tutor profile is ready");
+            toast.success("Your Ithute Tutor profile is ready");
             // Reload into onboarding so AuthProvider bootstraps against the newly
             // created profile before rendering this protected route.
             window.location.replace("/onboarding/school");
@@ -79,28 +78,11 @@ export const LoginCard = () => {
                 <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-slate-950 text-white">
                     <ShieldCheck className="size-6" />
                 </div>
-                <CardTitle className="text-2xl font-semibold">
-                    {linkRequired ? "Complete your Tutor setup" : "Welcome to !thute Tutor"}
-                </CardTitle>
-                <CardDescription>
-                    {linkRequired
-                        ? "Your central !thute account is signed in. Link an existing Tutor profile or create a new Tutor profile."
-                        : "Tutor uses your central !thute account. One identity works across Ithute products."}
-                </CardDescription>
+                <CardTitle className="text-2xl font-semibold text-slate-900">Complete your Tutor setup</CardTitle>
+                <CardDescription className="text-slate-600">Create your Tutor profile or link your existing account.</CardDescription>
             </CardHeader>
-
             <CardContent className="flex flex-col gap-5">
-                {!linkRequired ? (
-                    <Button
-                        className="h-11 w-full text-base font-medium"
-                        type="button"
-                        disabled={loading}
-                        onClick={handleCentralLogin}
-                    >
-                        {loading && <Loader2 className="mr-2 size-5 animate-spin" />}
-                        Continue with !thute
-                    </Button>
-                ) : mode === "choose" ? (
+                {mode === "choose" ? (
                     <div className="grid gap-3">
                         <Button
                             className="h-auto justify-start gap-3 p-4 text-left"
@@ -111,7 +93,7 @@ export const LoginCard = () => {
                             <Building2 className="size-5 shrink-0" />
                             <span>
                                 <span className="block font-semibold">I&apos;m new to Tutor</span>
-                                <span className="block text-xs font-normal text-muted-foreground">
+                                <span className="block whitespace-normal text-xs font-normal text-slate-600">
                                     Create your Tutor profile and open a school workspace.
                                 </span>
                             </span>
@@ -125,13 +107,13 @@ export const LoginCard = () => {
                             <ShieldCheck className="size-5 shrink-0" />
                             <span>
                                 <span className="block font-semibold">I already used Tutor</span>
-                                <span className="block text-xs font-normal text-muted-foreground">
+                                <span className="block whitespace-normal text-xs font-normal text-slate-600">
                                     Prove your old Tutor credentials once and link the profile safely.
                                 </span>
                             </span>
                         </Button>
                         <Button type="button" variant="ghost" onClick={handleCentralLogin} disabled={loading}>
-                            Use a different !thute account
+                            Use a different Ithute account
                         </Button>
                     </div>
                 ) : mode === "link" ? (
@@ -189,8 +171,8 @@ export const LoginCard = () => {
                                 disabled={loading}
                             />
                         </div>
-                        <p className="text-xs text-muted-foreground">
-                            If your central !thute account has a verified email, this email must match it. We do not merge profiles just because emails look alike.
+                        <p className="text-xs text-slate-600">
+                            If your central Ithute account has a verified email, this email must match it. We do not merge profiles just because emails look alike.
                         </p>
                         <Button className="h-11 w-full" type="submit" disabled={loading}>
                             {loading && <Loader2 className="mr-2 size-5 animate-spin" />}

@@ -124,30 +124,43 @@ def _user_belongs_to_school(db: Session, user: User, school_id: uuid.UUID) -> bo
     return _membership_for_school(db, user.id, school_id) is not None
 
 
-@router.get("/oidc/login")
-def oidc_login(mobile: bool = False) -> RedirectResponse:
+def _begin_authorization(*, mobile: bool, inline: bool):
     verifier = secrets.token_urlsafe(64)[:96]
     state_value = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
-    query = urlencode(
-        {
-            "response_type": "code",
-            "client_id": settings.AUTH_AUDIENCE,
-            "redirect_uri": settings.AUTH_OIDC_REDIRECT_URI,
-            "code_challenge": _pkce_challenge(verifier),
-            "code_challenge_method": "S256",
-            "scope": "openid profile email phone",
-            "state": state_value,
-            "nonce": nonce,
-        }
-    )
-    response = RedirectResponse(f"{settings.auth_authorization_url}?{query}", status_code=303)
+    fields = {
+        "response_type": "code",
+        "client_id": settings.AUTH_AUDIENCE,
+        "redirect_uri": settings.AUTH_OIDC_REDIRECT_URI,
+        "code_challenge": _pkce_challenge(verifier),
+        "code_challenge_method": "S256",
+        "scope": "openid profile email phone",
+        "state": state_value,
+        "nonce": nonce,
+    }
+    if inline:
+        response = JSONResponse(fields)
+    else:
+        response = RedirectResponse(f"{settings.auth_authorization_url}?{urlencode(fields)}", status_code=303)
     short_cookie = _cookie_kwargs(600)
     response.set_cookie("tutor_mobile_login", "1" if mobile else "0", **short_cookie)
     response.set_cookie(settings.AUTH_OIDC_STATE_COOKIE_NAME, state_value, **short_cookie)
     response.set_cookie(settings.AUTH_OIDC_NONCE_COOKIE_NAME, nonce, **short_cookie)
     response.set_cookie(settings.AUTH_OIDC_VERIFIER_COOKIE_NAME, verifier, **short_cookie)
     return _no_store(response)
+
+
+@router.get("/oidc/login")
+def oidc_login(mobile: bool = False) -> RedirectResponse:
+    return _begin_authorization(mobile=mobile, inline=False)
+
+
+@router.post("/oidc/prepare")
+def prepare_login(request: Request) -> JSONResponse:
+    """Prepare the same OIDC flow for the form that posts directly to Ithute Auth."""
+    if request.headers.get("origin") != settings.TUTOR_FRONTEND_URL.rstrip("/"):
+        raise HTTPException(403, "Invalid origin")
+    return _begin_authorization(mobile=False, inline=True)
 
 
 @router.get("/oidc/callback")
