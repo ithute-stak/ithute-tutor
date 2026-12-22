@@ -199,25 +199,76 @@ def _enrolled(db: Session, school_id: UUID, student_id: UUID, class_id: UUID | N
     return enrollment
 
 
+def _add_year(db: Session, school_id: UUID, payload: AcademicYearCreate):
+    if payload.end_date < payload.start_date:
+        raise HTTPException(400, "Academic year end date must be after start date")
+    db.query(School).filter_by(id=school_id).with_for_update().one()
+    if db.query(AcademicYear).filter_by(school_id=school_id).filter(or_(
+        AcademicYear.name == payload.name,
+        and_(AcademicYear.start_date <= payload.end_date, AcademicYear.end_date >= payload.start_date)
+    )).first():
+        raise HTTPException(409, "Academic year name or dates conflict with an existing year")
+    if payload.is_current:
+        db.query(AcademicTerm).filter_by(school_id=school_id).update({AcademicTerm.is_current: False})
+        db.query(AcademicYear).filter(AcademicYear.school_id == school_id).update({AcademicYear.is_current: False})
+    item = AcademicYear(school_id=school_id, **payload.model_dump())
+    db.add(item)
+    return item
+
+
+class CalendarPeriod(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=2, max_length=80)
+    start_date: date
+    end_date: date
+
+
+class CalendarCreate(CalendarPeriod):
+    terms: list[CalendarPeriod] = Field(min_length=1, max_length=20)
+    current_sequence: int | None = Field(default=None, ge=1, le=20, strict=True)
+
+
+@router.post("/calendar", response_model=AcademicYearRead, status_code=201)
+def create_calendar(payload: CalendarCreate, db: Session = Depends(get_db),
+                    context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
+    """Create one school year and its ordered periods in one transaction."""
+    from routes.workspace_access import record
+
+    names = set()
+    previous = None
+    for period in payload.terms:
+        if period.name.casefold() in names:
+            raise HTTPException(422, "Each term needs a distinct name.")
+        if not payload.start_date <= period.start_date <= period.end_date <= payload.end_date:
+            raise HTTPException(422, "Enter ordered dates within the academic year for every term.")
+        if previous and previous >= period.start_date:
+            raise HTTPException(422, "List terms in date order without overlaps.")
+        names.add(period.name.casefold())
+        previous = period.end_date
+    if payload.current_sequence and payload.current_sequence > len(payload.terms):
+        raise HTTPException(422, "Select a term in this calendar.")
+
+    sid = context.school_id
+    year = _add_year(db, sid, AcademicYearCreate(name=payload.name, start_date=payload.start_date,
+        end_date=payload.end_date, is_current=payload.current_sequence is not None))
+    db.flush()
+    for sequence, period in enumerate(payload.terms, 1):
+        db.add(AcademicTerm(school_id=sid, academic_year_id=year.id, sequence=sequence,
+                            is_current=sequence == payload.current_sequence, **period.model_dump()))
+    record(db, sid, context.user_id, "calendar.created",
+           {"year_id": str(year.id), **payload.model_dump(mode="json")})
+    db.commit()
+    db.refresh(year)
+    return year
+
+
 @router.post("/years", response_model=AcademicYearRead, status_code=201)
 def create_academic_year(
     payload: AcademicYearCreate,
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS)),
 ):
-    if payload.end_date < payload.start_date:
-        raise HTTPException(400, "Academic year end date must be after start date")
-    db.query(School).filter_by(id=context.school_id).with_for_update().one()
-    if db.query(AcademicYear).filter_by(school_id=context.school_id).filter(or_(
-        AcademicYear.name == payload.name,
-        and_(AcademicYear.start_date <= payload.end_date, AcademicYear.end_date >= payload.start_date)
-    )).first():
-        raise HTTPException(409, "Academic year name or dates conflict with an existing year")
-    if payload.is_current:
-        db.query(AcademicTerm).filter_by(school_id=context.school_id).update({AcademicTerm.is_current: False})
-        db.query(AcademicYear).filter(AcademicYear.school_id == context.school_id).update({AcademicYear.is_current: False})
-    item = AcademicYear(school_id=context.school_id, **payload.model_dump())
-    db.add(item)
+    item = _add_year(db, context.school_id, payload)
     db.commit()
     db.refresh(item)
     return item

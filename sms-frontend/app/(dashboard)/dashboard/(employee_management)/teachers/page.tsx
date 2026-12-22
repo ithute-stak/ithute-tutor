@@ -1,5 +1,6 @@
 'use client';
 
+import { SchoolTermPicker } from "@/components/calendar-settings"
 import React from 'react';
 import { motion } from 'framer-motion';
 import {
@@ -158,17 +159,7 @@ export default function PrincipalTeacherAnalyticsDashboard() {
                                 />
                             </div>
 
-                            <Select>
-                                <SelectTrigger className="h-11 w-full rounded-2xl sm:w-[180px]">
-                                    <SelectValue placeholder="Select Term" />
-                                </SelectTrigger>
-
-                                <SelectContent>
-                                    <SelectItem value="term1">Term 1</SelectItem>
-                                    <SelectItem value="term2">Term 2</SelectItem>
-                                    <SelectItem value="term3">Term 3</SelectItem>
-                                </SelectContent>
-                            </Select>
+                            <SchoolTermPicker/>
 
                             <Button className="h-11 rounded-2xl px-6">
                                 Generate Report

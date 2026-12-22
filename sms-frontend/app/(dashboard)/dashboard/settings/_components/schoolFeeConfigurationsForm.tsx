@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import {Button} from "@/components/ui/button";
 import {AlertCircle, CalendarDays, CheckCircle2, Loader2, School, Wallet} from "lucide-react";
-import {format} from "date-fns";
+import {format, parseISO} from "date-fns";
 import {Label} from "@/components/ui/label";
 import {Select, SelectContent, SelectItem, SelectTrigger, SelectValue} from "@/components/ui/select";
 import {Popover, PopoverContent, PopoverTrigger} from "@/components/ui/popover";
@@ -24,7 +24,10 @@ import {Calendar} from "@/components/ui/calendar";
 import {cn} from "@/lib/utils";
 import {Switch} from "@/components/ui/switch";
 import {DialogHeroHeader} from "@/components/customUI/dialogHeader";
-import {SchoolSelectPopover} from "@/components/customUI/schoolSelectPopover";
+import {useSchoolWorkspace} from "@/provider/school_workspace_provider";
+import type {AcademicYear} from "@/api/academic";
+import api from "@/lib/axios-setup";
+import {toast} from "sonner";
 
 const feeStructureOptions = [
     {
@@ -50,6 +53,21 @@ interface FormProps {
 
 export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialData}: FormProps) {
     const dispatch = useAppDispatch()
+    const {workspace} = useSchoolWorkspace()
+    const schoolId = workspace?.school.id
+    const [years,setYears] = React.useState<AcademicYear[]>([])
+    React.useEffect(()=>{
+        if (!open || !schoolId || mode !== "create") return
+        const controller = new AbortController()
+        api.get<AcademicYear[]>("/api/academic/years", {
+            headers: {"X-School-ID":schoolId}, signal:controller.signal,
+        }).then(r=>{
+            if (!controller.signal.aborted) setYears(r.data)
+        }).catch(()=>{
+            if (!controller.signal.aborted) toast.error("Calendar unavailable. Enter billing dates manually.")
+        })
+        return ()=>controller.abort()
+    },[open,schoolId,mode])
 
     const {loading} = useAppSelector(
         (state) => state.schoolFeeConfiguration
@@ -62,7 +80,7 @@ export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialDat
     */
     const initialFormValues = React.useMemo<SchoolFeeConfigurationCreate>(
         () => ({
-            school_id: initialData?.school_id ?? '',
+            school_id: initialData?.school_id ?? schoolId ?? '',
             year_start: initialData?.year_start ?? '',
             year_end: initialData?.year_end ?? '',
             fee_structure:
@@ -72,7 +90,7 @@ export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialDat
             allow_late_payments:
                 initialData?.allow_late_payments ?? true,
         }),
-        [initialData]
+        [initialData, schoolId]
     )
 
     const [form, setForm] =
@@ -121,10 +139,15 @@ export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialDat
     */
 
     async function handleSubmit() {
-        if (!yearStart || !yearEnd) return
+        if (!yearStart || !yearEnd || !schoolId) return
+        if (yearEnd < yearStart) {
+            toast.error("Billing dates must be in order.")
+            return
+        }
 
         const payload = {
             ...form,
+            school_id: schoolId,
             year_start: format(yearStart, 'yyyy-MM-dd'),
             year_end: format(yearEnd, 'yyyy-MM-dd'),
         }
@@ -146,9 +169,9 @@ export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialDat
 
             await dispatch(fetchSchoolFeeConfigurations())
 
-            onOpenChange(false)
+            handleOpenChange(false)
         } catch (error) {
-            console.error(error)
+            toast.error(typeof error === "string" ? error : "Unable to save the fee configuration.")
         }
     }
 
@@ -165,15 +188,10 @@ export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialDat
                 <div className="space-y-8 p-8">
                     {/* SCHOOL + STRUCTURE */}
                     <div className="grid gap-6 md:grid-cols-2">
-                        <SchoolSelectPopover
-                            id={form.school_id}
-                            setId={(schoolId: string) =>
-                                setForm((prev) => ({
-                                    ...prev,
-                                    school_id: schoolId,
-                                }))
-                            }
-                        />
+                        <div className="space-y-3">
+                            <Label>School</Label>
+                            <p className="rounded-lg bg-muted p-3">{workspace?.school.name}</p>
+                        </div>
                         <div className="space-y-3">
                             <Label className="text-sm font-semibold">
                                 Fee Structure
@@ -215,6 +233,21 @@ export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialDat
                         </div>
                     </div>
 
+                    {mode==="create" && years.some(y=>y.school_id===schoolId) &&
+                      <label className="block text-sm font-medium">Copy billing dates from an academic year
+                        <select value="" className="mt-2 block w-full rounded-lg border bg-background p-3"
+                          onChange={e=>{
+                            const year=years.find(y=>y.id===e.target.value && y.school_id===schoolId)
+                            if (year) {
+                              setYearStart(parseISO(year.start_date))
+                              setYearEnd(parseISO(year.end_date))
+                            }
+                          }}>
+                          <option value="" disabled>Choose a year to fill both dates</option>
+                          {years.filter(y=>y.school_id===schoolId).map(y=>
+                            <option value={y.id} key={y.id}>{y.name} · {y.start_date} – {y.end_date}</option>)}
+                        </select>
+                      </label>}
                     {/* DATES */}
                     <div className="grid gap-6 md:grid-cols-2">
                         <div className="space-y-3">
