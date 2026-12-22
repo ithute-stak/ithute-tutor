@@ -1,7 +1,8 @@
 "use client"
 
 import {useEffect,useState} from "react"
-import {GraduationCap} from "lucide-react"
+import Image from "next/image"
+import {CalendarDays} from "lucide-react"
 import {AdmissionForm,root,type Intake} from "@/components/admission-form"
 import api from "@/lib/axios-setup"
 import {failure} from "@/components/school-services"
@@ -19,14 +20,21 @@ export default function Apply(){
     else Promise.resolve().then(()=>setError("Ask the school for its application link."))
     return ()=>c.abort()
   },[])
-  return <main className="min-h-screen bg-muted/40 p-4 sm:py-10">
-    <div className="mx-auto max-w-2xl space-y-5">
-      <header className="space-y-3 rounded-2xl bg-gradient-to-br from-[#10263e] to-[#126c75] p-6 text-white">
-        <p className="flex items-center gap-2 text-sm text-teal-100"><GraduationCap/> Ithute Tutor · Student admissions</p>
-        <h1 className="break-words text-2xl font-bold">{options?.school??"School application"}</h1>
-        {options&&<p>Apply for a place and save your reference after submitting.</p>}
-      </header>
-      {options?<AdmissionForm school={school} options={options}/>:<p role="status">{error||"Checking admissions…"}</p>}
+  return <main className="min-h-screen bg-background">
+    <header className="border-b bg-card">
+      <div className="mx-auto flex min-h-18 max-w-6xl items-center justify-between gap-3 px-4 sm:px-8">
+        <div className="flex items-center gap-2 text-lg font-bold tracking-tight">
+          <Image src="/logo.png" width={42} height={42} alt="" unoptimized priority/>
+          Ithute Tutor
+          <span className="ml-3 hidden border-l pl-5 text-sm font-medium tracking-normal text-muted-foreground sm:block">Student admissions</span>
+        </div>
+        {options?.year&&<p className="flex items-center gap-2 rounded-full bg-secondary px-3 py-2 text-sm font-semibold text-secondary-foreground">
+          <CalendarDays size={16}/><span className="hidden sm:inline">Academic year</span>{options.year.name}
+        </p>}
+      </div>
+    </header>
+    <div className="mx-auto max-w-6xl px-3 py-4 sm:px-8 sm:py-10 lg:py-[7vh]">
+      {options?<AdmissionForm school={school} options={options}/>:<p className="rounded-2xl border bg-card p-8 text-center" role="status">{error||"Checking admissions…"}</p>}
     </div>
   </main>
 }
