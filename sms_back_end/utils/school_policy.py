@@ -1,5 +1,7 @@
 """School-owned operational rules. Empty options preserve pre-configuration behaviour."""
-from typing import Annotated
+from datetime import date
+from decimal import Decimal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -19,7 +21,39 @@ class Band(Fields):
     label: str = Field(min_length=1, max_length=12, pattern=r"^[^\r\n]+$")
 
 
+Percent = Annotated[int, Field(strict=True, ge=0, le=100)]
+Category = Literal["assignment", "quiz", "test", "project", "practical", "exam", "other"]
+
+
+class Promotion(Fields):
+    average: Percent
+    pass_mark: Percent
+    subjects: int = Field(strict=True, ge=1, le=100)
+
+
+class Holiday(Fields):
+    name: str = Field(min_length=1, max_length=70)
+    start: date
+    end: date
+
+
+class NumberFormat(Fields):
+    prefix: str = Field(default="", max_length=12, pattern=r"^[A-Z0-9-]*$")
+    year: bool = Field(default=True, strict=True)
+    digits: int = Field(default=6, strict=True, ge=4, le=10)
+
+    def stem(self, year):
+        return self.prefix + (str(year) if self.year else "")
+
+
 class Rules(Fields):
+    promotion: Promotion | None = None
+    weights: dict[Category, Percent] = Field(default_factory=dict)
+    holidays: list[Holiday] = Field(default_factory=list, max_length=250)
+    template: Literal["standard", "detailed", "summary"] = "standard"
+    signature: str = Field(default="", max_length=45, pattern=r"^[^\r\n]*$")
+    numbering: NumberFormat = Field(default_factory=NumberFormat)
+
     attendance_days: Week
     exam_days: Week
     leave_limit: int | None = Field(strict=True, ge=1, le=366)
@@ -29,6 +63,13 @@ class Rules(Fields):
 
     @model_validator(mode="after")
     def validate_rules(self):
+        if self.weights and sum(self.weights.values()) != 100:
+            raise ValueError("Assessment percentages must total 100.")
+        last = None
+        for holiday in sorted(self.holidays, key=lambda h: h.start):
+            if holiday.start > holiday.end or (last and holiday.start <= last):
+                raise ValueError("Check holiday dates and remove overlaps.")
+            last = holiday.end
         for days in (self.attendance_days, self.exam_days):
             if len(set(days)) != len(days):
                 raise ValueError("Choose each day once.")
@@ -38,6 +79,34 @@ class Rules(Fields):
         if len({g.label.casefold() for g in self.grades}) != len(limits):
             raise ValueError("Give each grade a different label.")
         return self
+
+    def check_day(self, day):
+        for holiday in self.holidays:
+            if holiday.start <= day <= holiday.end:
+                raise HTTPException(422, f"School holiday: {holiday.name}. Choose another date.")
+
+    def percentage(self, categories):
+        if not self.weights:
+            possible = sum(v[1] for v in categories.values())
+            return sum(v[0] for v in categories.values()) * 100 / possible if possible else None
+        total = Decimal(0)
+        for kind, percent in self.weights.items():
+            if not percent:
+                continue
+            if kind not in categories:
+                return None
+            earned, possible = categories[kind]
+            total += earned / possible * percent
+        return total
+
+    def recommendation(self, scores, mean):
+        if not self.promotion:
+            return None
+        rule = self.promotion
+        if mean is None or None in scores or len(scores) < rule.subjects:
+            return "Incomplete"
+        passed = sum(score >= rule.pass_mark for score in scores)
+        return "Eligible" if mean >= rule.average and passed >= rule.subjects else "Review"
 
     def grade(self, percentage):
         if percentage is not None:
@@ -65,5 +134,7 @@ def rules_for(db, sid):
 
 
 def check_attendance(db, sid, day):
-    if day.isoweekday() not in rules_for(db, sid).attendance_days:
+    rules = rules_for(db, sid)
+    rules.check_day(day)
+    if day.isoweekday() not in rules.attendance_days:
         raise HTTPException(422, "Attendance is disabled for this weekday in School Configurations.")

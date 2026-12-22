@@ -537,10 +537,25 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     assert [r["id"] for r in classes(db, staff)["rooms"]] == [dest]
     with pytest.raises(HTTPException, match="assigned"):
         roster(src, today, db, staff)
+    from routes.academic_core import get_configuration, save_configuration
+    from routes.service.student_number import StudentAdmissionNumberService as Numbers
+    from utils.school_policy import NumberFormat, Holiday, Promotion
+    config = get_configuration(db, ctx)
+    config.rules.numbering = NumberFormat(prefix="ICT-", year=False, digits=5)
+    save_configuration(config, db, ctx)
+    number = Numbers.generate_admission_number(db, b.id)
+    assert number.startswith("ICT-") and len(number) == 9
+    with pytest.raises(HTTPException, match="Reserve"):
+        Numbers.claim(db, a.id, number)
+    with pytest.raises(HTTPException, match="Reserve"):
+        Numbers.claim(db, b.id, "OTHER")
     def enrol():
-        return create_student(StudentCreate(admission_number=uuid4().hex, class_id=src,
+        return create_student(StudentCreate(admission_number=number, class_id=src,
                                             user=profile("student")), db, ctx)
     student = enrol()
+    assert student.admission_number == number
+    with pytest.raises(HTTPException, match="Reserve"):
+        Numbers.claim(db, b.id, number)
     with pytest.raises(HTTPException, match="full"):
         enrol()
     row = roster(src, today, db, ctx)[0]
@@ -561,6 +576,13 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     with pytest.raises(HTTPException, match="weekday"):
         mark(dest, roll, db, staff)
     policy.rules.attendance_days = [today.isoweekday()]
+    policy.rules.holidays = [Holiday(name="Founders Day", start=today, end=today)]
+    policy = save_configuration(policy, db, ctx)
+    from routes.academic_core import holidays
+    assert holidays(db, staff)[0].name == "Founders Day"
+    with pytest.raises(HTTPException, match="Founders Day"):
+        mark(dest, roll, db, staff)
+    policy.rules.holidays = []
     save_configuration(policy, db, ctx)
     assert mark(dest, roll, db, staff)["recorded"] == 1
     assert roster(dest, today, db, staff)[0]["status"] == "late"
@@ -622,9 +644,20 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     quiz.open_quiz(online.id,db,ctx)
     attempt=quiz.start_attempt(online.id,db,learner)
     assert quiz.start_attempt(online.id,db,learner).id==attempt.id
+    config = get_configuration(db, ctx)
+    config.rules.weights = {"test": 40, "quiz": 60}
+    config.rules.promotion = Promotion(average=96, pass_mark=80, subjects=1)
+    config.rules.template = "detailed"
+    config.rules.signature = "Principal"
+    save_configuration(config, db, ctx)
+    assert report_card(student.id, term.id, db, ctx)["promotion"] == "Incomplete"
     submitted=quiz.submit_attempt(attempt.id,quiz.AttemptSubmission(responses={str(question.id):"5"}),db,learner)
     assert submitted.score==50 and submitted.status=="graded"
     publish_assessment(online.id,True,db,ctx)
+    weighted = report_card(student.id, term.id, db, ctx)
+    assert weighted["overall_percentage"] == 96 and weighted["promotion"] == "Eligible"
+    assert weighted["signature"] == "Principal" and weighted["template"] == "detailed"
+    assert report_pdf(student.id, term.id, db, learner).body.startswith(b"%PDF")
     with pytest.raises(HTTPException,match="locked"):
         quiz.start_attempt(online.id,db,learner)
     change_term(term.id,"activate",db,ctx)
@@ -1314,3 +1347,22 @@ def test_school_policy_leave_and_profile(workspace):
         request_leave(leave, db, ctx)
     leave.end_date = date(2027, 1, 2)
     assert request_leave(leave, db, ctx).employee_id == employee.id
+
+
+def test_extended_configuration_validation(workspace):
+    from pydantic import ValidationError
+    from utils.school_policy import Rules, rules_for, Promotion
+    db, _, (a, b), _ = workspace
+    original = rules_for(db, a.id).model_dump()
+    holiday = dict(name="Break", start="2027-04-01", end="2027-04-05")
+    for invalid in (dict(weights={"exam": 50}), dict(weights={"made_up": 100}),
+                    dict(holidays=[holiday, holiday]), dict(holidays=[dict(holiday, end="2027-03-01")]),
+                    dict(numbering={"prefix": "../"}), dict(template="html")):
+        with pytest.raises(ValidationError):
+            Rules(**{**original, **invalid})
+    policy = rules_for(db, b.id)
+    policy.promotion = Promotion(average=60, pass_mark=50, subjects=2)
+    assert policy.recommendation([100, 40], 70) == "Review"
+    assert policy.recommendation([70, 50], 60) == "Eligible"
+    assert policy.recommendation([100, None], 100) == "Incomplete"
+    assert rules_for(db, a.id).promotion is None

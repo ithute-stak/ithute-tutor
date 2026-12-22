@@ -50,7 +50,7 @@ import {
     UserRole,
 } from "@/types/shared.primitive"
 
-import { generateAdmissionNumber } from "@/lib/admition_number"
+import { reserveAdmissionNumber } from "@/lib/admition_number"
 import {DialogHeroHeader} from "@/components/customUI/dialogHeader";
 
 import {ClassSelectPopover} from "@/components/customUI/classSelectPopover";
@@ -137,7 +137,6 @@ export function StudentRegisterDialog({button}:props) {
 
     const {
         loading,
-        students,
     } = useAppSelector(
         (state) => state.students
     )
@@ -162,10 +161,7 @@ export function StudentRegisterDialog({button}:props) {
     const createInitialForm =
         React.useCallback(
             (): StudentCreate => ({
-                admission_number:
-                    generateAdmissionNumber(
-                        students
-                    ),
+                admission_number: "",
 
                 class_id: "",
 
@@ -197,13 +193,27 @@ export function StudentRegisterDialog({button}:props) {
                     },
                 },
             }),
-            [students]
+            []
         )
 
     const [form, setForm] =
         React.useState<StudentCreate>(
             createInitialForm()
         )
+
+    const [attempt,retry] = React.useState(0)
+    const [reserving,setReserving] = React.useState(false)
+    const school = workspace?.school.id
+    React.useEffect(()=>{
+        if(!open || !school) return
+        const controller = new AbortController()
+        reserveAdmissionNumber(school,controller.signal).then(number=>{
+            if(!controller.signal.aborted)setForm(prev=>({...prev,admission_number:number}))
+        }).catch(()=>{
+            if(!controller.signal.aborted)toast.error("Unable to reserve an admission number. Please retry.")
+        }).finally(()=>{if(!controller.signal.aborted)setReserving(false)})
+        return ()=>controller.abort()
+    },[open,school,attempt])
 
     /* ================= SETTERS ================= */
 
@@ -262,7 +272,7 @@ export function StudentRegisterDialog({button}:props) {
     ) => {
         e.preventDefault()
 
-        if (!workspace) return
+        if (!workspace || !form.admission_number || reserving) return
         const payload = cleanPayload({...form, user: {...form.user, school_id: workspace.school.id}})
 
         const res = await dispatch(
@@ -301,6 +311,7 @@ export function StudentRegisterDialog({button}:props) {
                 setOpen(value)
 
                 if (value) {
+                    setReserving(true)
                     setForm(
                         createInitialForm()
                     )
@@ -605,19 +616,18 @@ export function StudentRegisterDialog({button}:props) {
                             </Label>
 
                             <div className="mt-1 text-lg font-semibold tracking-wide">
-                                {
-                                    form.admission_number
-                                }
+                                {reserving?"Reserving…":form.admission_number||"Number unavailable"}
                             </div>
+                            <p className="text-xs">Reserved for 30 minutes.</p>
+                            <Button type="button" variant="link" disabled={reserving||loading}
+                                onClick={()=>{setReserving(true);setField("admission_number","");retry(v=>v+1)}}>Reserve another number</Button>
                         </div>
 
                         {/* SUBMIT */}
                         <DialogFooter>
                             <Button
                                 type="submit"
-                                disabled={
-                                    loading
-                                }
+                                disabled={loading || reserving || !form.admission_number}
                                 className="w-full rounded-xl"
                             >
                                 {loading

@@ -499,7 +499,9 @@ def create_assessment(
         _teacher(db, context.school_id, payload.teacher_id)
     if not term.start_date <= payload.assessment_date <= term.end_date:
         raise HTTPException(422, "Assessment date is outside the selected term")
-    if payload.assessment_type == "exam" and payload.assessment_date.isoweekday() not in rules_for(db, context.school_id).exam_days:
+    policy = rules_for(db, context.school_id)
+    policy.check_day(payload.assessment_date)
+    if payload.assessment_type == "exam" and payload.assessment_date.isoweekday() not in policy.exam_days:
         raise HTTPException(422, "Exams are disabled for this weekday in School Configurations.")
     if payload.is_published and not context.is_platform_admin and context.role not in ACADEMIC_MANAGERS:
         raise HTTPException(403, "Only academic managers can publish results")
@@ -614,24 +616,36 @@ def report_card(
         .filter(
             AssessmentResult.school_id == context.school_id,
             AssessmentResult.student_id == student_id,
+            Assessment.school_id == context.school_id,
             Assessment.term_id == term.id,
             Assessment.is_published.is_(True),
         )
         .all()
     )
+    policy = rules_for(db, context.school_id)
     subjects: dict[str, dict] = {}
     for result, assessment, subject in rows:
-        bucket = subjects.setdefault(str(subject.id), {"subject_id": str(subject.id), "subject": subject.name, "earned": Decimal("0"), "possible": Decimal("0"), "items": 0})
+        bucket = subjects.setdefault(str(subject.id), {"subject_id": str(subject.id), "subject": subject.name, "categories": {}, "items": 0})
         if result.score is not None and not result.is_absent and not result.is_excused:
             weight = Decimal(str(assessment.weight))
-            bucket["earned"] += (Decimal(str(result.score)) / Decimal(str(assessment.max_score))) * weight
-            bucket["possible"] += weight
+            group = bucket["categories"].setdefault(assessment.assessment_type, [Decimal(0), Decimal(0)])
+            group[0] += (Decimal(str(result.score)) / Decimal(str(assessment.max_score))) * weight
+            group[1] += weight
             bucket["items"] += 1
+    if policy.promotion:
+        # A published subject with no result must not silently disappear from eligibility.
+        expected = db.query(Subject).join(Assessment, Assessment.subject_id == Subject.id).filter(
+            Assessment.school_id == context.school_id, Assessment.term_id == term.id,
+            Assessment.class_id == enrollment.class_id, Assessment.is_published.is_(True)
+        ).all()
+        for subject in expected:
+            subjects.setdefault(str(subject.id), {"subject_id": str(subject.id), "subject": subject.name,
+                                                 "categories": {}, "items": 0})
     subject_results = []
     total = Decimal("0")
     count = 0
     for bucket in subjects.values():
-        percentage = (bucket["earned"] / bucket["possible"] * Decimal("100")) if bucket["possible"] else None
+        percentage = policy.percentage(bucket["categories"])
         if percentage is not None:
             total += percentage
             count += 1
@@ -642,10 +656,12 @@ def report_card(
             "assessments_count": bucket["items"],
         })
     overall = round(float(total / count), 2) if count else None
-    policy = rules_for(db, context.school_id)
     for subject_result in subject_results:
         subject_result["grade"] = policy.grade(subject_result["percentage"])
     return {
+        "template": policy.template,
+        "signature": policy.signature,
+        "promotion": policy.recommendation([item["percentage"] for item in subject_results], overall),
         "report_title": policy.report_title,
         "report_note": policy.report_note,
         "overall_grade": policy.grade(overall),
@@ -714,12 +730,20 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
         suffix = f" / {grade}" if grade else ""
         return f"{value:.2f}%{suffix}" if value is not None else "No score"
     lines = [(name, db.get(Student, student_id).admission_number)]
-    for subject in card["subjects"]:
+    if card["template"] == "detailed":
+        lines.append(("Admission number", db.get(Student, student_id).admission_number))
+        lines[0] = (name, "Learner")
+        lines.append(("Subjects reported", len(card["subjects"])))
+    for subject in card["subjects"] if card["template"] != "summary" else []:
         lines.append((f'{subject["subject"]} ({subject["assessments_count"]} scored)',
                       percent(subject["percentage"], subject["grade"])))
     lines.append(("Mean across scored subjects", percent(card["overall_percentage"], card["overall_grade"])))
+    if card["promotion"]:
+        lines.append(("Promotion recommendation", card["promotion"]))
     if card["report_note"]:
         lines.append((card["report_note"], ""))
+    if card["signature"]:
+        lines.append((card["signature"], "_____________________"))
     return document(db.get(School, context.school_id), card["report_title"], f'{year.name} / {card["term"]}',
                     lines, f"report-{student_id}-{term_id}")
 
@@ -762,6 +786,11 @@ def change_term(term_id: UUID, action: Literal["activate", "close"], db: Session
     return {"term": term_id, "action": action}
 
 
+@router.get("/holidays")
+def holidays(db: Session = Depends(get_db), context: SchoolContext = Depends(get_school_context)):
+    return sorted(rules_for(db, context.school_id).holidays, key=lambda h: h.start)
+
+
 @router.get("/configuration", response_model=Configuration)
 def get_configuration(db: Session = Depends(get_db),
                       context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
@@ -779,10 +808,13 @@ def save_configuration(payload: Configuration, db: Session = Depends(get_db),
     current = configuration(school)
     if payload.revision != current.revision:
         raise HTTPException(409, "Another administrator saved changes. Reload before editing.")
+    if any(getattr(current.rules, key) != getattr(payload.rules, key) for key in
+           set(type(current.rules).model_fields) - payload.rules.model_fields_set):
+        raise HTTPException(409, "New settings are available. Reload before saving.")
     updated = payload.model_dump(mode="json", exclude={"school_id"})
     updated["revision"] += 1
     school.settings_json = {**(school.settings_json or {}), KEY: updated}
-    changed = [k for k, v in current.rules.model_dump().items() if updated["rules"][k] != v]
+    changed = [k for k, v in current.rules.model_dump(mode="json").items() if updated["rules"][k] != v]
     record(db, school.id, context.user_id, "configuration.update",
            {"revision": updated["revision"], "fields": changed})
     result = configuration(school)
