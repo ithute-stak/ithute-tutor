@@ -2,6 +2,7 @@
 import sys
 from database.session import SessionLocal
 from utils.auth.recovery import deliver_one
+from utils.admission_mail import deliver_pending
 
 
 def relay(message):
@@ -20,3 +21,4 @@ if __name__ == "__main__":
         for _ in range(25):
             if not deliver_one(db, relay):
                 break
+    deliver_pending(relay)
