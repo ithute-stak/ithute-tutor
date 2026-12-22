@@ -1,8 +1,8 @@
 "use client"
 
-import {useState, type FormEvent} from "react"
-import {Button} from "@/components/ui/button"
-import {Input} from "@/components/ui/input"
+import {useRef, useState, type FormEvent} from "react"
+import {ArrowLeft, ArrowRight, Check, CircleCheck, FileCheck2, UploadCloud, Pencil, GraduationCap} from "lucide-react"
+import styles from "./admission-form.module.css"
 import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
 
@@ -11,20 +11,78 @@ export type Intake={year:Year|null,years:Year[],academic_year_id:string|null,sch
 export const control="block w-full min-w-0 rounded-lg border bg-background p-2 text-sm"
 export const panel="min-w-0 space-y-4 rounded-2xl border bg-card p-5 text-sm shadow-sm"
 export const root="/api/admissions"
+
+const steps = ["Learner details", "Parent or guardian", "Supporting documents", "Review & submit"]
+const hints = [
+  "Enter the learner’s details as they appear on their proof of birth.",
+  "Use the contact details of the person responsible for the learner.",
+  "Upload one PDF, JPEG or PNG for each item. Maximum 2 MB per file.",
+  "Check the details and documents before you submit.",
+]
+type Field = HTMLInputElement | HTMLSelectElement
+
+function gradeName(name:string){
+  return name.replace(/^Grade-(R|\d+)$/i,"Grade $1")
+}
+
+function fileProblem(file?:File){
+  if(!file?.size) return "Choose a non-empty file."
+  if(file.size>2*1024*1024) return "Choose a file no larger than 2 MB."
+  if(!/\.(pdf|png|jpe?g)$/i.test(file.name)) return "Choose a PDF, JPEG or PNG."
+  return ""
+}
+
 export function AdmissionForm({options,school,received}:{options:Intake,school:string,received?:(ref:string)=>void}){
+  const [step,setStep]=useState(0)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState("")
   const [reference,setReference]=useState("")
+  const [files,setFiles]=useState<(File|undefined)[]>([])
+  const [review,setReview]=useState<Record<string,string>>({})
+  const heading=useRef<HTMLHeadingElement>(null)
+  const form=useRef<HTMLFormElement>(null)
+  const grades=[...options.grades].sort((a,b)=>{
+    const rank=(name:string)=>/^Grade[- ]R$/i.test(name)?0:1
+    return rank(a.name)-rank(b.name)||a.name.localeCompare(b.name,"en",{numeric:true})
+  })
+  function go(index:number){
+    setStep(index)
+    setError("")
+    const consent=form.current?.querySelector<HTMLInputElement>('[name="consent"]')
+    if(consent)consent.checked=false
+    requestAnimationFrame(()=>{
+      heading.current?.focus({preventScroll:true})
+      form.current?.scrollIntoView({block:"nearest"})
+    })
+  }
   async function send(e:FormEvent<HTMLFormElement>){
     e.preventDefault()
-    const data=new FormData(e.currentTarget)
+    if(busy)return
+    const current=e.currentTarget
+    const fields=current.querySelectorAll<Field>("fieldset:not([hidden]) input,fieldset:not([hidden]) select")
+    for(const field of fields){
+      if(field instanceof HTMLInputElement){
+        if(field.type==="file")field.setCustomValidity(fileProblem(field.files?.[0]))
+        else if(field.type==="text"){
+          field.value=field.value.trim()
+          field.setCustomValidity(field.value.length<Math.max(1,field.minLength)?"Enter a valid "+(field.name==="guardian_name"?"full name.":"value."):"")
+        }
+      }
+      if(!field.reportValidity())return
+    }
+    const data=new FormData(current)
     const docs=data.getAll("documents") as File[]
-    if(docs.some(f=>!f.size||f.size>2*1024*1024)){setError("Choose a file up to 2 MB for each requirement.");return}
     data.delete("documents")
+    if(step<3){
+      if(step===2)setReview(Object.fromEntries(data) as Record<string,string>)
+      go(step+1)
+      return
+    }
     const body=new FormData()
     body.append("details",JSON.stringify({...Object.fromEntries(data),academic_year_id:options.year?.id,consent:data.has("consent"),revision:options.revision}))
     docs.forEach(f=>body.append("documents",f))
-    setBusy(true);setError("")
+    setBusy(true)
+    setError("")
     try{
       const {data:result}=await api.post(root+(received?"/assisted/":"/public/")+school,body,
         {headers:received?{"X-School-ID":school}:{},timeout:60000})
@@ -33,44 +91,86 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
     }catch(err){setError(failure(err))}
     finally{setBusy(false)}
   }
-  if(reference)return <section className={panel} role="status"><h2 className="text-xl font-bold">Application received</h2>
+  if(reference)return <section className="mx-auto max-w-xl space-y-4 rounded-2xl border bg-card p-8 text-center shadow-sm" role="status">
+    <CircleCheck className="mx-auto text-primary" size={46}/>
+    <h2 className="text-2xl font-bold">Application received</h2>
     <p>Keep this reference for enquiries with {options.school}.</p>
     <p className="break-all rounded-xl bg-muted p-4 font-mono">{reference}</p>
-    <p>The school will review the documents before deciding on a place.</p></section>
+    <p>The school will review the documents before deciding on a place.</p>
+  </section>
   if(!options.year)return <p role="status">The school needs to select an academic year before taking applications.</p>
-  return <form onSubmit={send} className="space-y-4">
-    <div className={panel}><h2 className="font-semibold">Academic year · {options.year.name}</h2>
-      <p>{options.year.start} – {options.year.end}</p></div>
-    <fieldset className={panel} disabled={busy}>
-      <h2 className="text-lg font-semibold">1. Learner details</h2>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label>First name<Input name="applicant_first_name" required maxLength={100}/></label>
-        <label>Last name<Input name="applicant_last_name" required maxLength={100}/></label>
-        <label>Date of birth<Input type="date" name="date_of_birth" required/></label>
-        <label>Gender<select required name="gender" className={control} defaultValue=""><option value="">Select</option>
-          <option value="female">Female</option><option value="male">Male</option><option value="other">Other</option></select></label>
-        <label>Nationality<Input name="nationality" required maxLength={100}/></label>
-        <label>Grade<select name="desired_grade_id" className={control} required defaultValue="">
-          <option value="">Select grade</option>{options.grades.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
+  const summary=[
+    [["Learner",review.applicant_first_name+" "+review.applicant_last_name],["Date of birth",review.date_of_birth],["Gender",review.gender],["Nationality",review.nationality],["Grade",gradeName(grades.find(g=>g.id===review.desired_grade_id)?.name??"")]],
+    [["Full name",review.guardian_name],["Email address",review.guardian_email],["Phone number",review.guardian_phone]],
+    options.checklist.map((label,i)=>[label,files[i]?.name])
+  ]
+  return <div className={styles.shell}>
+    <aside className={styles.side}>
+      <p className={styles.eyebrow}><GraduationCap size={20}/> Student application</p>
+      <h1>{options.school}</h1>
+      <p className={styles.year}>{options.year.name} admissions</p>
+      <ol aria-label="Application progress">
+        {steps.map((label,i)=><li key={label} aria-current={step===i?"step":undefined} data-done={i<step}>
+          <span>{i<step?<Check size={18}/>:i+1}</span>
+          <strong>{label}</strong>
+        </li>)}
+      </ol>
+    </aside>
+    <form ref={form} noValidate onSubmit={send} className={styles.form} aria-busy={busy}>
+      <div className={styles.intro}>
+        <p className={styles.eyebrow}>Step {step+1} of 4</p>
+        <h2 ref={heading} tabIndex={-1}>{steps[step]}</h2>
+        <p>{hints[step]}</p>
       </div>
-    </fieldset>
-    <fieldset className={panel} disabled={busy}>
-      <h2 className="text-lg font-semibold">2. Parent or guardian</h2>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className="sm:col-span-2">Full name<Input required name="guardian_name" maxLength={200}/></label>
-        <label>Email address<Input type="email" required name="guardian_email" maxLength={254}/></label>
-        <label>Phone number<Input type="tel" required name="guardian_phone" pattern="[+]?[0-9]{8,15}" placeholder="+266…"/></label>
-      </div>
-    </fieldset>
-    <fieldset className={panel} disabled={busy}>
-      <h2 className="text-lg font-semibold">3. Supporting documents</h2>
-      <p className="text-muted-foreground">PDF, JPEG or PNG, up to 2 MB each. Upload only the requested records.</p>
-      {options.checklist.map(item=><label className="block break-words" key={item}>{item}
-        <Input type="file" required name="documents" accept=".pdf,.png,.jpg,.jpeg" className="mt-1 h-auto py-2"/></label>)}
-      <label className="flex items-start gap-2"><input required type="checkbox" name="consent" className="mt-1"/>
-        I confirm that the guardian authorises this application and the use of these records by {options.school} for admission and enrolment.</label>
-    </fieldset>
-    {error&&<p role="alert" className="text-destructive">{error}</p>}
-    <Button className="w-full" disabled={busy}>{busy?"Submitting…":"Submit application"}</Button>
-  </form>
+      <fieldset hidden={step!==0} disabled={busy} aria-label={steps[0]}>
+        <div className={styles.grid}>
+          <label>First name<input name="applicant_first_name" placeholder="Enter first name" required maxLength={100}/></label>
+          <label>Last name<input name="applicant_last_name" placeholder="Enter last name" required maxLength={100}/></label>
+          <label>Date of birth<input type="date" name="date_of_birth" required max={new Date().toLocaleDateString("sv-SE")}/></label>
+          <label>Gender<select required name="gender" defaultValue=""><option value="">Select gender</option>
+            <option value="female">Female</option><option value="male">Male</option><option value="other">Other</option></select></label>
+          <label>Nationality<input name="nationality" placeholder="Enter nationality" required maxLength={100}/></label>
+          <label>Grade<select name="desired_grade_id" required defaultValue="">
+            <option value="">Select grade</option>{grades.map(g=><option key={g.id} value={g.id}>{gradeName(g.name)}</option>)}</select></label>
+        </div>
+      </fieldset>
+      <fieldset hidden={step!==1} disabled={busy} aria-label={steps[1]}>
+        <div className={styles.grid}>
+          <label className={styles.full}>Full name<input required name="guardian_name" autoComplete="name" minLength={2} maxLength={200} placeholder="First and last name"/></label>
+          <label>Email address<input type="email" required name="guardian_email" autoComplete="email" maxLength={254} placeholder="name@example.com"/></label>
+          <label>Phone number<input type="tel" required name="guardian_phone" autoComplete="tel" pattern="[+]?[0-9]{8,15}" title="Enter 8 to 15 digits, optionally starting with +" placeholder="+266…"/></label>
+        </div>
+      </fieldset>
+      <fieldset hidden={step!==2} disabled={busy} aria-label={steps[2]}>
+        {options.checklist.map((item,i)=>{
+          const file=files[i]
+          const problem=file&&fileProblem(file)
+          return <label className={styles.file} key={item}>
+            {file&&!problem?<FileCheck2/>:<UploadCloud/>}
+            <span>{item}<small>{problem||file?.name||"No file selected"}</small></span>
+            <b>{file?"Replace":"Choose file"}</b>
+            <input type="file" required name="documents" aria-label={item} accept=".pdf,.png,.jpg,.jpeg" onChange={e=>{
+              const next=[...files]
+              next[i]=e.target.files?.[0]
+              setFiles(next)
+              e.target.setCustomValidity(fileProblem(next[i]))
+            }}/>
+          </label>
+        })}
+      </fieldset>
+      <fieldset hidden={step!==3} disabled={busy} aria-label={steps[3]}>
+        {step===3&&summary.map((items,i)=><section key={i} className={styles.summary}>
+          <h3>{steps[i]}<button type="button" aria-label={"Edit "+steps[i]} onClick={()=>go(i)}><Pencil size={14}/> Edit</button></h3>
+          <dl>{items.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        </section>)}
+        <label className={styles.consent}><input required type="checkbox" name="consent"/>
+          I confirm that the guardian authorises this application and the use of these records by {options.school} for admission and enrolment.</label>
+      </fieldset>
+      {error&&<p role="alert" className="mt-4 text-destructive">{error}</p>}
+      <footer className={styles.footer}>
+        {step>0&&<button type="button" disabled={busy} onClick={()=>go(step-1)}><ArrowLeft size={17}/> Back</button>}
+        <button type="submit" disabled={busy}>{busy?"Submitting…":step===3?"Submit application":step===2?"Review application":"Continue"}<ArrowRight size={18}/></button>
+      </footer>
+    </form>
+  </div>
 }

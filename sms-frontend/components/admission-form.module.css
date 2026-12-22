@@ -1,0 +1,98 @@
+.shell {
+  container-type:inline-size;
+  display:grid;
+  grid-template-columns:31% minmax(0,1fr);
+  border:1px solid var(--border);
+  background:var(--card);
+  color:var(--card-foreground);
+  border-radius:24px;
+  overflow:hidden;
+  box-shadow:0 16px 54px #082d3910,0 2px 6px #082d3907;
+}
+.side {
+  color:white;
+  background:url('/admissions-campus.svg') bottom center/100% auto no-repeat, var(--ithute-cover);
+  padding:44px 3cqw max(160px,16cqw);
+  overflow-wrap:anywhere;
+}
+.eyebrow {display:flex;gap:9px;align-items:center;font-size:12px;font-weight:700;letter-spacing:.11em;text-transform:uppercase;color:var(--primary)}
+.side .eyebrow {color:var(--ithute-mint);letter-spacing:.09em}
+.side h1 {font-size:clamp(24px,2.7cqw,32px);font-weight:700;line-height:1.18;letter-spacing:-.03em;margin:20px 0 6px}
+.year {font-size:15px;color:#d0e8e7}
+.side ol {margin:34px 0 0;padding:0;list-style:none}
+.side li {display:flex;align-items:center;gap:13px;position:relative;color:#bad4d6;font-size:15px}
+.side li+li {margin-top:21px}
+.side li:not(:last-child)::after {content:"";position:absolute;left:17px;top:36px;height:21px;width:1px;background:#ffffff45}
+.side li span {display:grid;place-items:center;width:36px;height:36px;flex-shrink:0;border-radius:50%;border:1px solid #ffffff66;font-weight:600}
+.side strong {font-weight:500}
+.side li[aria-current] strong {color:white;font-weight:700}
+.side li[aria-current] span {background:var(--ithute-gold);color:#102c35;border-color:transparent}
+.side li[data-done=true] span {background:var(--ithute-mint);color:#104039;border-color:transparent}
+.form {display:flex;flex-direction:column;padding:clamp(26px,4.6cqw,58px);min-width:0;scroll-margin:16px}
+.intro {margin-bottom:32px}
+.intro h2 {font-size:clamp(26px,3.1cqw,36px);letter-spacing:-.035em;font-weight:700;line-height:1.2;margin:9px 0;outline:none}
+.intro p:last-child {font-size:15px;color:var(--muted-foreground)}
+.form fieldset {min-width:0;border:0}
+.grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+.grid label {display:grid;gap:8px;font-size:14px;font-weight:600;min-width:0}
+.full {grid-column:1/-1}
+.grid input,.grid select {
+  height:48px;width:100%;min-width:0;border-radius:10px;border:1px solid var(--input);padding:0 13px;
+  color:var(--foreground);background:var(--card);font-size:15px;font-weight:400;color-scheme:light;
+}
+:global(.dark) .grid input,:global(.dark) .grid select {color-scheme:dark}
+.grid input::placeholder,.grid select:invalid {color:var(--muted-foreground)}
+.grid option {color:var(--foreground)}
+.form :is(input,select,button):focus-visible,.file:focus-within {outline:3px solid var(--ithute-teal);outline-offset:2px}
+.file {display:flex;gap:14px;position:relative;align-items:center;border:1px dashed var(--input);padding:20px 16px;border-radius:14px;font-weight:600;font-size:15px}
+.file+.file {margin-top:14px}
+.file svg {color:var(--primary);flex-shrink:0}
+.file span {min-width:0;overflow-wrap:anywhere}
+.file small {display:block;color:var(--muted-foreground);font-size:13px;font-weight:400;margin-top:4px}
+.file b {margin-left:auto;white-space:nowrap;background:var(--secondary);color:var(--secondary-foreground);padding:8px 12px;border-radius:9px;font-size:13px}
+.file input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.summary {padding:14px 0;border-top:1px solid var(--border)}
+.summary h3,.summary dl div,.footer {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.summary h3 {font-weight:700;margin-bottom:8px}
+.summary dl div {align-items:baseline;font-size:14px;line-height:1.8;overflow-wrap:anywhere}
+.summary dd {text-align:right;font-weight:500;min-width:0}
+.summary dt {color:var(--muted-foreground)}
+.consent {display:flex;align-items:flex-start;gap:10px;font-size:14px;padding:16px;border-radius:12px;background:var(--muted)}
+.consent input {width:18px;height:18px;accent-color:var(--ithute-teal);margin-top:2px;flex-shrink:0}
+.form button {cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:600;color:var(--primary)}
+.form button:disabled {opacity:.6;cursor:wait}
+.footer {margin-top:auto;padding-top:34px}
+.footer button {min-height:48px;border-radius:10px}
+.footer button:last-child {background:var(--primary);color:var(--primary-foreground);padding:0 24px;margin-left:auto;gap:14px}
+.footer button:hover {filter:brightness(1.1)}
+@media(max-width:850px){
+  .shell {display:block;border-radius:18px}
+  .side {padding:22px 24px;background:var(--ithute-cover)}
+  .side h1 {font-size:23px;margin:9px 0 0}
+  .side .year {font-size:14px}
+  .side ol {display:flex;justify-content:space-between;margin-top:20px}
+  .side li {display:block;flex:1}
+  .side li:last-child {flex:none}
+  .side li+li {margin:0}
+  .side li strong {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .side li span {height:32px;width:32px}
+  .side li:not(:last-child)::after {height:1px;left:32px;right:0;width:auto;top:16px}
+  .form {padding:25px}
+}
+@media(max-width:570px){
+  .form {padding:22px 18px}
+  .grid {grid-template-columns:1fr;gap:15px}
+  .grid input,.grid select {font-size:16px;height:45px}
+  .intro {margin-bottom:21px}
+  .intro p:last-child {font-size:14px}
+  .side {padding:18px}
+  .side .eyebrow {display:none}
+  .side h1 {margin-top:0}
+  .side ol {margin-top:14px}
+  .file {gap:9px;padding:14px 10px;font-size:14px}
+  .file svg {display:none}
+  .file b {padding:8px}
+  .footer {padding-top:24px}
+  .footer button:last-child {gap:6px;padding:0 13px;font-size:14px}
+  .footer button:only-child {width:100%}
+}

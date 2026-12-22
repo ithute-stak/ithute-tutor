@@ -66,7 +66,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
     {error&&<p role="alert">{error} <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p>}
     {notice&&<p role="status" className="rounded-lg bg-muted p-3">{notice}</p>}
     {options&&tab==="Online intake"&&<Settings school={school} options={options} admin={admin} save={o=>{setOptions(o);setNotice("Intake settings saved.")}}/>}
-    {options&&tab==="New application"&&<div className="mx-auto max-w-2xl"><AdmissionForm options={options} school={school}
+    {options&&tab==="New application"&&<div className="mx-auto max-w-6xl"><AdmissionForm options={options} school={school}
       received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></div>}
     {options&&tab==="Register"&&<div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <section className={panel}>
