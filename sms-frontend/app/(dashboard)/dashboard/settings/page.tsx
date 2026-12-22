@@ -2,7 +2,8 @@
 
 import * as React from 'react'
 
-import { useAppDispatch, useAppSelector } from '@/store/hooks'
+import { CalendarSettings } from "@/components/calendar-settings"
+import { useAppDispatch } from '@/store/hooks'
 import { SchoolFeeConfigurationRead } from '@/types/finance/schoolFeeConfiguration'
 
 import { Button } from '@/components/ui/button'
@@ -60,6 +61,8 @@ export default function SchoolFeeConfigurationPage() {
     return (
         <div className="space-y-10 p-6">
 
+            <CalendarSettings/>
+
             {/* HERO */}
             <div className="relative overflow-hidden rounded-3xl border bg-muted/20 p-8">
 
@@ -82,7 +85,7 @@ export default function SchoolFeeConfigurationPage() {
                         </h1>
 
                         <p className="max-w-2xl text-muted-foreground">
-                            Manage academic years, billing structures, and payment policies.
+                            Set billing dates, payment frequency and fee policies for this school.
                         </p>
                     </div>
 

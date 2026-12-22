@@ -98,7 +98,7 @@ export default function AcademicCenterPage() {
     setSaving(true)
     setError(null)
     try {
-      await createAcademicYear({ ...yearForm, is_current: years.length === 0 })
+      await createAcademicYear({ ...yearForm, is_current: false })
       setYearForm({ name: `${new Date().getFullYear()}`, start_date: "", end_date: "" })
       await refresh()
     } catch (err) {
@@ -114,7 +114,7 @@ export default function AcademicCenterPage() {
     setSaving(true)
     setError(null)
     try {
-      await createAcademicTerm({ ...termForm, is_current: !overview?.current_term })
+      await createAcademicTerm({ ...termForm, is_current: false })
       setTermForm((current) => ({ ...current, name: `Term ${current.sequence + 1}`, sequence: current.sequence + 1, start_date: "", end_date: "" }))
       await refresh()
     } catch (err) {
@@ -136,6 +136,7 @@ export default function AcademicCenterPage() {
           <h1 className="text-3xl font-bold tracking-tight">{workspace?.school.name ?? "School"} Academic Center</h1>
           <p className="mt-2 max-w-3xl text-sm text-muted-foreground">Run the academic calendar, teaching assignments, timetable, assessments, marks and report-card workflow inside this school workspace.</p>
         </div>
+        {canManage && <Button asChild><Link href="/dashboard/settings#calendar">Configure calendar</Link></Button>}
         <Button variant="outline" onClick={() => void refresh()}>Refresh</Button>
       </div>
 
@@ -163,7 +164,7 @@ export default function AcademicCenterPage() {
 
       <div className="grid gap-6 xl:grid-cols-2">
         <Card>
-          <CardHeader><CardTitle>Academic years</CardTitle><CardDescription>Each school controls its own academic calendar. Closing a year preserves its records.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Academic years</CardTitle><CardDescription>Configure the full calendar in Settings or add individual periods here. Activate a term to make it current.</CardDescription></CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-2">
               {years.length === 0 && <p className="text-sm text-muted-foreground">No academic years yet.</p>}

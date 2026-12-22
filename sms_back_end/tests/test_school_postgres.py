@@ -1203,3 +1203,50 @@ def test_one_time_single_admin_approval(workspace, monkeypatch):
         assert audit["details"]["single_admin_approval"] is True
         assert audit["details"]["reason"] == "Checked school records"
         assert not other.is_registered
+
+
+def test_school_configured_calendar(workspace):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.academic_core import router
+    from database.session import get_db
+    from utils.auth.tokens import get_current_user
+
+    db, user, (a, b), _ = workspace
+    app = FastAPI()
+    app.include_router(router)
+    connection = db.connection()
+
+    def session():
+        with SessionLocal(bind=connection, join_transaction_mode="create_savepoint") as request_db:
+            yield request_db
+
+    app.dependency_overrides[get_db] = session
+    app.dependency_overrides[get_current_user] = lambda: user
+    payload = dict(name="2027", start_date="2027-01-01", end_date="2027-12-31",
+                   terms=[dict(name=name, start_date=f"2027-{month:02d}-01", end_date=f"2027-{month+1:02d}-28")
+                          for month, name in zip((1, 4, 7, 10), ("First", "Winter", "Third", "Final"))])
+    with TestClient(app, headers={"X-School-ID": str(b.id)}) as client:
+        def save(**changes):
+            return client.post("/academic/calendar", json={**payload, **changes})
+
+        first = payload["terms"][0]
+        assert save(terms=[]).status_code == 422
+        assert save(terms=[first, dict(first, name="Another")]).status_code == 422
+        assert save(terms=[first, dict(payload["terms"][1], name=" FIRST ")]).status_code == 422
+        assert save(end_date="2027-08-31").status_code == 422
+        assert save(current_sequence=5).status_code == 422
+        assert save(school_id=str(a.id)).status_code == 422
+        assert client.get("/academic/years").json() == []
+        assert save(current_sequence=4).status_code == 201
+        assert save().status_code == 409
+        terms = sorted(client.get("/academic/terms").json(), key=lambda t: t["sequence"])
+        assert [t["name"] for t in terms] == [t["name"] for t in payload["terms"]]
+        assert [t["is_current"] for t in terms] == [False, False, False, True]
+        later = dict(name="Session", start_date="2028-01-10", end_date="2028-05-15")
+        assert save(name="2028", start_date="2028-01-01", end_date="2028-12-31", terms=[later]).status_code == 201
+        assert [t["name"] for t in client.get("/academic/terms").json() if t["is_current"]] == ["Final"]
+        client.headers["X-School-ID"] = str(a.id)
+        assert client.get("/academic/years").json() == []
+        assert client.get("/academic/terms").json() == []
+        assert save().status_code == 403

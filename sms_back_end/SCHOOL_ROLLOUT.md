@@ -93,3 +93,9 @@ Deliver the single-use setup URL privately and remove the file. It expires after
 For an explicitly authorized single-administrator exception, set TUTOR_SINGLE_ADMIN_APPROVAL on the API only to the exact school UUID, pending revision UUID and local platform reviewer UUID separated by colons. Leave unset by default. Never use an email or wildcard. The school must be active and unchanged, the reviewer must be linked to the submitter and Tutor must have exactly one super_admin user. An operator can disable the exception by removing the setting and restarting the API.
 
 The reviewer must acknowledge the conflict and provide a reason in Manage. The decision changes the revision and records single_admin_approval, the original submitter, decision actor and reason in the history. The old grant cannot be reused on resubmission. Remove the spent setting on the next rollout. This is internal Tutor verification only.
+
+## School calendar settings
+
+In Settings, choose New academic year. Enter the school’s year dates, add and name periods in date order, and leave gaps for breaks. Choose a current term only if the school wants to switch immediately. Saving for later leaves the current year and term unchanged. Activate a saved period from Academics. The calendar endpoint accepts one to twenty periods per year and saves all rows together.
+
+The teacher and student term menus show dates for the active school. In New Configuration, staff can copy the saved year’s dates into the billing form. This does not change the teaching calendar or create invoices. Billing frequency remains a separate setting.
