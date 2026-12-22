@@ -1,0 +1,423 @@
+"""School intake, private evidence, placement and verified family access."""
+import json
+import secrets
+from datetime import date, datetime, timezone
+from typing import Literal
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationError, model_validator
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+from sqlalchemy import func, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from database.config.config import settings
+from database.session import bind_school, get_db
+from database.multi_tenant_school_management.models import (
+    Class, Grade, Parent, ParentStudent, Person, School, SchoolClass, SchoolMembership,
+    Student, StudentEnrollment, User,
+)
+from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication as Application
+from routes.admissions import MANAGERS
+from routes.service.student_number import StudentAdmissionNumberService as Numbers
+from routes.students import EnrollmentCreate, _open_enrollment
+from routes.workspace_access import record
+from utils.auth.local_school import digest
+from utils.school_context import SchoolContext, require_school_roles
+from utils.school_date import school_today
+
+router = APIRouter(prefix="/admissions", tags=["School intake"])
+limiter = Limiter(key_func=get_remote_address)
+manager = require_school_roles(*MANAGERS)
+admin = require_school_roles("school_admin", "principal", "vice_principal")
+MAX_BYTES = 2 * 1024 * 1024
+DEFAULT = ["Proof of birth", "Guardian identification"]
+
+
+class Fields(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Settings(Fields):
+    school_id: UUID
+    enabled: bool
+    checklist: list[str] = Field(min_length=1, max_length=4)
+    revision: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def unique(self):
+        if any(not 2 <= len(v) <= 80 for v in self.checklist) or len(set(v.casefold() for v in self.checklist)) != len(self.checklist):
+            raise ValueError("Use distinct document names.")
+        return self
+
+
+class ApplicationForm(Fields):
+    applicant_first_name: str = Field(min_length=1,max_length=100)
+    applicant_last_name: str = Field(min_length=1,max_length=100)
+    date_of_birth: date
+    gender: Literal["male","female","other"]
+    nationality: str = Field(min_length=1,max_length=100)
+    guardian_name: str = Field(min_length=2,max_length=200)
+    guardian_email: EmailStr
+    guardian_phone: str = Field(pattern=r"^\+?[0-9]{8,15}$")
+    desired_grade_id: UUID
+    revision: int
+    consent: Literal[True]
+
+
+class Review(Fields):
+    status: Literal["verified","rejected"]
+    reason: str = Field(default="",max_length=300)
+
+
+class Placement(Fields):
+    school_id: UUID
+    verified_guardian: Literal[True]
+    class_id: UUID | None = None
+
+
+def _settings(db,sid):
+    row = db.execute(text("SELECT enabled,checklist,revision FROM school_intakes WHERE school_id=:s"),
+                     {"s":sid}).mappings().first()
+    return dict(row) if row else dict(enabled=False,checklist=DEFAULT,revision=0)
+
+
+def _rooms(db,sid):
+    return db.query(Class,Grade).join(Grade,Class.grade_id==Grade.id).join(
+        SchoolClass,SchoolClass.class_id==Class.id).filter(SchoolClass.school_id==sid)
+
+
+def _options(db,school):
+    grades = {g.id:g.name for _,g in _rooms(db,school.id).order_by(Grade.name)}
+    return dict(school=school.name,grades=[dict(id=k,name=v) for k,v in grades.items()],
+                **_settings(db,school.id))
+
+
+def _lock(db,sid):
+    return db.query(School).filter_by(id=sid).populate_existing().with_for_update().one()
+
+
+@router.get("/intake")
+def intake(db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+    return _options(db,db.get(School,context.school_id))
+
+
+@router.put("/intake")
+def configure(payload:Settings,db:Session=Depends(get_db),context:SchoolContext=Depends(admin)):
+    sid=context.school_id
+    if payload.school_id!=sid:
+        raise HTTPException(409,"School changed. Reload admissions.")
+    school=_lock(db,sid)
+    if _settings(db,sid)["revision"]!=payload.revision:
+        raise HTTPException(409,"Settings changed. Reload admissions.")
+    if payload.enabled and (not school.is_registered or not school.is_active or not _rooms(db,sid).first()):
+        raise HTTPException(409,"Verify the school and set up classes before opening intake.")
+    db.execute(text("""INSERT INTO school_intakes(school_id,enabled,checklist) VALUES (:s,:enabled,CAST(:labels AS jsonb))
+        ON CONFLICT(school_id) DO UPDATE SET enabled=excluded.enabled,checklist=excluded.checklist,
+        revision=school_intakes.revision+1"""),dict(s=sid,enabled=payload.enabled,labels=json.dumps(payload.checklist)))
+    record(db,sid,context.user_id,"admissions.settings",payload.model_dump(mode="json"))
+    db.commit()
+    return _options(db,school)
+
+
+def _public(db,sid,lock=False):
+    school=db.query(School).filter_by(id=sid,is_active=True,is_registered=True)
+    item=(school.with_for_update() if lock else school).first()
+    if item:
+        bind_school(db,sid)
+        if _settings(db,sid)["enabled"]:
+            return item
+    raise HTTPException(404,"Applications are closed or the school link is unavailable.")
+
+
+@router.get("/public/{school_id}")
+def public_options(school_id:UUID,db:Session=Depends(get_db)):
+    return _options(db,_public(db,school_id))
+
+
+def _read(upload):
+    data=upload.file.read(MAX_BYTES+1)
+    for magic,kind in [(b"%PDF-","pdf"),(b"\x89PNG\r\n\x1a\n","png"),(b"\xff\xd8\xff","jpg")]:
+        if data.startswith(magic) and len(data)<=MAX_BYTES:
+            return kind,data
+    raise HTTPException(422,"Use PDF, JPEG or PNG up to 2 MB per file.")
+
+
+def _store(db,app,label,kind,data):
+    db.execute(text("""INSERT INTO application_evidence(id,school_id,application_id,label,kind,content)
+        VALUES (:id,:sid,:app,:label,:kind,:data)"""),
+        dict(id=uuid4(),sid=app.school_id,app=app.id,label=label,kind=kind,data=data))
+
+
+def _submit(db,sid,form,files,actor=None):
+    config=_settings(db,sid)
+    if form.revision!=config["revision"] or len(files)!=len(config["checklist"]):
+        raise HTTPException(409,"Reload the checklist and supply every required document.")
+    if form.date_of_birth>school_today(db,sid) or not _rooms(db,sid).filter(Grade.id==form.desired_grade_id).first():
+        raise HTTPException(422,"Check the date of birth and selected grade.")
+    duplicate=db.query(Application).filter(
+        Application.school_id==sid, Application.status!="rejected",
+        func.lower(Application.applicant_first_name)==form.applicant_first_name.lower(),
+        func.lower(Application.applicant_last_name)==form.applicant_last_name.lower(),
+        Application.date_of_birth==form.date_of_birth,
+        func.lower(Application.guardian_email)==form.guardian_email.lower()).first()
+    if duplicate:
+        raise HTTPException(409,"Unable to submit another matching application. Contact the school.")
+    fields=form.model_dump(exclude={"gender","nationality","revision","consent"})
+    fields["guardian_email"]=form.guardian_email.lower()
+    app=Application(school_id=sid,**fields,intake=dict(gender=form.gender,nationality=form.nationality,
+        checklist=config["checklist"],source="staff" if actor else "online",consent=True))
+    db.add(app)
+    db.flush()
+    for label,(kind,data) in zip(config["checklist"],files):
+        _store(db,app,label,kind,data)
+    ref=app.id
+    if actor:
+        record(db,sid,actor,"admissions.received",{"application":str(ref)})
+    db.commit()
+    return {"reference":ref,"status":"submitted"}
+
+
+def _parse(details,documents):
+    try:
+        form=ApplicationForm.model_validate_json(details)
+    except ValidationError:
+        raise HTTPException(422,"Check the learner details, guardian contact and consent.") from None
+    if len(documents)>4:
+        raise HTTPException(422,"Too many documents.")
+    return form,[_read(f) for f in documents]
+
+
+@router.post("/public/{school_id}",status_code=201)
+@limiter.limit("10/hour")
+def apply_online(request:Request,school_id:UUID,details:str=Form(...),
+                 documents:list[UploadFile]=File(...),db:Session=Depends(get_db)):
+    form,files=_parse(details,documents)
+    _public(db,school_id,True)
+    return _submit(db,school_id,form,files)
+
+
+@router.post("/assisted/{school_id}",status_code=201)
+def assisted(school_id:UUID,details:str=Form(...),documents:list[UploadFile]=File(...),
+             db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+    if school_id!=context.school_id:
+        raise HTTPException(409,"School changed.")
+    form,files=_parse(details,documents)
+    _lock(db,school_id)
+    return _submit(db,school_id,form,files,context.user_id)
+
+
+def _app(db,sid,aid):
+    app=db.query(Application).filter_by(school_id=sid,id=aid).with_for_update().first()
+    if not app:
+        raise HTTPException(404,"Application unavailable.")
+    return app
+
+
+def _files(db,app):
+    return db.execute(text("""SELECT id,label,kind,status,reason,reviewed_at FROM application_evidence
+        WHERE school_id=:s AND application_id=:a ORDER BY label"""),dict(s=app.school_id,a=app.id)).mappings().all()
+
+
+def verified(db,app):
+    files=_files(db,app)
+    if not files or {f["label"] for f in files if f["status"]=="verified"}!=set(app.intake["checklist"]):
+        raise HTTPException(409,"Verify every document before approval.")
+
+
+@router.get("/file/{aid}")
+def evidence(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+    return _files(db,_app(db,context.school_id,aid))
+
+
+@router.get("/file/{aid}/{fid}")
+def download(aid:UUID,fid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+    row=db.execute(text("""SELECT kind,content FROM application_evidence
+        WHERE school_id=:s AND application_id=:a AND id=:f"""),dict(s=context.school_id,a=aid,f=fid)).first()
+    if not row:
+        raise HTTPException(404,"File unavailable.")
+    return Response(bytes(row.content),media_type="application/octet-stream",headers={
+        "Content-Disposition":f'attachment; filename="document-{fid}.{row.kind}"',
+        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+
+@router.put("/file/{aid}/{fid}")
+def review(aid:UUID,fid:UUID,payload:Review,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+    app=_app(db,context.school_id,aid)
+    if app.status not in ("submitted","under_review","waitlisted") or (
+        payload.status=="rejected" and not payload.reason):
+        raise HTTPException(409,"Reopen the review or supply a reason for rejection.")
+    result=db.execute(text("""UPDATE application_evidence SET status=:status,reason=:reason,reviewer=:actor,
+        reviewed_at=now() WHERE id=:id AND school_id=:s AND application_id=:a"""),
+        dict(id=fid,s=context.school_id,a=aid,actor=context.user_id,**payload.model_dump()))
+    if not result.rowcount:
+        raise HTTPException(404,"Document unavailable.")
+    if app.status=="submitted":
+        app.status="under_review"
+    record(db,context.school_id,context.user_id,"admissions.document",dict(id=str(fid),status=payload.status))
+    db.commit()
+    return {"status":payload.status}
+
+
+@router.post("/file/{aid}/{fid}")
+def replace(aid:UUID,fid:UUID,document:UploadFile=File(...),db:Session=Depends(get_db),
+            context:SchoolContext=Depends(manager)):
+    kind,data=_read(document)
+    app=_app(db,context.school_id,aid)
+    if app.status not in ("submitted","under_review","waitlisted"):
+        raise HTTPException(409,"Reopen the review first.")
+    result=db.execute(text("""UPDATE application_evidence SET status='pending',kind=:kind,content=:data,
+        reviewer=NULL,reviewed_at=NULL,reason=NULL WHERE id=:id AND school_id=:s AND application_id=:a"""),
+        dict(id=fid,s=context.school_id,a=aid,kind=kind,data=data))
+    if not result.rowcount:
+        raise HTTPException(404,"Document unavailable.")
+    record(db,context.school_id,context.user_id,"admissions.replaced",dict(id=str(fid)))
+    db.commit()
+    return {"status":"pending"}
+
+
+def _available(db,app):
+    rooms=_rooms(db,app.school_id).filter(Grade.id==app.desired_grade_id).order_by(
+        Class.id).with_for_update(of=SchoolClass).all()
+    available=[]
+    for room,grade in rooms:
+        limit=db.query(SchoolClass.capacity).filter_by(school_id=app.school_id,class_id=room.id).scalar()
+        used=db.query(StudentEnrollment).filter_by(school_id=app.school_id,class_id=room.id,is_current=True).count()
+        if used<limit:
+            available.append(dict(id=room.id,name=f"{grade.name} · {room.name}",free=limit-used,used=used))
+    return sorted(available,key=lambda r:(r["used"],r["name"],str(r["id"])))
+
+
+def approval(db,app):
+    verified(db,app)
+    return "accepted" if _available(db,app) else "waitlisted"
+
+
+@router.get("/placement/{aid}")
+def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+    app=_app(db,context.school_id,aid)
+    if app.enrolled_student_id:
+        e=db.query(StudentEnrollment).filter_by(school_id=app.school_id,student_id=app.enrolled_student_id).order_by(
+            StudentEnrollment.start_date.desc()).first()
+        student=db.get(Student,app.enrolled_student_id)
+        return dict(number=student.admission_number if student else None,room=e.classroom.name if e and e.classroom else None)
+    return {"rooms":_available(db,app)}
+
+
+def _guardian(db,app,actor):
+    sid=app.school_id
+    account=db.execute(text("""SELECT user_id,enabled,password_hash IS NOT NULL AS activated
+        FROM tutor_local_accounts WHERE email=:email FOR UPDATE"""),{"email":app.guardian_email}).first()
+    link=None
+    if account:
+        guardian=db.get(User,account.user_id)
+        if (not account.enabled or not account.activated or not guardian or guardian.id==actor or
+            guardian.channel!="local_school" or guardian.auth_user_id or guardian.role.value not in ("guardian","parent")):
+            raise HTTPException(409,"Guardian address unavailable. Resolve the existing account with the school office.")
+        membership=db.query(SchoolMembership).filter_by(school_id=sid,user_id=guardian.id).with_for_update().first()
+        if membership and (not membership.is_active or membership.role not in ("guardian","parent")):
+            raise HTTPException(409,"Resolve the existing school membership first.")
+    else:
+        guardian=User(username=app.guardian_name,email=f"guardian-{uuid4().hex}@local.tutor.ithute.co.ls",
+                      role="guardian",school_id=sid,channel="local_school")
+        db.add(guardian)
+        db.flush()
+        token=secrets.token_urlsafe(32)
+        db.execute(text("""INSERT INTO tutor_local_accounts(user_id,email,invite_digest,invite_expires)
+            VALUES (:uid,:email,:invite,now()+interval '24 hours')"""),
+            dict(uid=guardian.id,email=app.guardian_email,invite=digest(token)))
+        link=settings.TUTOR_FRONTEND_URL.rstrip("/")+"/login#invite="+token
+        membership=None
+    if not membership:
+        db.add(SchoolMembership(school_id=sid,user_id=guardian.id,role="guardian",is_active=True))
+        db.flush()
+    if not db.get(Parent,guardian.id):
+        db.add(Parent(id=guardian.id))
+        db.flush()
+    return guardian.id,link
+
+
+@router.post("/placement/{aid}")
+def enrol(aid:UUID,payload:Placement,response:Response,db:Session=Depends(get_db),
+          context:SchoolContext=Depends(admin)):
+    sid=context.school_id
+    if payload.school_id!=sid:
+        raise HTTPException(409,"School changed.")
+    _lock(db,sid)
+    app=_app(db,sid,aid)
+    if not app.intake or app.status!="accepted" or app.enrolled_student_id:
+        raise HTTPException(409,"Approve the application before enrolling.")
+    verified(db,app)
+    options=_available(db,app)
+    if not options:
+        app.status="waitlisted"
+        record(db,sid,context.user_id,"admissions.full",{"application":str(aid)})
+        db.commit()
+        return {"status":"waitlisted"}
+    room=next((r for r in options if r["id"]==payload.class_id),None) if payload.class_id else options[0]
+    if not room:
+        raise HTTPException(409,"That class is full or unavailable. Refresh the available places.")
+    duplicate=db.query(StudentEnrollment).join(Person,Person.id==StudentEnrollment.student_id).filter(
+        StudentEnrollment.school_id==sid, StudentEnrollment.is_current.is_(True),
+        Person.date_of_birth==app.date_of_birth,func.lower(Person.first_name)==app.applicant_first_name.lower(),
+        func.lower(Person.last_name)==app.applicant_last_name.lower()).first()
+    if duplicate:
+        raise HTTPException(409,"A matching learner is already enrolled. Check the student register.")
+    try:
+        guardian,link=_guardian(db,app,context.user_id)
+        number=Numbers.generate_admission_number(db,sid,commit=False)
+        Numbers.claim(db,sid,number)
+        learner=User(username=f"{app.applicant_first_name} {app.applicant_last_name}",
+            email=f"learner-{uuid4().hex}@local.tutor.ithute.co.ls",role="student",school_id=sid,channel="students")
+        db.add(learner)
+        db.flush()
+        uid=learner.id
+        db.add(SchoolMembership(user_id=uid,school_id=sid,role="student",is_active=True,is_default=True))
+        db.flush()
+        db.add(Person(id=uid,first_name=app.applicant_first_name,last_name=app.applicant_last_name,
+            date_of_birth=app.date_of_birth,nationality=app.intake["nationality"],gender=app.intake["gender"]))
+        db.add(Student(id=uid,admission_number=number,class_id=room["id"]))
+        db.flush()
+        _open_enrollment(db,uid,sid,EnrollmentCreate(class_id=room["id"],start_date=school_today(db,sid)))
+        db.flush()
+        db.add(ParentStudent(school_id=sid,parent_id=guardian,student_id=uid))
+        app.status="enrolled"
+        app.enrolled_student_id=uid
+        app.reviewed_at=datetime.now(timezone.utc)
+        app.reviewed_by=context.user_id
+        record(db,sid,context.user_id,"admissions.enrolled",dict(application=str(aid),room=str(room["id"]),
+            guardian=str(guardian),verified=True),uid)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409,"Placement changed. Refresh the application and check the register.") from exc
+    response.headers["Cache-Control"]="no-store"
+    return dict(status="enrolled",number=number,room=room["name"],setup=link)
+
+
+@router.post("/placement/{aid}/renew")
+def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolContext=Depends(admin)):
+    """Rotate only an unclaimed invitation issued by the current school."""
+    sid=context.school_id
+    app=_app(db,sid,aid)
+    if not app.intake or app.status!="enrolled":
+        raise HTTPException(409,"An enrolled learner is required.")
+    token=secrets.token_urlsafe(32)
+    account=db.execute(text("""UPDATE tutor_local_accounts t
+        SET invite_digest=:token,invite_expires=now()+interval '24 hours'
+        FROM users u JOIN parent_students l ON l.parent_id=u.id
+        JOIN school_memberships m ON m.user_id=u.id AND m.school_id=l.school_id
+        WHERE t.user_id=u.id AND u.channel='local_school' AND u.auth_user_id IS NULL
+        AND u.school_id=:s AND u.role='guardian' AND l.school_id=:s AND l.student_id=:student
+        AND m.is_active AND m.role='guardian' AND t.email=:email AND t.enabled
+        AND t.password_hash IS NULL AND t.invite_digest IS NOT NULL
+        RETURNING t.user_id"""),dict(s=sid,student=app.enrolled_student_id,email=app.guardian_email,
+                                     token=digest(token))).first()
+    if not account:
+        raise HTTPException(409,"There is no pending guardian invitation for this school.")
+    record(db,sid,context.user_id,"admissions.invite_renewed",dict(application=str(aid)),account.user_id)
+    db.commit()
+    response.headers["Cache-Control"]="no-store"
+    return {"setup":settings.TUTOR_FRONTEND_URL.rstrip("/")+"/login#invite="+token}

@@ -13,7 +13,7 @@ from utils.school_policy import NumberFormat, rules_for
 
 class StudentAdmissionNumberService:
     @staticmethod
-    def generate_admission_number(db, school_id):
+    def generate_admission_number(db, school_id, *, commit=True):
         fmt = rules_for(db, school_id).numbering
         stem = fmt.stem(school_today(db, school_id).year)
         now = datetime.now(timezone.utc)
@@ -32,7 +32,8 @@ class StudentAdmissionNumberService:
                     db.add(StudentAdmissionReservation(
                         id=uuid5(school_id, number), admission_number=number,
                         expires_at=now + timedelta(minutes=30)))
-                db.commit()
+                if commit:
+                    db.commit()
                 return number
             except IntegrityError:
                 continue

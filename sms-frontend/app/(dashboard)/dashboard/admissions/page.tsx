@@ -1,61 +1,213 @@
 "use client"
 
-import * as React from "react"
-import { CheckCircle2, Clock3, Loader2, UserPlus, XCircle } from "lucide-react"
+import {useEffect,useState} from "react"
+import {GraduationCap} from "lucide-react"
+import Link from "next/link"
+import {Button} from "@/components/ui/button"
+import {Input} from "@/components/ui/input"
+import {AdmissionForm,control,panel,root,type Intake} from "@/components/admission-form"
+import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
+import {failure} from "@/components/school-services"
+import api from "@/lib/axios-setup"
+import type {AdmissionApplication} from "@/api/admissions"
 
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import { createAdmissionApplication, decideAdmissionApplication, getAdmissionApplications, type AdmissionApplication, type AdmissionStatus } from "@/api/admissions"
-import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
+type Application=AdmissionApplication & {intake?:{source:string,nationality:string,gender:string}}
+type Evidence={id:string,label:string,kind:string,status:string,reason?:string}
+type Placement={rooms?:{id:string,name:string,free:number}[],room?:string,number?:string,status?:string,setup?:string}
+const statuses=["submitted","under_review","waitlisted","accepted","rejected","enrolled"]
+const title=(s:string)=>s.replaceAll("_"," ")
+const headers=(school:string)=>({"X-School-ID":school})
 
-const MANAGER_ROLES = ["school_admin", "principal", "vice_principal", "registrar", "admissions_officer"]
+export default function Admissions(){
+  const {workspace,loading}=useSchoolWorkspace()
+  const admin=workspace?.is_platform_admin||["school_admin","principal","vice_principal"].includes(workspace?.role??"")
+  if(loading)return <p className="p-6">Loading admissions…</p>
+  if(!workspace||!(admin||["registrar","admissions_officer"].includes(workspace.role)))
+    return <p className="p-6">Use the application link provided by your school to apply.</p>
+  return <Desk key={workspace.school.id} school={workspace.school.id} admin={admin}/>
+}
 
-export default function AdmissionsPage() {
-  const { workspace } = useSchoolWorkspace()
-  const canManage = Boolean(workspace?.is_platform_admin) || MANAGER_ROLES.includes(workspace?.role ?? "")
-  const [applications, setApplications] = React.useState<AdmissionApplication[]>([])
-  const [loading, setLoading] = React.useState(true)
-  const [saving, setSaving] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
-  const [form, setForm] = React.useState({ applicant_first_name: "", applicant_last_name: "", date_of_birth: "", guardian_name: "", guardian_email: "", guardian_phone: "", notes: "" })
-
-  const refresh = React.useCallback(async () => {
-    if (!canManage) { setLoading(false); return }
-    setLoading(true); setError(null)
-    try { setApplications(await getAdmissionApplications()) }
-    catch (err) { setError(err instanceof Error ? err.message : "Unable to load applications") }
-    finally { setLoading(false) }
-  }, [canManage])
-
-  React.useEffect(() => { void refresh() }, [workspace?.school.id]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault(); setSaving(true); setError(null)
-    try {
-      await createAdmissionApplication({ ...form, date_of_birth: form.date_of_birth || null })
-      setForm({ applicant_first_name: "", applicant_last_name: "", date_of_birth: "", guardian_name: "", guardian_email: "", guardian_phone: "", notes: "" })
-      await refresh()
-    } catch (err) { setError(err instanceof Error ? err.message : "Unable to create application") }
-    finally { setSaving(false) }
+function Desk({school,admin}:{school:string,admin:boolean}){
+  const [options,setOptions]=useState<Intake>()
+  const [rows,setRows]=useState<Application[]>([])
+  const [tab,setTab]=useState("Register")
+  const [filter,filterBy]=useState("")
+  const [search,setSearch]=useState("")
+  const [selected,select]=useState("")
+  const [error,setError]=useState("")
+  const [revision,refresh]=useState(0)
+  const [notice,setNotice]=useState("")
+  useEffect(()=>{
+    const c=new AbortController()
+    const opts={headers:headers(school),signal:c.signal}
+    Promise.all([api.get<Intake>(root+"/intake",opts),api.get<Application[]>(root+"/applications",opts)])
+      .then(([intake,apps])=>{if(!c.signal.aborted){setOptions(intake.data);setRows(apps.data);setError("")}})
+      .catch(e=>{if(!c.signal.aborted)setError(failure(e))})
+    return ()=>c.abort()
+  },[school,revision])
+  const app=rows.find(r=>r.id===selected)
+  const visible=rows.filter(r=>(!filter||r.status===filter)&&
+    [r.applicant_first_name+" "+r.applicant_last_name,r.guardian_name,r.id,r.guardian_email].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+  if(filter==="waitlisted")visible.reverse()
+  function update(message:string){
+    setNotice(message)
+    refresh(v=>v+1)
   }
+  return <main className="mx-auto max-w-7xl space-y-5 p-3 sm:p-6">
+    <header className="space-y-2 rounded-2xl bg-gradient-to-br from-[#10263e] to-[#126c75] p-6 text-white">
+      <p className="flex items-center gap-2 text-sm text-teal-100"><GraduationCap/>{options?.school}</p>
+      <h1 className="text-2xl font-bold">Student admissions</h1>
+      <p className="text-sm">{options?.enabled?"Online applications open":"Online applications closed"} · {rows.length} applications · {rows.filter(r=>r.status==="waitlisted").length} waiting</p>
+    </header>
+    <nav className="flex flex-wrap gap-2">{["Register","New application","Online intake"].map(t=>
+      <Button key={t} variant={tab===t?"default":"outline"} onClick={()=>{setTab(t);setNotice("")}}>{t}</Button>)}
+      <Button asChild variant="outline"><Link href="/dashboard/students/admissions">Transfers</Link></Button>
+    </nav>
+    {error&&<p role="alert">{error} <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p>}
+    {notice&&<p role="status" className="rounded-lg bg-muted p-3">{notice}</p>}
+    {options&&tab==="Online intake"&&<Settings school={school} options={options} admin={admin} save={o=>{setOptions(o);setNotice("Intake settings saved.")}}/>}
+    {options&&tab==="New application"&&<div className="mx-auto max-w-2xl"><AdmissionForm options={options} school={school}
+      received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></div>}
+    {options&&tab==="Register"&&<div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <section className={panel}>
+        <h2 className="text-lg font-semibold">Application register</h2>
+        <Input type="search" aria-label="Search applications" placeholder="Learner, guardian or reference" value={search} onChange={e=>{setSearch(e.target.value);select("")}}/>
+        <select className={control} aria-label="Application status" value={filter} onChange={e=>{filterBy(e.target.value);select("")}}>
+          <option value="">All statuses</option>{statuses.map(s=><option key={s} value={s}>{s==="waitlisted"?"Waiting list · oldest application first":title(s)}</option>)}
+        </select>
+        <div className="max-h-[55vh] space-y-2 overflow-y-auto">
+          {!visible.length&&<p>No matching applications.</p>}
+          {visible.map((r,i)=><button type="button" key={r.id} onClick={()=>{select(r.id);setNotice("")}}
+            className={"block w-full break-words rounded-xl border p-3 text-left "+(selected===r.id?"border-primary bg-muted":"hover:bg-muted")}>
+            <strong>{filter==="waitlisted"&&!search?"#"+(i+1)+" · ":""}{r.applicant_first_name} {r.applicant_last_name}</strong>
+            <p className="text-muted-foreground">{r.created_at?.slice(0,10)} · {title(r.status)}</p>
+          </button>)}
+        </div>
+      </section>
+      {app?<Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}/>:
+        <p className={panel}>Select an application to review documents, decide on a place or register the guardian.</p>}
+    </div>}
+  </main>
+}
 
-  const decide = async (id: string, status: Exclude<AdmissionStatus, "draft" | "submitted">) => {
-    setSaving(true); setError(null)
-    try { await decideAdmissionApplication(id, status); await refresh() }
-    catch (err) { setError(err instanceof Error ? err.message : "Unable to update application") }
-    finally { setSaving(false) }
+function Settings({school,options,admin,save}:{school:string,options:Intake,admin:boolean,save:(o:Intake)=>void}){
+  const [list,setList]=useState(options.checklist.join("\n"))
+  const [enabled,setEnabled]=useState(options.enabled)
+  const [error,setError]=useState("")
+  const [busy,setBusy]=useState(false)
+  const link=window.location.origin+"/apply?school="+school
+  async function submit(){
+    setBusy(true)
+    try{
+      const checklist=list.split("\n").map(v=>v.trim()).filter(Boolean)
+      const {data}=await api.put<Intake>(root+"/intake",{school_id:school,enabled,checklist,revision:options.revision},{headers:headers(school)})
+      save(data);setError("")
+    }catch(e){setError(failure(e))}finally{setBusy(false)}
   }
+  return <fieldset className={panel}>
+    <h2 className="text-lg font-semibold">Online applications</h2>
+    <p>Grades come from this school’s classes. Checklist changes apply to new applications only.</p>
+    <label className="block">Required documents · one per line, up to four
+      <textarea className={control} rows={5} disabled={!admin} value={list} onChange={e=>setList(e.target.value)}/></label>
+    <label className="flex gap-2"><input disabled={!admin} type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>Open online applications</label>
+    {admin&&<Button disabled={busy} onClick={submit}>Save intake settings</Button>}
+    {error&&<p role="alert" className="text-destructive">{error}</p>}
+    {options.enabled&&<label className="block">Share this school’s application link<Input readOnly value={link} onClick={e=>e.currentTarget.select()}/></label>}
+  </fieldset>
+}
 
-  if (loading) return <div className="flex min-h-[55vh] items-center justify-center gap-3 text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" />Loading admissions…</div>
-
-  return <div className="space-y-6">
-    <div className="rounded-2xl border bg-card p-6"><div className="flex items-center gap-2 text-sm font-medium text-muted-foreground"><UserPlus className="h-4 w-4" />Applicant pipeline</div><h1 className="mt-2 text-3xl font-bold tracking-tight">Admissions</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">Applications are separate from the professional transfer workflow. Review applicants here; use Admissions & Transfers when an already-enrolled learner moves between schools.</p></div>
-    {error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-      <Card><CardHeader><CardTitle>Application register</CardTitle><CardDescription>{applications.length} application{applications.length === 1 ? "" : "s"} in this school workspace.</CardDescription></CardHeader><CardContent className="space-y-3">{applications.length === 0 ? <div className="py-8 text-center text-sm text-muted-foreground">No applications yet.</div> : applications.map((item) => <div key={item.id} className="rounded-xl border p-4"><div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between"><div><div className="font-semibold">{item.applicant_first_name} {item.applicant_last_name}</div><div className="mt-1 text-xs text-muted-foreground">Guardian: {item.guardian_name} · {item.guardian_phone || item.guardian_email || "No contact supplied"}</div><div className="mt-2 inline-flex rounded-full border px-2 py-1 text-xs font-medium">{item.status.replaceAll("_", " ")}</div></div>{canManage && <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={saving} onClick={() => void decide(item.id, "under_review")}><Clock3 className="mr-1 h-3.5 w-3.5" />Review</Button><Button size="sm" disabled={saving} onClick={() => void decide(item.id, "accepted")}><CheckCircle2 className="mr-1 h-3.5 w-3.5" />Accept</Button><Button size="sm" variant="destructive" disabled={saving} onClick={() => void decide(item.id, "rejected")}><XCircle className="mr-1 h-3.5 w-3.5" />Reject</Button></div>}</div></div>)}</CardContent></Card>
-      <Card><CardHeader><CardTitle>New application</CardTitle><CardDescription>Capture an application received online, by email or at the school office.</CardDescription></CardHeader><CardContent><form className="space-y-4" onSubmit={submit}><div className="grid grid-cols-2 gap-3"><div className="grid gap-1.5"><Label>First name</Label><Input value={form.applicant_first_name} onChange={(e) => setForm((v) => ({ ...v, applicant_first_name: e.target.value }))} required /></div><div className="grid gap-1.5"><Label>Last name</Label><Input value={form.applicant_last_name} onChange={(e) => setForm((v) => ({ ...v, applicant_last_name: e.target.value }))} required /></div></div><div className="grid gap-1.5"><Label>Date of birth</Label><Input type="date" value={form.date_of_birth} onChange={(e) => setForm((v) => ({ ...v, date_of_birth: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Guardian</Label><Input value={form.guardian_name} onChange={(e) => setForm((v) => ({ ...v, guardian_name: e.target.value }))} required /></div><div className="grid grid-cols-2 gap-3"><div className="grid gap-1.5"><Label>Phone</Label><Input value={form.guardian_phone} onChange={(e) => setForm((v) => ({ ...v, guardian_phone: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Email</Label><Input type="email" value={form.guardian_email} onChange={(e) => setForm((v) => ({ ...v, guardian_email: e.target.value }))} /></div></div><div className="grid gap-1.5"><Label>Notes</Label><Input value={form.notes} onChange={(e) => setForm((v) => ({ ...v, notes: e.target.value }))} /></div><Button className="w-full" type="submit" disabled={saving}>Save application</Button></form></CardContent></Card>
+function Review({app,school,admin,options,update}:{app:Application,school:string,admin:boolean,options:Intake,update:(s:string)=>void}){
+  const [docs,setDocs]=useState<Evidence[]>([])
+  const [place,setPlace]=useState<Placement>()
+  const [reason,setReason]=useState("")
+  const [verified,confirm]=useState(false)
+  const [room,setRoom]=useState("")
+  const [error,setError]=useState("")
+  const [busy,setBusy]=useState(false)
+  const [tick,reload]=useState(0)
+  const [setup,setSetup]=useState("")
+  const file=root+"/file/"+app.id
+  const allocation=root+"/placement/"+app.id
+  useEffect(()=>{
+    if(!app.intake)return
+    const c=new AbortController()
+    const opts={headers:headers(school),signal:c.signal}
+    Promise.all([api.get<Evidence[]>(file,opts),api.get<Placement>(allocation,opts)]).then(([d,p])=>{
+      if(!c.signal.aborted){setDocs(d.data);setPlace(p.data)}
+    }).catch(e=>{if(!c.signal.aborted)setError(failure(e))})
+    return ()=>c.abort()
+  },[school,app.intake,file,allocation,tick])
+  async function run(fn:()=>Promise<string>){
+    setBusy(true);setError("")
+    try{const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setRoom("")}}
+    catch(e){setError(failure(e))}finally{setBusy(false)}
+  }
+  const config={headers:headers(school)}
+  async function download(d:Evidence){
+    const {data}=await api.get<Blob>(file+"/"+d.id,{...config,responseType:"blob"})
+    const a=document.createElement("a")
+    a.href=URL.createObjectURL(data);a.download="document-"+d.id+"."+d.kind;a.click()
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+    return ""
+  }
+  async function decide(status:string){
+    const {data}=await api.put(root+"/applications/"+app.id+"/decision",{status,...(reason?{notes:reason}:{})},config)
+    return data.status==="waitlisted"?"Added to the waiting list. Review again when a place opens.":"Application "+title(data.status)+"."
+  }
+  async function enrol(){
+    const {data}=await api.post<Placement>(allocation,{school_id:school,verified_guardian:verified,class_id:room||null},config)
+    if(data.status==="waitlisted")return "No remaining seats. Added to the waiting list."
+    setSetup(data.setup??"")
+    return "Enrolled in "+data.room+" · "+data.number+(data.setup?"":" · Existing guardian linked.")
+  }
+  const reviewing=["submitted","under_review","waitlisted"].includes(app.status)
+  const ready=!app.intake || (docs.length>0&&docs.every(d=>d.status==="verified"))
+  return <fieldset disabled={busy} className={panel}>
+    <h2 className="break-words text-xl font-semibold">{app.applicant_first_name} {app.applicant_last_name}</h2>
+    <p className="break-all text-xs text-muted-foreground">{app.id}</p>
+    <p>{app.date_of_birth} · {options.grades.find(g=>g.id===app.desired_grade_id)?.name} · {title(app.status)}</p>
+    <p className="break-all">{app.guardian_name} · {app.guardian_phone} · {app.guardian_email}</p>
+    {app.notes&&<p className="break-words">{app.notes}</p>}
+    {app.intake&&<h3 className="font-semibold">Supporting documents</h3>}
+    {app.status!=="enrolled"&&<label className="block">Review note or reason for rejection<Input value={reason} maxLength={300} onChange={e=>setReason(e.target.value)}/></label>}
+    {docs.map(d=><div key={d.id} className="space-y-2 rounded-lg border p-3">
+      <p className="break-words">{d.label} · {d.status} {d.reason}</p>
+      <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={()=>run(()=>download(d))}>Download</Button>
+        {reviewing&&["verified","rejected"].map(status=><Button key={status} size="sm" variant="outline" disabled={status==="rejected"&&!reason.trim()}
+          onClick={()=>run(async()=>{await api.put(file+"/"+d.id,{status,reason},config);return "Document "+status+"."})}>{status==="verified"?"Verify":"Reject document"}</Button>)}</div>
+      {reviewing&&d.status==="rejected"&&<label className="block">Upload replacement
+        <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e=>{
+          const f=e.target.files?.[0];if(!f)return
+          const body=new FormData();body.append("document",f)
+          run(async()=>{await api.post(file+"/"+d.id,body,config);return "Replacement ready for review."})
+        }}/></label>}
+    </div>)}
+    <div className="flex flex-wrap gap-2">
+      {app.status!=="enrolled"&&app.status!=="under_review"&&<Button variant="outline" onClick={()=>run(()=>decide("under_review"))}>Review</Button>}
+      {reviewing&&<>
+        <Button disabled={!ready} onClick={()=>run(()=>decide("accepted"))}>Approve</Button>
+        {app.status!=="waitlisted"&&<Button variant="outline" onClick={()=>run(()=>decide("waitlisted"))}>Waitlist</Button>}
+        <Button disabled={!reason.trim()} variant="outline" onClick={()=>run(()=>decide("rejected"))}>Reject application</Button>
+      </>}
     </div>
-  </div>
+    {app.status==="accepted"&&app.intake&&admin&&<>
+      <label className="block">Class allocation<select className={control} value={room} onChange={e=>setRoom(e.target.value)}>
+        <option value="">Automatic · least populated available class</option>
+        {place?.rooms?.map(r=><option key={r.id} value={r.id}>{r.name} · {r.free} free</option>)}</select></label>
+      <label className="flex items-start gap-2"><input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
+        I verified this learner’s identity, the guardian’s authority and their email address for family access.</label>
+      <Button disabled={!verified || !ready} onClick={()=>run(enrol)}>Enrol &amp; link guardian</Button>
+    </>}
+    {app.status==="accepted"&&!admin&&<p>A school administrator must confirm placement.</p>}
+    {app.status==="accepted"&&!app.intake&&<p>This earlier application requires linking an existing learner.</p>}
+    {place?.number&&<p>{place.number} · {place.room}</p>}
+    {app.status==="enrolled"&&app.intake&&admin&&!setup&&<Button variant="outline" onClick={()=>run(async()=>{
+      const {data}=await api.post(allocation+"/renew",{},config)
+      setSetup(data.setup)
+      return "Previous unused link cancelled. Deliver the new link privately."
+    })}>Renew pending guardian link</Button>}
+    {setup&&<label className="block rounded-lg bg-muted p-3">Private guardian setup link · expires in 24 hours. Copy now and deliver only to the verified guardian.
+      <Input readOnly value={setup} onClick={e=>e.currentTarget.select()}/></label>}
+    {error&&<p role="alert" className="text-destructive">{error}</p>}
+  </fieldset>
 }

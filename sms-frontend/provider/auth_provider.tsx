@@ -30,17 +30,19 @@ const AuthProvider = ({ children }: AuthProviderProps): JSX.Element => {
     const router = useRouter();
     const pathname = usePathname();
     const { user, status, error } = useAppSelector((state) => state.auth);
+    const application = pathname === "/apply";
     const isPublicRoute = publicRoutes.has(pathname);
 
     // Bootstrap exactly once. Route changes must not repeatedly probe /auth/me.
     useEffect(() => {
-        if (status === "idle") {
+        if (!application && status === "idle") {
             void dispatch(getCurrentUserThunk());
         }
-    }, [dispatch, status]);
+    }, [dispatch, status, application]);
 
     // AuthProvider is the only component that owns login/dashboard navigation.
     useEffect(() => {
+        if (application) return;
         if (status === "authenticated" && user && isPublicRoute) {
             router.replace(getDashboardRoute(user.role));
             return;
@@ -50,8 +52,9 @@ const AuthProvider = ({ children }: AuthProviderProps): JSX.Element => {
             const safeNext = pathname.startsWith("/") ? pathname : "/dashboard";
             router.replace(`/login?next=${encodeURIComponent(safeNext)}`);
         }
-    }, [isPublicRoute, pathname, router, status, user]);
+    }, [application, isPublicRoute, pathname, router, status, user]);
 
+    if (application) return <>{children}</>;
     if (status === "idle" || status === "checking") {
         return <SessionLoader />;
     }

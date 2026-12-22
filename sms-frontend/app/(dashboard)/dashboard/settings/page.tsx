@@ -27,6 +27,7 @@ import {useAppData} from "@/provider/dataProvider";
 
 
 const tools = [
+    ["Student admissions","Online intake, documents and placement","admissions",GraduationCap],
     ["School profile","Contact details and registration","school-profile",School],
     ["Academic structure","Grades, classes and subjects","setup",BookOpen],
     ["Timetable","Teaching periods and rooms","timetable",CalendarDays],

@@ -55,7 +55,7 @@ With Operations enabled, verify a librarian can issue and return a copy, a trans
 
 ## Subscription invoices
 
-The final migration head is tutor20261229_platform. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+The current migration head is tutor20261230_admissions. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
 
 ## Post-restore verification
 
@@ -127,3 +127,13 @@ School admins, principals and vice principals (or the platform administrator in 
 3. Save a preview. This records the plan in the school audit log without changing placements. An administrator can resume their own latest preview. Explain exceptions and incomplete results, then review the entire roster and available seats, including already allocated places.
 4. Finalise from the new year's start through the end of its first term. Lock outstanding assessments and resolve outgoing transfers first. Preview again if information changes. Completion closes the old year and its terms, records graduates, creates continuing placements in the new year and activates its first term in one transaction. It does not duplicate billing, teaching assignments or timetables.
 5. Download the year-end PDF register from the confirmation or completed history. Review the new class lists and teaching assignments. There is no single-click undo. Use a disposable school database for rehearsal.
+
+### Admissions and family access
+
+Apply tutor20261230_admissions and grant the application role access to school_intakes and application_evidence. Verify the restricted release check (71 or more protected tables). The migration is additive. Keep intake closed for rollout. Do not drop the new tables when rolling back the containers because they can hold private evidence.
+
+School Configurations → Student admissions opens the register. Each verified school with classes can choose one to four document labels and open Online intake. Share only the generated /apply?school=… link. Staff can also use New application for assisted submissions. The checklist is copied at submission. PDF, PNG and JPEG files up to 2 MB each are stored privately in PostgreSQL. File signatures and size are checked. These checks do not scan for malware or authenticate documents. Review only on a managed device. Staff can reject, replace and verify evidence before approving.
+
+The waiting list is ordered by application date. Approval checks for seats. An administrator reviews waiting applicants when places open. Final enrolment locks the school and classes and rechecks capacity. Automatic placement uses the least populated available class in the requested grade. Existing school transfers remain separate. Enrolment starts on the school-local date and uses matching academic periods when present.
+
+Before enrolling, confirm identity, family authority and email offline. Only a school administrator, principal, vice principal or platform administrator can complete placement. New guardian access uses a single-use 24-hour Tutor setup link displayed for private delivery to the verified guardian. Never place it in review notes. Renew pending guardian link invalidates the previous unused link. Existing activated Tutor family accounts retain their password. No emails are sent automatically. Learner registration creates a school record, not a learner password.

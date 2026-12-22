@@ -60,8 +60,9 @@ def _assert_document_access(db: Session, context: SchoolContext, student_id: UUI
         return
     if context.role == "student" and context.user_id == student_id:
         return
-    if context.role == "parent":
+    if context.role in ("parent","guardian"):
         linked = db.query(ParentStudent).filter(
+            ParentStudent.school_id == context.school_id,
             ParentStudent.parent_id == context.user_id,
             ParentStudent.student_id == student_id,
         ).first()
@@ -135,7 +136,7 @@ def get_application(
 def create_application(
     payload: AdmissionCreate,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
 ):
     if payload.date_of_birth and payload.date_of_birth > date.today():
         raise HTTPException(422, "Date of birth cannot be in the future")
@@ -170,7 +171,16 @@ def decide_application(
     if not application:
         raise HTTPException(status_code=404, detail="admission application not found")
     validate_admission_transition(application.status, payload.status)
-    application.status = payload.status
+    from routes.school_intake import approval
+    from routes.workspace_access import record
+    if application.status == "enrolled":
+        raise HTTPException(409, "Enrolled applications are final.")
+    target = payload.status
+    if application.intake and target == "accepted":
+        target = approval(db, application)
+    record(db, context.school_id, context.user_id, "admissions.decision",
+           {"application":str(application.id),"from":application.status,"to":target})
+    application.status = target
     application.notes = payload.notes if payload.notes is not None else application.notes
     application.reviewed_by = context.user_id
     application.reviewed_at = datetime.now(timezone.utc)
@@ -254,6 +264,8 @@ def link_enrolled_student(
         raise HTTPException(409, "Application already linked to another learner")
     if application.status not in ("accepted", "enrolled"):
         raise HTTPException(409, "Application must be accepted first")
+    if getattr(application, "intake", None):
+        raise HTTPException(409, "Use verified placement for online applications.")
     student = db.query(Student).join(StudentEnrollment, StudentEnrollment.student_id == Student.id).filter(
         Student.id == payload.student_id,
         StudentEnrollment.school_id == context.school_id,

@@ -18,6 +18,7 @@ from database.base import Base
 
 
 class AdmissionApplication(Base):
+    intake = Column(JSON, nullable=True)
     __tablename__ = "admission_applications"
 
     school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)

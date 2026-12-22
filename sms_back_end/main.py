@@ -17,6 +17,7 @@ from routes import (
     year_end,
     administration,
     admissions,
+    school_intake,
     auth,
     class_route,
     curriculum,
@@ -106,6 +107,18 @@ app.add_exception_handler(429, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
 
+@app.middleware("http")
+async def bound_admission_upload(request, call_next):
+    # Bound multipart bodies before parsing or spooling the uploaded files.
+    from fastapi.responses import JSONResponse
+    if request.method == "POST" and request.url.path.startswith(
+            ("/admissions/public/", "/admissions/assisted/", "/admissions/file/")):
+        length = request.headers.get("content-length", "")
+        if not length.isdecimal() or len(length) > 9 or int(length) > 9 * 1024 * 1024:
+            return JSONResponse({"detail":"Use up to four files, 2 MB each."}, status_code=413)
+    return await call_next(request)
+
+
 @app.get("/healthz")
 def healthz():
     return {"status": "ok", "service": "ithute-tutor", "version": "3.2.0"}
@@ -169,6 +182,7 @@ app.include_router(market_research.router)
 app.include_router(quiz.router)
 app.include_router(tutor_coach.router)
 app.include_router(admissions.router)
+app.include_router(school_intake.router)
 app.include_router(portal.router)
 app.include_router(student_support.router)
 app.include_router(school_operations.router)

@@ -10,7 +10,7 @@ def check(connection):
             FROM pg_roles WHERE rolname=current_user""")):
         raise RuntimeError("Expected the restricted application role")
     heads = connection.scalars(text("SELECT version_num FROM alembic_version")).all()
-    if heads != ["tutor20261229_platform"]:
+    if heads != ["tutor20261230_admissions"]:
         raise RuntimeError("Unexpected migration head")
     if connection.scalar(text("""SELECT has_table_privilege('tutor_access_log','UPDATE,DELETE')
             OR has_table_privilege('alembic_version','INSERT,UPDATE,DELETE')""")):
@@ -24,8 +24,8 @@ def check(connection):
         raise RuntimeError(f"School tables without forced active policies: {missing}")
     count = connection.scalar(text("""SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace
         AND relforcerowsecurity AND row_security_active(oid)"""))
-    if count < 69:
-        raise RuntimeError("Expected at least 69 tables with active row security")
+    if count < 71:
+        raise RuntimeError("Expected at least 71 tables with active row security")
     if connection.scalar(text("""SELECT EXISTS(SELECT FROM parent_students)
         OR EXISTS(SELECT FROM tutor_practice)
         OR EXISTS(SELECT FROM tutor_subscription_invoices)""")):

@@ -116,7 +116,11 @@ def _portal(db, context):
         return {"portal": "student", **_student_snapshot(db, context, context.user_id)}
 
     if context.role in {"parent", "guardian"}:
-        links = db.query(ParentStudent).filter(ParentStudent.parent_id == context.user_id).all()
+        links = db.query(ParentStudent).join(StudentEnrollment,
+            StudentEnrollment.student_id == ParentStudent.student_id).filter(
+            ParentStudent.school_id == context.school_id, ParentStudent.parent_id == context.user_id,
+            StudentEnrollment.school_id == context.school_id, StudentEnrollment.is_current.is_(True),
+            StudentEnrollment.status == "active").all()
         return {
             "portal": "parent",
             "children": [_student_snapshot(db, context, link.student_id) for link in links],
