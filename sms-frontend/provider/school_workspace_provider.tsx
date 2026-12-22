@@ -74,7 +74,7 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
     if (school.accent_color) root.style.setProperty("--school-accent", school.accent_color)
     else root.style.removeProperty("--school-accent")
 
-    document.title = `${school.name} | !thute Tutor`
+    document.title = `${school.name} | Ithute Tutor`
   }, [workspace])
 
   const switchSchool = useCallback(async (schoolId: string) => {

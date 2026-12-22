@@ -17,7 +17,7 @@ export default function DashboardLayout({children}: Readonly<DashboardLayoutProp
                 style={
                     {
                         "--sidebar-width": "calc(var(--spacing) * 72)",
-                        "--header-height": "calc(var(--spacing) * 12)",
+                        "--header-height": "calc(var(--spacing) * 16)",
                     } as React.CSSProperties
                 }
             >

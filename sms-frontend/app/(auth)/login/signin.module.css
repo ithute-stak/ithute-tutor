@@ -19,7 +19,7 @@
   box-shadow: 0 26px 80px -24px #0b414631, 0 4px 15px #11393209;
 }
 .cover {
-  background: radial-gradient(ellipse at 94% 65%,#167072,transparent 60%),linear-gradient(150deg,#082938,#0a474f);
+  background: var(--ithute-cover);
   display:flex;
   flex-direction:column;
   justify-content:space-between;
@@ -30,9 +30,9 @@
 .brand b {color:#7ce8c8;font-weight:inherit}
 .intro {margin:clamp(46px,7vh,84px) 10% 0}
 .intro p {font-size:11px;text-transform:uppercase;letter-spacing:2.2px;font-weight:650;color:#a1e4d5;display:flex;align-items:center;gap:10px}
-.intro p::before {content:"";width:26px;height:2px;background:#ffc67c}
+.intro p::before {content:"";width:26px;height:2px;background:var(--ithute-gold)}
 .intro h2 {font-size:clamp(38px,4.25vw,55px);font-weight:660;letter-spacing:-.055em;line-height:1.08;margin:20px 0 18px}
-.intro em {font-style:normal;color:#90f0d2}
+.intro em {font-style:normal;color:var(--ithute-mint)}
 .intro div {max-width:365px;color:#d0e7e8;font-size:16px;line-height:1.6}
 .cover>svg {margin-top:4px}
 .panel {padding:40px clamp(30px,5vw,70px) 46px;display:flex;flex-direction:column;min-width:0}

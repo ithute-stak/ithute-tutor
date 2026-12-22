@@ -38,7 +38,7 @@ export function NavMain({ items }: { items: NavGroup[] }) {
 
     return (
         <SidebarGroup>
-            <SidebarGroupContent className="flex flex-col gap-2">
+            <SidebarGroupContent className="flex flex-col gap-2 [&_svg]:size-4.5 [&_button]:min-h-10 [&_a]:min-h-10">
                 <SidebarMenu>
                     {items.map((item) => {
                         const isOpen = open === item.title;
@@ -56,7 +56,7 @@ export function NavMain({ items }: { items: NavGroup[] }) {
                                                 setOpen(isOpen ? null : item.title)
                                             }
                                             className={`flex justify-between items-center ${
-                                                isOpen ? "bg-muted font-medium" : ""
+                                                isOpen ? "bg-sidebar-accent text-sidebar-primary font-semibold" : ""
                                             }`}
                                         >
                                             <div className="flex items-center gap-2">
@@ -75,7 +75,7 @@ export function NavMain({ items }: { items: NavGroup[] }) {
                                             asChild
                                             className={
                                                 isParentActive
-                                                    ? "bg-muted font-medium"
+                                                    ? "bg-sidebar-accent text-sidebar-primary font-semibold"
                                                     : ""
                                             }
                                         >
@@ -100,8 +100,8 @@ export function NavMain({ items }: { items: NavGroup[] }) {
                                                         href={sub.url}
                                                         className={`flex items-center gap-2 px-6 py-1 text-sm transition ${
                                                             isActive
-                                                                ? "text-primary font-medium"
-                                                                : "text-muted-foreground hover:text-foreground"
+                                                                ? "text-sidebar-primary font-medium"
+                                                                : "text-sidebar-foreground/80 hover:text-sidebar-primary"
                                                         }`}
                                                     >
                                                         {sub.icon}

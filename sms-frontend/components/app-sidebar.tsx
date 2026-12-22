@@ -14,6 +14,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
+import Image from "next/image"
 import Link from "next/link";
 import {useAppSelector} from "@/store/hooks";
 import {sidebarData} from "@/components/sidebar_data";
@@ -29,12 +30,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   if (user?.role === "super_admin") {
     data.navMain.unshift({title: "School directory", url: "/platform", icon: <ShieldCheck />})
   }
-  const schoolName = workspace?.school.name ?? "!thute Tutor"
+  const schoolName = workspace?.school.name ?? "Ithute Tutor"
   const schoolInitial = schoolName.slice(0, 1).toUpperCase()
 
   return (
     <Sidebar collapsible="offcanvas" {...props}>
-      <SidebarHeader>
+      <SidebarHeader className="border-b border-sidebar-border py-4">
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
@@ -43,18 +44,18 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             >
               <Link href="/dashboard" className="items-center gap-3">
                 <div
-                  className="flex size-9 shrink-0 items-center justify-center rounded-lg border text-sm font-bold"
+                  className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white text-sm font-bold text-sidebar-primary-foreground"
                   style={workspace?.school.primary_color ? {
                     backgroundColor: workspace.school.primary_color,
                     color: "white",
                   } : undefined}
                 >
-                  {schoolInitial}
+                  {workspace?.school.primary_color ? schoolInitial : <Image src="/logo.png" width={36} height={36} alt="" unoptimized className="rounded-xl" />}
                 </div>
                 <div className="min-w-0 flex-1 leading-tight">
                   <div className="truncate text-sm font-semibold">{schoolName}</div>
-                  <div className="truncate text-[10px] text-muted-foreground">
-                    Powered by !thute Tutor
+                  <div className="truncate mt-1 text-xs text-sidebar-primary">
+                    Powered by Ithute Tutor
                   </div>
                 </div>
               </Link>
@@ -66,7 +67,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         <NavMain items={data.navMain} />
         <NavSecondary items={data.navSecondary} className="mt-auto" />
       </SidebarContent>
-      <SidebarFooter>
+      <SidebarFooter className="border-t border-sidebar-border">
         <NavUser user={data.user} />
       </SidebarFooter>
     </Sidebar>
