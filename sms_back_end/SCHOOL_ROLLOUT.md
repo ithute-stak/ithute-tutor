@@ -55,7 +55,7 @@ With Operations enabled, verify a librarian can issue and return a copy, a trans
 
 ## Subscription invoices
 
-The current migration head is tutor20261230_admissions. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+The current migration head is tutor20261231_recovery. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
 
 ## Post-restore verification
 
@@ -137,3 +137,18 @@ School Configurations → Student admissions opens the register. Each verified s
 The waiting list is ordered by application date. Approval checks for seats. An administrator reviews waiting applicants when places open. Final enrolment locks the school and classes and rechecks capacity. Automatic placement uses the least populated available class in the requested grade. Existing school transfers remain separate. Enrolment starts on the school-local date and uses matching academic periods when present.
 
 Before enrolling, confirm identity, family authority and email offline. Only a school administrator, principal, vice principal or platform administrator can complete placement. New guardian access uses a single-use 24-hour Tutor setup link displayed for private delivery to the verified guardian. Never place it in review notes. Renew pending guardian link invalidates the previous unused link. Existing activated Tutor family accounts retain their password. No emails are sent automatically. Learner registration creates a school record, not a learner password.
+
+## School password recovery
+
+Apply tutor20261231_recovery before the API rollout. Install scripts/tutor-recovery-relay.py
+under /opt/ithute-tutor and both ithute-tutor-recovery unit files under /etc/systemd/system.
+Reload systemd and enable the timer with --now. The relay pipes mail directly between
+ithute-tutor-api and ithute-mail. Never run the worker with stdout redirected to logs.
+Check the unit result and queue age if delivery fails. Disable the timer before rollback.
+The additive columns can remain in place when rolling back the API.
+
+The School tab accepts requests for active local school credentials. The public response
+is uniform. Requests within five minutes are coalesced and pending mail ages out after
+15 minutes. A new delivery replaces the previous link. A successful password change
+consumes the 30-minute link and revokes the existing session. Platform, research and
+central identities retain their existing flows.

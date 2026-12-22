@@ -1,0 +1,11 @@
+[Unit]
+Description=Process Ithute Tutor password reset requests
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=ithute-tutor-recovery.service
+
+[Install]
+WantedBy=timers.target
