@@ -98,7 +98,7 @@ def _open_enrollment(db: Session, student_id: UUID, school_id: UUID, payload: En
     existing = db.query(StudentEnrollment).filter(
         StudentEnrollment.student_id == student_id,
         StudentEnrollment.school_id == school_id,
-        StudentEnrollment.is_current.is_(True),
+        (StudentEnrollment.is_current.is_(True) | (StudentEnrollment.status=="scheduled")),
     ).first()
     if existing:
         raise HTTPException(409, "Learner already has an active enrolment in this school")

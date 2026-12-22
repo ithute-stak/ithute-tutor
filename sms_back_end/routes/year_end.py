@@ -109,6 +109,11 @@ def _workspace(db, sid, lock=False):
              .filter(Class.id.in_(links.keys())).order_by(Grade.name, Class.name, Class.id)}
     if len({e.student_id for e in active}) != len(active):
         raise HTTPException(409, "Resolve duplicate current placements before rollover.")
+    for scheduled in rows(StudentEnrollment).filter_by(
+            status="scheduled", academic_year_id=target.id).all():
+        if scheduled.class_id not in rooms:
+            raise HTTPException(409, "Check scheduled admissions before rollover.")
+        rooms[scheduled.class_id]["reserved"] += 1
     outgoing = []
     for e in active:
         if e.class_id not in rooms or e.status != "active":

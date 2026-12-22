@@ -7,6 +7,7 @@ from database.base import Base
 class StudentEnrollment(Base):
     __tablename__ = "student_enrollments"
 
+    scheduled_guardian_id = Column(UUID(as_uuid=True), ForeignKey("parents.id"), nullable=True)
     student_id = Column(UUID(as_uuid=True), ForeignKey("students.id"), nullable=False, index=True)
     class_id = Column(UUID(as_uuid=True), ForeignKey("classes.id"), nullable=True)
     school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False, index=True)

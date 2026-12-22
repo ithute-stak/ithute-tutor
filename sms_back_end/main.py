@@ -1,3 +1,6 @@
+import asyncio
+import logging
+from routes.service.intake_calendar import activate_schools
 from contextlib import asynccontextmanager
 
 import httpx
@@ -64,12 +67,26 @@ from utils.startup_seed import run_startup_seed
 from ws import connection_api
 
 
+async def activation_loop():
+    while True:
+        try:
+            await asyncio.to_thread(activate_schools)
+        except Exception:
+            logging.exception("Failed to check scheduled enrolments")
+        await asyncio.sleep(60)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Database structure is owned by Alembic and the container entrypoint.
     # Runtime startup performs seed/backfill only and never creates tables.
     run_startup_seed()
-    yield
+    worker = asyncio.create_task(activation_loop())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
 
 app = FastAPI(

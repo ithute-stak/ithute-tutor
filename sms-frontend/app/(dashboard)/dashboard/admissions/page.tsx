@@ -11,9 +11,9 @@ import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
 import type {AdmissionApplication} from "@/api/admissions"
 
-type Application=AdmissionApplication & {intake?:{source:string,nationality:string,gender:string}}
+type Application=AdmissionApplication & {intake?:{academic_year?:string,source:string,nationality:string,gender:string}}
 type Evidence={id:string,label:string,kind:string,status:string,reason?:string}
-type Placement={rooms?:{id:string,name:string,free:number}[],room?:string,number?:string,status?:string,setup?:string}
+type Placement={start?:string,scheduled?:boolean,year?:string,rooms?:{id:string,name:string,free:number}[],room?:string,number?:string,status?:string,setup?:string}
 const statuses=["submitted","under_review","waitlisted","accepted","rejected","enrolled"]
 const title=(s:string)=>s.replaceAll("_"," ")
 const headers=(school:string)=>({"X-School-ID":school})
@@ -57,7 +57,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
     <header className="space-y-2 rounded-2xl bg-gradient-to-br from-[#10263e] to-[#126c75] p-6 text-white">
       <p className="flex items-center gap-2 text-sm text-teal-100"><GraduationCap/>{options?.school}</p>
       <h1 className="text-2xl font-bold">Student admissions</h1>
-      <p className="text-sm">{options?.enabled?"Online applications open":"Online applications closed"} · {rows.length} applications · {rows.filter(r=>r.status==="waitlisted").length} waiting</p>
+      <p className="text-sm">{options?.enabled&&options.year?"Online applications open":"Online applications closed"} · {rows.length} applications · {rows.filter(r=>r.status==="waitlisted").length} waiting</p>
     </header>
     <nav className="flex flex-wrap gap-2">{["Register","New application","Online intake"].map(t=>
       <Button key={t} variant={tab===t?"default":"outline"} onClick={()=>{setTab(t);setNotice("")}}>{t}</Button>)}
@@ -80,7 +80,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
           {visible.map((r,i)=><button type="button" key={r.id} onClick={()=>{select(r.id);setNotice("")}}
             className={"block w-full break-words rounded-xl border p-3 text-left "+(selected===r.id?"border-primary bg-muted":"hover:bg-muted")}>
             <strong>{filter==="waitlisted"&&!search?"#"+(i+1)+" · ":""}{r.applicant_first_name} {r.applicant_last_name}</strong>
-            <p className="text-muted-foreground">{r.created_at?.slice(0,10)} · {title(r.status)}</p>
+            <p className="text-muted-foreground">{r.created_at?.slice(0,10)} · {title(r.status)} {r.intake?.academic_year}</p>
           </button>)}
         </div>
       </section>
@@ -92,6 +92,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
 
 function Settings({school,options,admin,save}:{school:string,options:Intake,admin:boolean,save:(o:Intake)=>void}){
   const [list,setList]=useState(options.checklist.join("\n"))
+  const [year,setYear]=useState(options.year?.id??(options.years.length===1?options.years[0].id:""))
   const [enabled,setEnabled]=useState(options.enabled)
   const [error,setError]=useState("")
   const [busy,setBusy]=useState(false)
@@ -100,19 +101,26 @@ function Settings({school,options,admin,save}:{school:string,options:Intake,admi
     setBusy(true)
     try{
       const checklist=list.split("\n").map(v=>v.trim()).filter(Boolean)
-      const {data}=await api.put<Intake>(root+"/intake",{school_id:school,enabled,checklist,revision:options.revision},{headers:headers(school)})
+      const {data}=await api.put<Intake>(root+"/intake",{school_id:school,academic_year_id:year||null,enabled,checklist,revision:options.revision},{headers:headers(school)})
       save(data);setError("")
     }catch(e){setError(failure(e))}finally{setBusy(false)}
   }
   return <fieldset className={panel}>
     <h2 className="text-lg font-semibold">Online applications</h2>
     <p>Grades come from this school’s classes. Checklist changes apply to new applications only.</p>
+    <label className="block">Academic year
+      <select className={control} value={year} disabled={!admin||busy} onChange={e=>setYear(e.target.value)}>
+        <option value="">Choose an academic year</option>
+        {options.years.map(y=><option key={y.id} value={y.id}>{y.name} · {y.start} – {y.end}</option>)}
+      </select>
+    </label>
+    <p>{options.years.length?"New applications keep the selected year. Future places are reserved until the year starts.":"Add an academic year under School Configurations before opening applications."}</p>
     <label className="block">Required documents · one per line, up to four
       <textarea className={control} rows={5} disabled={!admin} value={list} onChange={e=>setList(e.target.value)}/></label>
     <label className="flex gap-2"><input disabled={!admin} type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>Open online applications</label>
-    {admin&&<Button disabled={busy} onClick={submit}>Save intake settings</Button>}
+    {admin&&<Button disabled={busy||(enabled&&!year)} onClick={submit}>Save intake settings</Button>}
     {error&&<p role="alert" className="text-destructive">{error}</p>}
-    {options.enabled&&<label className="block">Share this school’s application link<Input readOnly value={link} onClick={e=>e.currentTarget.select()}/></label>}
+    {options.enabled&&options.year&&<label className="block">Share this school’s application link<Input readOnly value={link} onClick={e=>e.currentTarget.select()}/></label>}
   </fieldset>
 }
 
@@ -158,13 +166,14 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     const {data}=await api.post<Placement>(allocation,{school_id:school,verified_guardian:verified,class_id:room||null},config)
     if(data.status==="waitlisted")return "No remaining seats. Added to the waiting list."
     setSetup(data.setup??"")
-    return "Enrolled in "+data.room+" · "+data.number+(data.setup?"":" · Existing guardian linked.")
+    return (data.scheduled?"Place reserved from "+data.start+" in ":"Enrolled in ")+data.room+" · "+data.number+(data.setup?"":" · Existing guardian linked.")
   }
   const reviewing=["submitted","under_review","waitlisted"].includes(app.status)
   const ready=!app.intake || (docs.length>0&&docs.every(d=>d.status==="verified"))
   return <fieldset disabled={busy} className={panel}>
     <h2 className="break-words text-xl font-semibold">{app.applicant_first_name} {app.applicant_last_name}</h2>
     <p className="break-all text-xs text-muted-foreground">{app.id}</p>
+    <p>{app.intake?.academic_year||place?.year} {place?.start&&(" · "+(place.scheduled?"Reserved until ":"Enrolment start ")+place.start)}</p>
     <p>{app.date_of_birth} · {options.grades.find(g=>g.id===app.desired_grade_id)?.name} · {title(app.status)}</p>
     <p className="break-all">{app.guardian_name} · {app.guardian_phone} · {app.guardian_email}</p>
     {app.notes&&<p className="break-words">{app.notes}</p>}

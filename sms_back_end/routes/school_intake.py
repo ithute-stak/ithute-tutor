@@ -22,7 +22,7 @@ from database.multi_tenant_school_management.models import (
 from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication as Application
 from routes.admissions import MANAGERS
 from routes.service.student_number import StudentAdmissionNumberService as Numbers
-from routes.students import EnrollmentCreate, _open_enrollment
+from routes.service.intake_calendar import years, target_year, period
 from routes.workspace_access import record
 from utils.auth.local_school import digest
 from utils.school_context import SchoolContext, require_school_roles
@@ -41,6 +41,7 @@ class Fields(BaseModel):
 
 
 class Settings(Fields):
+    academic_year_id: UUID | None = None
     school_id: UUID
     enabled: bool
     checklist: list[str] = Field(min_length=1, max_length=4)
@@ -54,6 +55,7 @@ class Settings(Fields):
 
 
 class ApplicationForm(Fields):
+    academic_year_id: UUID | None = None
     applicant_first_name: str = Field(min_length=1,max_length=100)
     applicant_last_name: str = Field(min_length=1,max_length=100)
     date_of_birth: date
@@ -79,9 +81,9 @@ class Placement(Fields):
 
 
 def _settings(db,sid):
-    row = db.execute(text("SELECT enabled,checklist,revision FROM school_intakes WHERE school_id=:s"),
+    row = db.execute(text("SELECT enabled,checklist,revision,academic_year_id FROM school_intakes WHERE school_id=:s"),
                      {"s":sid}).mappings().first()
-    return dict(row) if row else dict(enabled=False,checklist=DEFAULT,revision=0)
+    return dict(row) if row else dict(enabled=False,checklist=DEFAULT,revision=0,academic_year_id=None)
 
 
 def _rooms(db,sid):
@@ -89,10 +91,13 @@ def _rooms(db,sid):
         SchoolClass,SchoolClass.class_id==Class.id).filter(SchoolClass.school_id==sid)
 
 
-def _options(db,school):
+def _options(db,school,public=False):
     grades = {g.id:g.name for _,g in _rooms(db,school.id).order_by(Grade.name)}
-    return dict(school=school.name,grades=[dict(id=k,name=v) for k,v in grades.items()],
-                **_settings(db,school.id))
+    config = _settings(db,school.id)
+    choices = [dict(id=y.id,name=y.name,start=y.start_date,end=y.end_date) for y in years(db,school.id)]
+    selected = next((y for y in choices if y["id"]==config["academic_year_id"]),None)
+    return dict(school=school.name,year=selected,years=[] if public else choices,grades=[dict(id=k,name=v) for k,v in grades.items()],
+                **config)
 
 
 def _lock(db,sid):
@@ -114,9 +119,12 @@ def configure(payload:Settings,db:Session=Depends(get_db),context:SchoolContext=
         raise HTTPException(409,"Settings changed. Reload admissions.")
     if payload.enabled and (not school.is_registered or not school.is_active or not _rooms(db,sid).first()):
         raise HTTPException(409,"Verify the school and set up classes before opening intake.")
-    db.execute(text("""INSERT INTO school_intakes(school_id,enabled,checklist) VALUES (:s,:enabled,CAST(:labels AS jsonb))
+    if payload.enabled or payload.academic_year_id:
+        payload.academic_year_id = target_year(db,sid,payload.academic_year_id).id
+    db.execute(text("""INSERT INTO school_intakes(school_id,enabled,checklist,academic_year_id)
+        VALUES (:s,:enabled,CAST(:labels AS jsonb),:year)
         ON CONFLICT(school_id) DO UPDATE SET enabled=excluded.enabled,checklist=excluded.checklist,
-        revision=school_intakes.revision+1"""),dict(s=sid,enabled=payload.enabled,labels=json.dumps(payload.checklist)))
+        academic_year_id=excluded.academic_year_id,revision=school_intakes.revision+1"""),dict(year=payload.academic_year_id,s=sid,enabled=payload.enabled,labels=json.dumps(payload.checklist)))
     record(db,sid,context.user_id,"admissions.settings",payload.model_dump(mode="json"))
     db.commit()
     return _options(db,school)
@@ -127,14 +135,15 @@ def _public(db,sid,lock=False):
     item=(school.with_for_update() if lock else school).first()
     if item:
         bind_school(db,sid)
-        if _settings(db,sid)["enabled"]:
+        config = _settings(db,sid)
+        if config["enabled"] and config["academic_year_id"] and years(db,sid).filter_by(id=config["academic_year_id"]).first():
             return item
     raise HTTPException(404,"Applications are closed or the school link is unavailable.")
 
 
 @router.get("/public/{school_id}")
 def public_options(school_id:UUID,db:Session=Depends(get_db)):
-    return _options(db,_public(db,school_id))
+    return _options(db,_public(db,school_id),public=True)
 
 
 def _read(upload):
@@ -157,6 +166,9 @@ def _submit(db,sid,form,files,actor=None):
         raise HTTPException(409,"Reload the checklist and supply every required document.")
     if form.date_of_birth>school_today(db,sid) or not _rooms(db,sid).filter(Grade.id==form.desired_grade_id).first():
         raise HTTPException(422,"Check the date of birth and selected grade.")
+    year=target_year(db,sid,config["academic_year_id"])
+    if form.academic_year_id != year.id:
+        raise HTTPException(409,"The intake year has changed. Reload the application.")
     duplicate=db.query(Application).filter(
         Application.school_id==sid, Application.status!="rejected",
         func.lower(Application.applicant_first_name)==form.applicant_first_name.lower(),
@@ -165,9 +177,9 @@ def _submit(db,sid,form,files,actor=None):
         func.lower(Application.guardian_email)==form.guardian_email.lower()).first()
     if duplicate:
         raise HTTPException(409,"Unable to submit another matching application. Contact the school.")
-    fields=form.model_dump(exclude={"gender","nationality","revision","consent"})
+    fields=form.model_dump(exclude={"gender","nationality","revision","consent","academic_year_id"})
     fields["guardian_email"]=form.guardian_email.lower()
-    app=Application(school_id=sid,**fields,intake=dict(gender=form.gender,nationality=form.nationality,
+    app=Application(school_id=sid,**fields,intake=dict(academic_year_id=str(year.id),academic_year=year.name,gender=form.gender,nationality=form.nationality,
         checklist=config["checklist"],source="staff" if actor else "online",consent=True))
     db.add(app)
     db.flush()
@@ -278,13 +290,21 @@ def replace(aid:UUID,fid:UUID,document:UploadFile=File(...),db:Session=Depends(g
     return {"status":"pending"}
 
 
+def _application_year(db,app):
+    key=app.intake.get("academic_year_id") if app.intake else None
+    return target_year(db,app.school_id,key or _settings(db,app.school_id)["academic_year_id"])
+
+
 def _available(db,app):
+    year=_application_year(db,app)
     rooms=_rooms(db,app.school_id).filter(Grade.id==app.desired_grade_id).order_by(
         Class.id).with_for_update(of=SchoolClass).all()
     available=[]
     for room,grade in rooms:
         limit=db.query(SchoolClass.capacity).filter_by(school_id=app.school_id,class_id=room.id).scalar()
-        used=db.query(StudentEnrollment).filter_by(school_id=app.school_id,class_id=room.id,is_current=True).count()
+        used=db.query(StudentEnrollment).filter_by(school_id=app.school_id,class_id=room.id).filter(
+            (StudentEnrollment.is_current.is_(True) | (StudentEnrollment.status=="scheduled")),
+            ((StudentEnrollment.academic_year_id==year.id) | StudentEnrollment.academic_year_id.is_(None))).count()
         if used<limit:
             available.append(dict(id=room.id,name=f"{grade.name} · {room.name}",free=limit-used,used=used))
     return sorted(available,key=lambda r:(r["used"],r["name"],str(r["id"])))
@@ -292,6 +312,9 @@ def _available(db,app):
 
 def approval(db,app):
     verified(db,app)
+    if not app.intake.get("academic_year_id"):
+        year=_application_year(db,app)
+        app.intake={**app.intake,"academic_year_id":str(year.id),"academic_year":year.name}
     return "accepted" if _available(db,app) else "waitlisted"
 
 
@@ -302,8 +325,9 @@ def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(
         e=db.query(StudentEnrollment).filter_by(school_id=app.school_id,student_id=app.enrolled_student_id).order_by(
             StudentEnrollment.start_date.desc()).first()
         student=db.get(Student,app.enrolled_student_id)
-        return dict(number=student.admission_number if student else None,room=e.classroom.name if e and e.classroom else None)
-    return {"rooms":_available(db,app)}
+        return dict(start=e.start_date if e else None,scheduled=bool(e and e.status=="scheduled"),number=student.admission_number if student else None,room=e.classroom.name if e and e.classroom else None)
+    year=_application_year(db,app)
+    return {"rooms":_available(db,app),"year":year.name,"start":max(school_today(db,app.school_id),year.start_date)}
 
 
 def _guardian(db,app,actor):
@@ -359,16 +383,20 @@ def enrol(aid:UUID,payload:Placement,response:Response,db:Session=Depends(get_db
     room=next((r for r in options if r["id"]==payload.class_id),None) if payload.class_id else options[0]
     if not room:
         raise HTTPException(409,"That class is full or unavailable. Refresh the available places.")
+    year=_application_year(db,app)
+    today=school_today(db,sid)
+    start,term=period(db,sid,year,today)
+    scheduled=start>today
     duplicate=db.query(StudentEnrollment).join(Person,Person.id==StudentEnrollment.student_id).filter(
-        StudentEnrollment.school_id==sid, StudentEnrollment.is_current.is_(True),
+        StudentEnrollment.school_id==sid, (StudentEnrollment.is_current.is_(True) | (StudentEnrollment.status=="scheduled")),
         Person.date_of_birth==app.date_of_birth,func.lower(Person.first_name)==app.applicant_first_name.lower(),
         func.lower(Person.last_name)==app.applicant_last_name.lower()).first()
     if duplicate:
         raise HTTPException(409,"A matching learner is already enrolled. Check the student register.")
     try:
         guardian,link=_guardian(db,app,context.user_id)
-        number=Numbers.generate_admission_number(db,sid,commit=False)
-        Numbers.claim(db,sid,number)
+        number=Numbers.generate_admission_number(db,sid,commit=False,admission_year=year.start_date.year)
+        Numbers.claim(db,sid,number,admission_year=year.start_date.year)
         learner=User(username=f"{app.applicant_first_name} {app.applicant_last_name}",
             email=f"learner-{uuid4().hex}@local.tutor.ithute.co.ls",role="student",school_id=sid,channel="students")
         db.add(learner)
@@ -378,23 +406,26 @@ def enrol(aid:UUID,payload:Placement,response:Response,db:Session=Depends(get_db
         db.flush()
         db.add(Person(id=uid,first_name=app.applicant_first_name,last_name=app.applicant_last_name,
             date_of_birth=app.date_of_birth,nationality=app.intake["nationality"],gender=app.intake["gender"]))
-        db.add(Student(id=uid,admission_number=number,class_id=room["id"]))
+        db.add(Student(id=uid,admission_number=number,class_id=None if scheduled else room["id"]))
         db.flush()
-        _open_enrollment(db,uid,sid,EnrollmentCreate(class_id=room["id"],start_date=school_today(db,sid)))
+        db.add(StudentEnrollment(scheduled_guardian_id=guardian if scheduled else None,student_id=uid,school_id=sid,class_id=room["id"],start_date=start,
+            academic_year_id=year.id,academic_year=year.name,term_id=term.id if term else None,
+            term=term.name if term else None,is_current=not scheduled,status="scheduled" if scheduled else "active"))
         db.flush()
-        db.add(ParentStudent(school_id=sid,parent_id=guardian,student_id=uid))
+        if not scheduled:
+            db.add(ParentStudent(school_id=sid,parent_id=guardian,student_id=uid))
         app.status="enrolled"
         app.enrolled_student_id=uid
         app.reviewed_at=datetime.now(timezone.utc)
         app.reviewed_by=context.user_id
         record(db,sid,context.user_id,"admissions.enrolled",dict(application=str(aid),room=str(room["id"]),
-            guardian=str(guardian),verified=True),uid)
+            guardian=str(guardian),verified=True,year=str(year.id),start=start.isoformat(),scheduled=scheduled),uid)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409,"Placement changed. Refresh the application and check the register.") from exc
     response.headers["Cache-Control"]="no-store"
-    return dict(status="enrolled",number=number,room=room["name"],setup=link)
+    return dict(status="enrolled",scheduled=scheduled,start=start,number=number,room=room["name"],setup=link)
 
 
 @router.post("/placement/{aid}/renew")
@@ -407,7 +438,11 @@ def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolCo
     token=secrets.token_urlsafe(32)
     account=db.execute(text("""UPDATE tutor_local_accounts t
         SET invite_digest=:token,invite_expires=now()+interval '24 hours'
-        FROM users u JOIN parent_students l ON l.parent_id=u.id
+        FROM users u JOIN (
+            SELECT school_id,parent_id,student_id FROM parent_students
+            UNION ALL
+            SELECT school_id,scheduled_guardian_id,student_id FROM student_enrollments WHERE status='scheduled'
+        ) l ON l.parent_id=u.id
         JOIN school_memberships m ON m.user_id=u.id AND m.school_id=l.school_id
         WHERE t.user_id=u.id AND u.channel='local_school' AND u.auth_user_id IS NULL
         AND u.school_id=:s AND u.role='guardian' AND l.school_id=:s AND l.student_id=:student

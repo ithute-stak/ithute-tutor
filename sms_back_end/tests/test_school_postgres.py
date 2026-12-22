@@ -1497,7 +1497,11 @@ def test_year_end_permissions_and_override():
         end._review(data,plan)
 
 
-def test_school_intake_journey(workspace):
+@pytest.mark.parametrize("future", [False, True])
+def test_school_intake_journey(workspace, monkeypatch, future):
+    from datetime import date
+    from routes.service import intake_calendar
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear, AcademicTerm
     import json
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -1510,6 +1514,16 @@ def test_school_intake_journey(workspace):
     db, user, (a,b), links = workspace
     select_school(db,user,b)
     b.is_registered=True
+    clock = [date(2026,12,22) if future else date(2027,2,2)]
+    for module in [intake, intake_calendar]:
+        monkeypatch.setattr(module, "school_today", lambda *_: clock[0])
+    year = AcademicYear(school_id=b.id,name="2027",start_date=date(2027,1,1),end_date=date(2027,12,31))
+    db.add(year)
+    db.flush()
+    term = AcademicTerm(school_id=b.id,academic_year_id=year.id,name="Term 1",sequence=1,
+                        start_date=date(2027,1,18),end_date=date(2027,3,26))
+    db.add(term)
+    db.flush()
     grade=Grade(name=uuid4().hex[:8])
     db.add(grade)
     db.flush()
@@ -1531,21 +1545,27 @@ def test_school_intake_journey(workspace):
     app.dependency_overrides[get_db]=session
     app.dependency_overrides[get_current_user]=lambda:user
     admin={"X-School-ID":str(sid)}
-    with TestClient(app) as client:
+    with TestClient(app, client=("192.0.2.51" if future else "192.0.2.52", 5050)) as client:
         public=f"/admissions/public/{sid}"
         assert client.get(public).status_code==404
         setup=dict(school_id=str(sid),enabled=True,checklist=["Birth record"],revision=0)
+        assert client.put("/admissions/intake",headers=admin,json=dict(setup,academic_year_id=str(uuid4()))).status_code==409
+        setup["academic_year_id"]=str(year.id)
         assert client.put("/admissions/intake",headers=admin,json=setup).status_code==200
+        assert client.get(public).json()["year"]["name"]=="2027"
         assert client.put("/admissions/intake",headers=admin,json=setup).status_code==409
         assert client.get(public).json()["grades"][0]["id"]==str(grade_id)
         address=f"parent-{uuid4().hex}@example.org"
         form=dict(applicant_first_name="Test",applicant_last_name="Learner",date_of_birth="2014-01-01",
                   gender="female",nationality="Mosotho",guardian_name="Test Guardian",
                   guardian_email=address,guardian_phone="50123456",desired_grade_id=str(grade_id),
-                  revision=1,consent=True)
+                  revision=1,consent=True,academic_year_id=str(year.id))
 
         def submit(data=b"%PDF-1.4 test"):
             return client.post(public,data={"details":json.dumps(form)},files={"documents":("record.pdf",data)})
+        form["academic_year_id"]=str(uuid4())
+        assert submit().status_code==409
+        form["academic_year_id"]=str(year.id)
         assert submit(b"bad").status_code==422
         first=submit()
         assert first.status_code==201,first.text
@@ -1569,13 +1589,24 @@ def test_school_intake_journey(workspace):
         assert approve(aid).status_code==409
         assert client.post(file,headers=admin,files={"document":("new.pdf",b"%PDF-1.4 new")}).is_success
         assert client.put(file,headers=admin,json={"status":"verified"}).is_success
+        # A new intake must not redirect an existing applicant to a different year.
+        later=AcademicYear(school_id=sid,name="2028",start_date=date(2028,1,1),end_date=date(2028,12,31))
+        db.add(later)
+        db.flush()
+        changed=dict(setup,revision=1,academic_year_id=str(later.id))
+        assert client.put("/admissions/intake",headers=admin,json=changed).status_code==200
+        assert client.get(public).json()["year"]["name"]=="2028"
         assert approve(aid).json()["status"]=="accepted"
         url=f"/admissions/placement/{aid}"
         confirm=dict(school_id=str(sid),verified_guardian=True)
         assert client.post(url,headers=admin,json={**confirm,"class_id":str(uuid4())}).status_code==409
         result=client.post(url,headers=admin,json=confirm)
         assert result.status_code==200,result.text
-        assert result.json()["number"] and result.json()["status"]=="enrolled"
+        assert result.json()["scheduled"] is future
+        entry=db.query(StudentEnrollment).filter_by(school_id=sid).one()
+        assert entry.academic_year_id==year.id and entry.term_id==term.id
+        assert entry.start_date==max(clock[0],year.start_date) and entry.is_current is not future
+        assert result.json()["number"].startswith("2027") and result.json()["status"]=="enrolled"
         assert client.post(url,headers=admin,json=confirm).status_code==409
         rotated=client.post(url+"/renew",headers=admin)
         assert rotated.is_success and rotated.json()["setup"] != result.json()["setup"]
@@ -1583,8 +1614,10 @@ def test_school_intake_journey(workspace):
         with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as guardian_db:
             activate(guardian_db,address,code,"test password for intake only")
         assert client.post(url+"/renew",headers=admin).status_code==409
-        assert db.query(ParentStudent).filter_by(school_id=sid).count()==1
+        assert db.query(ParentStudent).filter_by(school_id=sid).count()==(0 if future else 1)
         assert db.query(StudentEnrollment).filter_by(school_id=sid,class_id=room_id).count()==1
+        assert client.put("/admissions/intake",headers=admin,json=dict(setup,revision=2)).status_code==200
+        form["revision"]=3
         form["applicant_first_name"]="Sibling"
         second=submit().json()["reference"]
         docs=f"/admissions/file/{second}"
@@ -1595,6 +1628,13 @@ def test_school_intake_journey(workspace):
         assert approve(second).json()["status"]=="accepted"
         sibling=client.post(f"/admissions/placement/{second}",headers=admin,json=confirm)
         assert sibling.status_code==200 and sibling.json()["setup"] is None
+        if future:
+            assert intake_calendar.activate_due(db,sid)==0
+            assert db.query(StudentEnrollment).filter_by(status="scheduled").count()==2
+            clock[0]=date(2027,1,1)
+            assert intake_calendar.activate_due(db,sid)==2
+            assert intake_calendar.activate_due(db,sid)==0
+            db.flush()
         assert db.query(ParentStudent).filter_by(school_id=sid).count()==2
         from utils.auth.local_school import start, current, COOKIE
         from routes.portal import my_portal

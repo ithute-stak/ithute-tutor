@@ -26,7 +26,7 @@ type Learner = {
 }
 type Overview = {portal: "management"; classes: number; active_students: number; teachers: number;
   pending_submissions: number; academic_year: string | null}
-type Portal = (Overview | {portal: "parent"; children: Learner[]} | ({portal: "student"} & Learner)
+type Portal = (Overview | {portal: "parent"; children: Learner[]; scheduled?:{name:string;year:string;start:string;student_id:string}[]} | ({portal: "student"} & Learner)
   | {portal: "teacher"; teaching_assignments: unknown[]; pending_marking: unknown[]}
   | {portal: "staff"}) & {notices?:Notice[]; schedule?:Slot[]}
 
@@ -127,8 +127,12 @@ export default function Page() {
       ["Recent work awaiting marking", portal.pending_marking.length, ClipboardCheck]]}/>}
     {portal?.portal === "teacher" && <Schedule items={portal.schedule}/>}
     {portal?.portal === "student" && <Learning learner={portal}/>}
+    {portal?.portal === "parent" && portal.scheduled?.map(item=><article key={item.student_id} className="space-y-2 rounded-xl border bg-card p-5">
+      <h2 className="text-lg font-semibold">{item.name}</h2>
+      <p>Place reserved for {item.year}. Enrolment starts on {item.start}.</p>
+    </article>)}
     {portal?.portal === "parent" && (portal.children.length ? portal.children.map(child => <Learning key={child.student_id} learner={child}/>) :
-      <p>No enrolled learners are linked to your account at this school.</p>)}
+      portal.scheduled?.length ? null : <p>No enrolled learners are linked to your account at this school.</p>)}
     {portal?.portal === "staff" && <p>Choose a school service from the navigation menu.</p>}
     <div className="flex flex-wrap gap-3 rounded-xl border bg-card p-5">
       {admin && <Button asChild><Link href="/dashboard/setup">Configure school</Link></Button>}
