@@ -2,6 +2,7 @@
 
 import {useRef, useState, type FormEvent} from "react"
 import {ArrowLeft, ArrowRight, Check, CircleCheck, FileCheck2, UploadCloud, Pencil, GraduationCap} from "lucide-react"
+import {ApplicationTracker} from "./application-tracker"
 import styles from "./admission-form.module.css"
 import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
@@ -96,7 +97,8 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
     <h2 className="text-2xl font-bold">Application received</h2>
     <p>Keep this reference for enquiries with {options.school}.</p>
     <p className="break-all rounded-xl bg-muted p-4 font-mono">{reference}</p>
-    <p>The school will review the documents before deciding on a place.</p>
+    <p>We’ll email the guardian when the application status changes.</p>
+    <ApplicationTracker school={school} reference={reference}/>
   </section>
   if(!options.year)return <p role="status">The school needs to select an academic year before taking applications.</p>
   const summary=[
@@ -164,7 +166,7 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
           <dl>{items.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         </section>)}
         <label className={styles.consent}><input required type="checkbox" name="consent"/>
-          I confirm that the guardian authorises this application and the use of these records by {options.school} for admission and enrolment.</label>
+          I confirm that the guardian authorises this application and the use of these records by {options.school} for admission and enrolment. Status updates will go to the guardian email above.</label>
       </fieldset>
       {error&&<p role="alert" className="mt-4 text-destructive">{error}</p>}
       <footer className={styles.footer}>

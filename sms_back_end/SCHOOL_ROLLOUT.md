@@ -55,7 +55,7 @@ With Operations enabled, verify a librarian can issue and return a copy, a trans
 
 ## Subscription invoices
 
-The current migration head is tutor20270101_intake_year. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+The current migration head is tutor20270102_tracking. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
 
 ## Post-restore verification
 
@@ -169,3 +169,17 @@ startup and every minute. A guardian can see the reservation before activation.
 The normal family link is created only after activation. Monitor activation errors
 in the API logs and investigate any overdue scheduled rows. Keep the migration
 in place during rollback and pause admissions until the worker is restored.
+
+### Guardian application tracking
+
+Apply tutor20270102_tracking and grant runtime access before switching the API.
+Existing consented online and staff-assisted applications are trackable with their
+reference and guardian email at /apply?school=<school UUID>&track=1, including
+after intake closes. No messages are queued retrospectively. The trigger records
+new submissions and subsequent application status changes within the same transaction.
+
+Keep ithute-tutor-recovery.timer running. Its existing relay prioritises recovery,
+then handles up to 25 updates per school per run. Check the service result and
+the count of unsent admission_mail rows (sent_at IS NULL) within the selected school.
+Relay acceptance does not guarantee inbox delivery. An interruption between
+acceptance and commit can cause a retry with the same Message-ID.

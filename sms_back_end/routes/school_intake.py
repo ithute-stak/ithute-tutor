@@ -456,3 +456,29 @@ def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolCo
     db.commit()
     response.headers["Cache-Control"]="no-store"
     return {"setup":settings.TUTOR_FRONTEND_URL.rstrip("/")+"/login#invite="+token}
+
+
+class Tracking(Fields):
+    reference: UUID
+    email: EmailStr
+
+
+@router.post("/public/{school_id}/track")
+@limiter.limit("15/minute")
+def track(request: Request, response: Response, school_id: UUID, payload: Tracking,
+          db: Session = Depends(get_db)):
+    from utils.admission_mail import STATES
+
+    # Closing this year's intake must not lock existing families out.
+    headers = {"Cache-Control": "no-store"}
+    bind_school(db, school_id)
+    row = db.execute(text("""
+        SELECT s.name, a.status FROM admission_applications a JOIN schools s ON a.school_id=s.id
+        WHERE s.id=:sid AND s.is_active AND s.is_registered AND a.id=:ref
+          AND lower(a.guardian_email)=:email AND a.intake->>'consent'='true'
+    """), {"sid": school_id, "ref": payload.reference, "email": payload.email.lower()}).first()
+    if not row or row.status not in STATES:
+        raise HTTPException(404, "Check the school, reference and guardian email address.", headers=headers)
+    response.headers.update(headers)
+    label, detail = STATES[row.status]
+    return dict(school=row.name, status=row.status, label=label, detail=detail)

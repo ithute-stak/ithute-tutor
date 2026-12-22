@@ -1570,6 +1570,16 @@ def test_school_intake_journey(workspace, monkeypatch, future):
         first=submit()
         assert first.status_code==201,first.text
         aid=first.json()["reference"]
+        track = public + "/track"
+        credentials = {"reference": aid, "email": address.upper()}
+        receipt = client.post(track, json=credentials)
+        assert receipt.headers["cache-control"] == "no-store"
+        assert set(receipt.json()) == {"school", "status", "label", "detail"}
+        assert receipt.json()["status"] == "submitted"
+        fail = client.post(track, json=dict(credentials, email="other@example.org"))
+        assert fail.status_code == 404
+        assert client.post(track, json=dict(credentials, reference=str(uuid4()))).json() == fail.json()
+        assert client.post(f"/admissions/public/{other}/track", json=credentials).status_code == 404
         assert submit().status_code==409
         path=f"/admissions/file/{aid}"
         doc=client.get(path,headers=admin).json()[0]
@@ -1579,6 +1589,7 @@ def test_school_intake_journey(workspace, monkeypatch, future):
         from database.session import bind_school
         with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as other_db:
             bind_school(other_db, other)
+            assert other_db.scalar(text("SELECT count(*) FROM admission_mail")) == 0
             assert other_db.scalar(text("SELECT count(*) FROM application_evidence")) == 0
             assert other_db.scalar(text("SELECT count(*) FROM school_intakes")) == 0
             assert other_db.scalar(text("SELECT count(*) FROM admission_applications")) == 0
@@ -1626,8 +1637,42 @@ def test_school_intake_journey(workspace, monkeypatch, future):
         assert approve(second).json()["status"]=="waitlisted"
         db.query(SchoolClass).filter_by(school_id=sid,class_id=room_id).update({"capacity":2})
         assert approve(second).json()["status"]=="accepted"
+        from utils.admission_mail import deliver_status
+        messages = []
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as mail_db:
+            def offline(_):
+                raise RuntimeError("offline")
+            with pytest.raises(RuntimeError, match="offline"):
+                deliver_status(mail_db, sid, offline)
+            mail_db.rollback()
+            while deliver_status(mail_db, sid, messages.append):
+                assert len(messages) <= 8
+            assert not deliver_status(mail_db, sid, messages.append)
+        assert [m["Subject"].split(" — ")[1] for m in messages] == [
+            "Submitted", "Under review", "Accepted", "Enrolled", "Submitted", "Under review", "Waiting list", "Accepted"]
+        for message in messages:
+            assert message["To"] == address
+            assert f"/apply?school={sid}&track=1" in message.get_content()
+            assert "Unreadable" not in message.get_content()
+        assert aid in messages[0].get_content()
+        assert client.post(track, json=credentials).json()["status"] == "enrolled"
         sibling=client.post(f"/admissions/placement/{second}",headers=admin,json=confirm)
         assert sibling.status_code==200 and sibling.json()["setup"] is None
+        form["applicant_first_name"]="Third"
+        third=submit().json()["reference"]
+        decision=client.put(f"/admissions/applications/{third}/decision", headers=admin,
+                            json={"status":"rejected","notes":"Staff only"})
+        assert decision.is_success
+        assert client.put("/admissions/intake", headers=admin, json=dict(setup,revision=3,enabled=False)).is_success
+        assert client.get(public).status_code == 404
+        closed = client.post(track, json=dict(credentials, reference=third))
+        assert closed.json()["status"] == "rejected" and "Staff only" not in closed.text
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as mail_db:
+            for _ in range(3):
+                assert deliver_status(mail_db, sid, messages.append)
+            assert not deliver_status(mail_db, sid, messages.append)
+        assert "Not accepted" in messages[-1]["Subject"]
+        assert "Staff only" not in messages[-1].get_content()
         if future:
             assert intake_calendar.activate_due(db,sid)==0
             assert db.query(StudentEnrollment).filter_by(status="scheduled").count()==2
