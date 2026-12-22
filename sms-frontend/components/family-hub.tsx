@@ -67,7 +67,7 @@ export function FamilyAccess({id}:{id:string}) {
 export function Notices({id,manage,items,refresh}:{id:string;manage:boolean;items?:Notice[];refresh:()=>void}) {
   const [busy,setBusy] = useState(false)
   if (!manage && !items?.length) return null
-  return <section className="space-y-3 rounded-xl border p-5">
+  return <section className="space-y-3 rounded-xl border bg-card p-5">
     <h2 className="font-semibold">School notices</h2>
     {manage && <details><summary className="cursor-pointer text-sm">Post an in-app announcement</summary>
       <form className="mt-4 grid gap-3" onSubmit={async e=>{

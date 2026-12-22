@@ -74,9 +74,9 @@ function LedgerView({id,role,pay,currency}:{id:string;role:string;pay:boolean;cu
   const grades=data.grades?.filter(g=>!data.plans?.some(p=>p.grade_id===g.id))
   return <fieldset disabled={busy} className="min-w-0 space-y-5 text-sm">
     {error&&<p role="alert" className="text-red-600">{error}</p>}
-    <div className="grid gap-3 rounded-xl bg-slate-950 p-5 text-white sm:grid-cols-3">
+    <div className="grid gap-3 rounded-xl ithute-cover p-5 text-white sm:grid-cols-3">
       {[["Recorded payments",total(data.payments,"amount_paid")],["Total outstanding",total(rows,"balance")],["Available credit",total(data.credits,"amount")]].map(([k,v])=>
-        <div key={k}><p className="text-slate-300">{k}</p><p className="mt-1 text-xl font-semibold">{v}</p></div>)}
+        <div key={k}><p className="text-white/85">{k}</p><p className="mt-1 text-xl font-semibold">{v}</p></div>)}
     </div>
     {!pay&&role!=="cashier"&&<details className={panel} open={!config}>
       <summary className="cursor-pointer font-semibold">Billing period and grade fees</summary>

@@ -60,17 +60,17 @@ export function SiteHeader() {
     }
 
     const schoolIdentity = (
-        <div className="flex max-w-[280px] items-center gap-2 rounded-md border bg-background px-2.5 py-1.5">
+        <div className="flex max-w-[min(42vw,280px)] max-[380px]:max-w-[105px] items-center gap-2 rounded-md border bg-background px-2.5 py-1.5">
             {workspace?.school.logo_url ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                     src={workspace.school.logo_url}
                     alt=""
-                    className="h-7 w-7 shrink-0 rounded-md border object-cover"
+                    className="h-7 w-7 shrink-0 max-[380px]:hidden rounded-md border object-cover"
                 />
             ) : (
                 <div
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border text-xs font-bold"
+                    className="flex h-7 w-7 shrink-0 max-[380px]:hidden items-center justify-center rounded-md bg-primary text-primary-foreground text-xs font-bold"
                     style={workspace?.school.primary_color ? {
                         backgroundColor: workspace.school.primary_color,
                         color: "white",
@@ -93,11 +93,11 @@ export function SiteHeader() {
     )
 
     return (
-        <header className="flex h-(--header-height) shrink-0 items-center justify-between border-b px-4 lg:px-6">
+        <header className="flex h-(--header-height) shrink-0 items-center justify-between border-b bg-card px-3 lg:px-6">
             <div className="flex min-w-0 items-center gap-2">
-                <SidebarTrigger className="-ml-1" />
+                <SidebarTrigger className="-ml-1 shrink-0" />
 
-                <Separator orientation="vertical" className="mx-2 h-4" />
+                <Separator orientation="vertical" className="mx-2 hidden h-4 lg:block" />
 
                 <div className="hidden items-center gap-1 text-sm font-medium lg:flex">
                     {pathname === "/" ? (
@@ -127,7 +127,7 @@ export function SiteHeader() {
                 </div>
             </div>
 
-            <div className="flex items-center gap-2 lg:gap-3">
+            <div className="flex items-center gap-1 sm:gap-2 lg:gap-3">
                 {hasMultipleSchools ? (
                     <DropdownMenu>
                         <DropdownMenuTrigger asChild>

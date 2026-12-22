@@ -74,12 +74,12 @@ export default function SchoolOnboardingPage() {
   return (
     <main className="min-h-screen bg-muted/20 px-4 py-10 md:py-16">
       <div className="mx-auto grid max-w-5xl gap-6 lg:grid-cols-[1fr_1.35fr]">
-        <div className="flex flex-col justify-center rounded-3xl bg-slate-950 p-8 text-white lg:p-10">
+        <div className="flex flex-col justify-center rounded-3xl ithute-cover p-8 text-white lg:p-10">
           <div className="mb-6 flex size-14 items-center justify-center rounded-2xl bg-white/10">
             <Building2 className="size-7" />
           </div>
-          <h1 className="text-3xl font-bold tracking-tight">Open your school on !thute Tutor</h1>
-          <p className="mt-4 text-sm leading-6 text-slate-300">
+          <h1 className="text-3xl font-bold tracking-tight">Open your school on Ithute Tutor</h1>
+          <p className="mt-4 text-sm leading-6 text-white/85">
             Your school gets its own private workspace, branding, students, teachers, finance, academics,
             reports and settings while remaining connected to the wider !thute education ecosystem.
           </p>

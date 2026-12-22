@@ -5,7 +5,8 @@ import { Schedule, Notices, Plans, type Slot, type Notice } from "@/components/f
 import type { StudyPlan } from "@/api/tutor"
 import { SchoolDownload } from "@/components/school-download"
 import Link from "next/link"
-import { ArrowUpRight, CheckCircle2, Circle, RefreshCw } from "lucide-react"
+import { Campus } from "@/app/(auth)/login/_components/login_left"
+import { GraduationCap, Presentation, BookOpen, ClipboardCheck, ArrowUpRight, CheckCircle2, Circle, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 import api from "@/lib/axios-setup"
@@ -28,17 +29,20 @@ type Portal = (Overview | {portal: "parent"; children: Learner[]} | ({portal: "s
   | {portal: "teacher"; teaching_assignments: unknown[]; pending_marking: unknown[]}
   | {portal: "staff"}) & {notices?:Notice[]; schedule?:Slot[]}
 
-function Metrics({items}: {items: [string, number][]}) {
+function Metrics({items}: {items: [string, number, typeof GraduationCap][]}) {
   return <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-    {items.map(([name, count]) => <div className="rounded-xl border bg-card p-5" key={name}>
-      <p className="text-sm text-muted-foreground">{name}</p>
+    {items.map(([name, count, Icon]) => <div className="rounded-xl border bg-card p-4 shadow-xs lg:p-5" key={name}>
+      <div className="flex flex-col-reverse items-start justify-between gap-2 sm:flex-row sm:items-center lg:flex-col-reverse lg:items-start xl:flex-row xl:items-center">
+        <p className="text-sm font-medium text-muted-foreground">{name}</p>
+        <span className="rounded-lg bg-secondary p-2 text-primary"><Icon className="size-5" aria-hidden="true"/></span>
+      </div>
       <p className="mt-2 text-3xl font-semibold tabular-nums">{count.toLocaleString()}</p>
     </div>)}
   </div>
 }
 
 function Learning({learner}: {learner: Learner}) {
-  return <article className="space-y-4 rounded-xl border p-5">
+  return <article className="space-y-4 rounded-xl border bg-card p-5">
     <h2 className="text-lg font-semibold">{learner.name || "My learning"}</h2>
     <p className="text-sm text-muted-foreground">{learner.results.length} recent published results · {learner.submissions.length} recent submissions</p>
     <div className="grid gap-3 sm:grid-cols-2">
@@ -58,7 +62,7 @@ function Learning({learner}: {learner: Learner}) {
     {learner.assignments.map(task => <div key={task.id} className="flex flex-wrap justify-between gap-3 border-t pt-3">
       <div><strong>{task.title}</strong><p>{task.instructions}</p>
         {learner.submissions.filter(s=>s.assignment_id===task.id).slice(0,1).map(s=>
-          <p key={s.assignment_id} className="text-sm text-teal-700">{s.status} {s.score} {s.feedback}</p>)}</div><span className="text-sm text-muted-foreground">{task.due_at ? new Date(task.due_at).toLocaleDateString() : "No due date"}</span>
+          <p key={s.assignment_id} className="text-sm text-primary">{s.status} {s.score} {s.feedback}</p>)}</div><span className="text-sm text-muted-foreground">{task.due_at ? new Date(task.due_at).toLocaleDateString() : "No due date"}</span>
     </div>)}
   </article>
 }
@@ -71,12 +75,12 @@ function Setup({overview, profile}: {overview: Overview; profile: boolean}) {
     ["Teaching staff", overview.teachers > 0, "teachers"],
     ["Student enrolment", overview.active_students > 0, "students"],
   ]
-  return <section className="rounded-xl border p-5">
-    <div className="mb-4 flex justify-between"><h2 className="font-semibold">School setup</h2>
-      <span className="text-sm text-muted-foreground">{items.filter(item => item[1]).length} of {items.length} complete</span></div>
+  return <section className="rounded-xl border bg-card p-5">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">School setup</h2>
+      <span className="rounded-full bg-secondary px-3 py-1 text-xs font-semibold text-secondary-foreground">{items.filter(item => item[1]).length} of {items.length} complete</span></div>
     {items.map(([title, done, path]) => <Link key={path} href={"/dashboard/"+path}
-      className="flex items-center gap-3 border-t py-4 text-sm hover:text-teal-700">
-      {done ? <CheckCircle2 aria-label="Complete" className="size-5 text-teal-600"/> :
+      className="flex items-center gap-3 border-t py-4 text-sm hover:text-primary">
+      {done ? <CheckCircle2 aria-label="Complete" className="size-5 text-primary"/> :
         <Circle aria-label="Pending" className="size-5 text-muted-foreground"/>}
       {title}<ArrowUpRight className="ml-auto size-4"/>
     </Link>)}
@@ -101,28 +105,29 @@ export default function Page() {
   const {school, role, is_platform_admin} = workspace
   const admin = is_platform_admin || role === "school_admin"
   return <main className="space-y-5">
-    <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-slate-950 p-6 text-white">
-      <div><p className="text-sm capitalize text-teal-300">{role.replaceAll("_"," ")}</p>
-        <h1 className="my-2 text-2xl font-semibold tracking-tight">{school.name}</h1>
-        <p className="text-sm text-slate-300">{school.is_registered ? "Registration verified" : "Awaiting registration verification"}
+    <header className="ithute-cover relative isolate flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-2xl p-5 text-white sm:p-7">
+      <div className="pointer-events-none absolute right-36 bottom-0 -z-10 hidden w-60 xl:block"><Campus/></div>
+      <div className="min-w-0 xl:max-w-[50%]"><p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-ithute-mint uppercase before:h-0.5 before:w-6 before:bg-ithute-gold">{role.replaceAll("_"," ")}</p>
+        <h1 className="my-2 text-3xl font-bold wrap-anywhere tracking-tight">{school.name}</h1>
+        <p className="text-sm text-white/85">{school.is_registered ? "Registration verified" : "Awaiting registration verification"}
           {portal?.portal === "management" && portal.academic_year && " · " + portal.academic_year}</p></div>
       <Button variant="secondary" onClick={() => { setFailed(false); setPortal(undefined); refresh(n => n + 1) }}><RefreshCw/>Refresh</Button>
     </header>
     {failed ? <p role="alert">Could not load this workspace. Check your access and refresh.</p> : !portal ? <p role="status">Loading school records…</p> : null}
     {portal?.portal === "management" && <>
-      <Metrics items={[["Enrolled students", portal.active_students], ["Teachers", portal.teachers],
-        ["Classes", portal.classes], ["Awaiting marking", portal.pending_submissions]]}/>
+      <Metrics items={[["Enrolled students", portal.active_students, GraduationCap], ["Teachers", portal.teachers, Presentation],
+        ["Classes", portal.classes, BookOpen], ["Awaiting marking", portal.pending_submissions, ClipboardCheck]]}/>
       {admin && <div className="flex flex-wrap gap-3"><ClassRegisterDialog/><TeacherRegisterDialog/><StudentRegisterDialog/><Button variant="outline" asChild><Link href="/onboarding/school">Add school</Link></Button></div>}
       {admin && <Setup overview={portal} profile={!!school.address && !!(school.phone || school.email)}/>}
     </>}
-    {portal?.portal === "teacher" && <Metrics items={[["Teaching assignments", portal.teaching_assignments.length],
-      ["Recent work awaiting marking", portal.pending_marking.length]]}/>}
+    {portal?.portal === "teacher" && <Metrics items={[["Teaching assignments", portal.teaching_assignments.length, BookOpen],
+      ["Recent work awaiting marking", portal.pending_marking.length, ClipboardCheck]]}/>}
     {portal?.portal === "teacher" && <Schedule items={portal.schedule}/>}
     {portal?.portal === "student" && <Learning learner={portal}/>}
     {portal?.portal === "parent" && (portal.children.length ? portal.children.map(child => <Learning key={child.student_id} learner={child}/>) :
       <p>No enrolled learners are linked to your account at this school.</p>)}
     {portal?.portal === "staff" && <p>Choose a school service from the navigation menu.</p>}
-    <div className="flex flex-wrap gap-3">
+    <div className="flex flex-wrap gap-3 rounded-xl border bg-card p-5">
       {admin && <Button asChild><Link href="/dashboard/setup">Configure school</Link></Button>}
       {(admin || ["principal","vice_principal","registrar","teacher","class_teacher"].includes(role)) && <Button asChild><Link href="/dashboard/students/attendance">Class register</Link></Button>}
       {admin && <Button variant="outline" asChild><Link href="/dashboard/access">Staff access</Link></Button>}

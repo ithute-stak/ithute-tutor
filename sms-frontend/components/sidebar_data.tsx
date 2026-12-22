@@ -32,7 +32,7 @@ export const sidebarData = (user: UserAuthResponse | null): SidebarData => ({
     user: { name: user?.name ?? "", email: user?.email ?? "", avatar: "/logo.png" },
     navMain: [
         { title: "Dashboard", url: "/dashboard", icon: <LayoutDashboardIcon /> },
-        { title: "!thute Tutor", url: "/dashboard/tutor", icon: <BrainIcon /> },
+        { title: "Ithute Tutor", url: "/dashboard/tutor", icon: <BrainIcon /> },
         {
             title: "Student Management",
             icon: <UsersIcon />,
