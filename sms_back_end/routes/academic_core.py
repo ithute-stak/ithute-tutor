@@ -290,6 +290,10 @@ def close_academic_year(
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS)),
 ):
     item = _year(db, context.school_id, year_id)
+    db.query(AcademicYear).filter_by(id=item.id).with_for_update().one()
+    if db.query(StudentEnrollment).filter_by(school_id=context.school_id,
+            academic_year_id=year_id,status="scheduled").first():
+        raise HTTPException(409, "Cannot close a year with scheduled admissions.")
     if db.query(Assessment).filter_by(school_id=context.school_id, academic_year_id=year_id, is_locked=False).first():
         raise HTTPException(409, "Publish and lock outstanding assessments first")
     item.is_closed = True

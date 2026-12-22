@@ -121,8 +121,14 @@ def _portal(db, context):
             ParentStudent.school_id == context.school_id, ParentStudent.parent_id == context.user_id,
             StudentEnrollment.school_id == context.school_id, StudentEnrollment.is_current.is_(True),
             StudentEnrollment.status == "active").all()
+        upcoming = db.query(StudentEnrollment, Person).join(
+            Person, Person.id == StudentEnrollment.student_id).filter(
+            StudentEnrollment.scheduled_guardian_id == context.user_id,
+            StudentEnrollment.school_id == context.school_id, StudentEnrollment.status == "scheduled").all()
         return {
             "portal": "parent",
+            "scheduled": [dict(name=f"{person.first_name} {person.last_name}", year=e.academic_year,
+                               start=e.start_date, student_id=e.student_id) for e,person in upcoming],
             "children": [_student_snapshot(db, context, link.student_id) for link in links],
         }
 

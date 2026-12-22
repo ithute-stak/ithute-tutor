@@ -55,7 +55,7 @@ With Operations enabled, verify a librarian can issue and return a copy, a trans
 
 ## Subscription invoices
 
-The current migration head is tutor20261231_recovery. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+The current migration head is tutor20270101_intake_year. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
 
 ## Post-restore verification
 
@@ -152,3 +152,20 @@ is uniform. Requests within five minutes are coalesced and pending mail ages out
 15 minutes. A new delivery replaces the previous link. A successful password change
 consumes the 30-minute link and revokes the existing session. Platform, research and
 central identities retain their existing flows.
+
+## Admissions by academic year
+
+Apply tutor20270101_intake_year before starting the updated API. A school with exactly
+one open calendar inherits that calendar for its existing intake. For multiple calendars,
+select the admission year under Admissions → Online intake before accepting applications.
+New applications retain the year shown to the family. Older pending applications use the
+configured year at approval. Existing enrolments are unchanged.
+
+A future place counts against its target year's capacity. The admission number uses
+the year in which that calendar starts if the school includes a year in its format.
+The learner joins the active register on the academic year's first day, even when
+the first teaching term starts later. The API checks each school's local date at
+startup and every minute. A guardian can see the reservation before activation.
+The normal family link is created only after activation. Monitor activation errors
+in the API logs and investigate any overdue scheduled rows. Keep the migration
+in place during rollback and pause admissions until the worker is restored.

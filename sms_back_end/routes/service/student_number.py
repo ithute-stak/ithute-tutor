@@ -13,9 +13,9 @@ from utils.school_policy import NumberFormat, rules_for
 
 class StudentAdmissionNumberService:
     @staticmethod
-    def generate_admission_number(db, school_id, *, commit=True):
+    def generate_admission_number(db, school_id, *, commit=True, admission_year=None):
         fmt = rules_for(db, school_id).numbering
-        stem = fmt.stem(school_today(db, school_id).year)
+        stem = fmt.stem(admission_year or school_today(db, school_id).year)
         now = datetime.now(timezone.utc)
         db.query(StudentAdmissionReservation).filter(
             StudentAdmissionReservation.is_used.is_(False),
@@ -40,7 +40,7 @@ class StudentAdmissionNumberService:
         raise HTTPException(409, "No number available. Increase the digit count or change the prefix.")
 
     @staticmethod
-    def claim(db, school_id, number):
+    def claim(db, school_id, number, *, admission_year=None):
         fmt = rules_for(db, school_id).numbering
         row = db.query(StudentAdmissionReservation).filter_by(
             admission_number=number).with_for_update().first()
@@ -52,7 +52,7 @@ class StudentAdmissionNumberService:
             if fmt != NumberFormat():
                 raise error
             return
-        stem = fmt.stem(school_today(db, school_id).year)
+        stem = fmt.stem(admission_year or school_today(db, school_id).year)
         if (row.id != uuid5(school_id, number) or row.is_used
                 or row.expires_at <= datetime.now(timezone.utc)
                 or not number.startswith(stem) or len(number) != len(stem) + fmt.digits):

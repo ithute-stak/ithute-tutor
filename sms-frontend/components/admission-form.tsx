@@ -6,7 +6,8 @@ import {Input} from "@/components/ui/input"
 import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
 
-export type Intake={school:string,enabled:boolean,revision:number,grades:{id:string,name:string}[],checklist:string[]}
+type Year={id:string,name:string,start:string,end:string}
+export type Intake={year:Year|null,years:Year[],academic_year_id:string|null,school:string,enabled:boolean,revision:number,grades:{id:string,name:string}[],checklist:string[]}
 export const control="block w-full min-w-0 rounded-lg border bg-background p-2 text-sm"
 export const panel="min-w-0 space-y-4 rounded-2xl border bg-card p-5 text-sm shadow-sm"
 export const root="/api/admissions"
@@ -21,7 +22,7 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
     if(docs.some(f=>!f.size||f.size>2*1024*1024)){setError("Choose a file up to 2 MB for each requirement.");return}
     data.delete("documents")
     const body=new FormData()
-    body.append("details",JSON.stringify({...Object.fromEntries(data),consent:data.has("consent"),revision:options.revision}))
+    body.append("details",JSON.stringify({...Object.fromEntries(data),academic_year_id:options.year?.id,consent:data.has("consent"),revision:options.revision}))
     docs.forEach(f=>body.append("documents",f))
     setBusy(true);setError("")
     try{
@@ -36,7 +37,10 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
     <p>Keep this reference for enquiries with {options.school}.</p>
     <p className="break-all rounded-xl bg-muted p-4 font-mono">{reference}</p>
     <p>The school will review the documents before deciding on a place.</p></section>
+  if(!options.year)return <p role="status">The school needs to select an academic year before taking applications.</p>
   return <form onSubmit={send} className="space-y-4">
+    <div className={panel}><h2 className="font-semibold">Academic year · {options.year.name}</h2>
+      <p>{options.year.start} – {options.year.end}</p></div>
     <fieldset className={panel} disabled={busy}>
       <h2 className="text-lg font-semibold">1. Learner details</h2>
       <div className="grid gap-4 sm:grid-cols-2">
