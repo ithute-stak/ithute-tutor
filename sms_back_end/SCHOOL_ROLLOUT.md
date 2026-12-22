@@ -55,8 +55,18 @@ With Operations enabled, verify a librarian can issue and return a copy, a trans
 
 ## Subscription invoices
 
-The final migration head is tutor20261226_invoices. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+The final migration head is tutor20261227_local. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
 
 ## Post-restore verification
 
 Restore a consistent database backup to a separate database with the application roles and grants preserved. Set DATABASE_URL to the restored database using the runtime login. From sms_back_end run `python -m scripts.check_school_release`. This read-only check verifies the migration head, runtime privileges, active row security and empty family, practice and subscription queries without a workspace. Compare table counts with the source snapshot, reconcile private receipt files separately and exercise the two-school and identity checks above. Do not route production traffic to the rehearsal database.
+
+## Independent school sign-in
+
+After migration and runtime grants, run the following in the API environment once per new school, using a reviewed, private recipient address and a new restricted output path.
+
+```sh
+python -m scripts.provision_local_school ADMIN_EMAIL SCHOOL_NAME learning_center --out PRIVATE_FILE
+```
+
+Send the output link privately to that mailbox, then remove the file. Never put the link in logs. The setup link expires in 24 hours and can only set an initial password once. The user must then sign in at /login. The local account has an internal unique user address to avoid taking ownership of an existing central identity. Login uses the invited email. A new sign-in replaces the previous session. Disabling the local account or removing all active memberships prevents access. Research accounts and central platform access remain separate.

@@ -919,3 +919,57 @@ def test_subscription_billing(workspace):
     rows=services(db,b.id)["invoices"]
     assert {i["status"] for i in rows}=={"open","void","paid"}
     assert all(i["amount"]=="50.25" and "resolution" not in i for i in rows)
+
+
+def test_local_invitation_isolated_from_platform_and_other_tenants(workspace, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from database.multi_tenant_school_management.schemas.school import SchoolCreate
+    from routes import auth, school, workspace_access
+    from scripts.provision_local_school import provision
+    from utils.auth.local_school import COOKIE
+    from utils import central_auth
+    from secrets import token_urlsafe
+
+    fixture_db, _, (other, _), _links = workspace
+    conn = fixture_db.connection()
+    address = f"{uuid4()}@example.org"
+    with SessionLocal(bind=conn, join_transaction_mode="create_savepoint") as db:
+        invite = provision(db, address, SchoolCreate(name=str(uuid4()), category="learning_center"))
+    app = FastAPI()
+    for router in [auth.router, school.router, workspace_access.router]:
+        app.include_router(router)
+
+    def session():
+        with SessionLocal(bind=conn, join_transaction_mode="create_savepoint") as db:
+            yield db
+
+    def offline(*args, **kwargs):
+        raise AssertionError("Local login must not need central services")
+
+    monkeypatch.setattr(central_auth, "validate_central_access_token", offline)
+    monkeypatch.setattr(auth.httpx, "post", offline)
+    app.dependency_overrides[get_db] = session
+    origin = auth.settings.TUTOR_FRONTEND_URL.rstrip("/")
+    data = {"email": address, "password": token_urlsafe(28)}
+    with TestClient(app, base_url=origin) as client:
+        login = "/auth/school/login"
+        setup = "/auth/school/activate"
+        assert client.post(login, json=data).status_code == 403
+        client.headers["origin"] = origin
+        assert client.post(login, json=data).status_code == 401
+        assert client.post(setup, json=dict(data, invite="wrong")).status_code == 401
+        assert client.post(setup, json=dict(data, invite=invite)).status_code == 200
+        assert client.post(setup, json=dict(data, invite=invite)).status_code == 401
+        assert client.post(login, json=dict(data, password="wrong")).status_code == 401
+        assert client.post(login, json=data).status_code == 200
+        cookie = client.cookies[COOKIE]
+        assert client.get("/auth/me").json()["email"] == address
+        result = client.get("/schools/workspace").json()
+        assert result["role"] == "school_admin" and not result["is_platform_admin"]
+        assert client.get("/platform/schools").status_code == 403
+        assert client.get("/schools/workspace", headers={"X-School-ID": str(other.id)}).status_code == 403
+        assert client.post("/auth/logout").status_code == 200
+        client.cookies.set(COOKIE, cookie)
+        assert client.get("/auth/me").status_code == 401
