@@ -11,7 +11,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import Link from "next/link"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 import { SchoolRules } from "@/components/school-rules"
-import { ArrowUpRight, School, Users, BookOpen, CalendarDays, ClipboardList, FileText, Shield, Briefcase } from "lucide-react"
+import { GraduationCap, ArrowUpRight, School, Users, BookOpen, CalendarDays, ClipboardList, FileText, Shield, Briefcase } from "lucide-react"
 import { Plus } from 'lucide-react'
 
 import {
@@ -31,6 +31,7 @@ const tools = [
     ["Academic structure","Grades, classes and subjects","setup",BookOpen],
     ["Timetable","Teaching periods and rooms","timetable",CalendarDays],
     ["Assessments","Exams, scores and weighting","exams",ClipboardList],
+    ["Academic year-end","Promotion, graduation and rollover","year-end",GraduationCap],
     ["Report cards","Results and PDF reports","results",FileText],
     ["Teachers","Teaching staff and assignments","teachers",Users],
     ["Staff administration","Leave requests and expenses","administration",Briefcase],

@@ -245,7 +245,7 @@ def issue_transfer_code(
         StudentEnrollment.student_id == student_id,
         StudentEnrollment.school_id == context.school_id,
         StudentEnrollment.is_current.is_(True),
-    ).first()
+    ).with_for_update().first()
     if enrollment is None:
         raise HTTPException(404, "Active learner enrolment not found in this school")
 

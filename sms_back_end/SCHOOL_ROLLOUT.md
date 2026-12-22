@@ -117,3 +117,13 @@ Verify with two school memberships in a test database. Save a distinctive gradin
 * Standard, detailed and summary layouts affect both the results view and PDF. The signature label adds a line for signing. Reports regenerated for past terms use current rules. Saved marks and previously downloaded files remain unchanged.
 * Named holiday ranges include both endpoints. The desktop Calendar lists them. They prevent new attendance and assessment entries, leaving prior records and recurring timetable slots intact.
 * New student registration reserves a globally unique number for 30 minutes using an optional prefix, optional school-local calendar year and 4–10 random digits. The reservation is bound to the school. The default is year plus six digits. Existing identifiers, including transfers, are retained. Legacy direct API clients can supply an unused manual ID only under the default format. If the reservation expires, use Reserve another number before submitting.
+
+### Academic year-end
+
+School admins, principals and vice principals (or the platform administrator in a school workspace) can open /dashboard/year-end from School Configurations or Academic Center. Deployment itself never changes placements or the calendar.
+
+1. Keep the outgoing year active. In Calendar, save the following year with its terms for later. Do not manually close the old year or activate the new one first. The earliest later open year is the destination. Set up its classes and capacities.
+2. Review recommendations based on the outgoing final term. Choose the correct next grade for promotion because grades have no fixed ordering. Repeaters stay in the same grade, optionally in another class. Graduation ends only the school's student or prefect membership. Staff choose every decision. Bulk actions replace decisions for the filtered learners in one class.
+3. Save a preview. This records the plan in the school audit log without changing placements. An administrator can resume their own latest preview. Explain exceptions and incomplete results, then review the entire roster and available seats, including already allocated places.
+4. Finalise from the new year's start through the end of its first term. Lock outstanding assessments and resolve outgoing transfers first. Preview again if information changes. Completion closes the old year and its terms, records graduates, creates continuing placements in the new year and activates its first term in one transaction. It does not duplicate billing, teaching assignments or timetables.
+5. Download the year-end PDF register from the confirmation or completed history. Review the new class lists and teaching assignments. There is no single-click undo. Use a disposable school database for rehearsal.

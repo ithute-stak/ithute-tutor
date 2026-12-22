@@ -14,6 +14,7 @@ from database.session import engine
 from mpesa import mpesa
 from routes import (
     academic_core,
+    year_end,
     administration,
     admissions,
     auth,
@@ -159,6 +160,7 @@ app.include_router(grade.router)
 app.include_router(class_route.router)
 app.include_router(school_classes.router)
 app.include_router(academic_core.router)
+app.include_router(year_end.router)
 app.include_router(curriculum.router)
 app.include_router(learning_exchange.router)
 app.include_router(learning_review.router)

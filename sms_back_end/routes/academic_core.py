@@ -487,6 +487,7 @@ def create_assessment(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_WRITERS)),
 ):
+    db.query(School).filter_by(id=context.school_id).with_for_update().one()
     year = _year(db, context.school_id, payload.academic_year_id)
     term = _term(db, context.school_id, payload.term_id)
     if year.is_closed or term.is_closed:
@@ -607,7 +608,14 @@ def report_card(
         if not own and not linked:
             raise HTTPException(403, "Report card access denied")
     term = _term(db, context.school_id, term_id)
-    enrollment = _enrolled(db, context.school_id, student_id)
+    # After rollover the current placement belongs to another year (or none).
+    enrollment = db.query(StudentEnrollment).filter_by(
+        school_id=context.school_id, student_id=student_id, academic_year_id=term.academic_year_id
+    ).filter(StudentEnrollment.start_date <= term.end_date,
+             or_(StudentEnrollment.end_date.is_(None), StudentEnrollment.end_date >= term.start_date)
+    ).order_by(StudentEnrollment.start_date.desc(), StudentEnrollment.is_current.desc()).first()
+    if not enrollment:
+        enrollment = _enrolled(db, context.school_id, student_id)
     student = db.get(Student, student_id)
     rows = (
         db.query(AssessmentResult, Assessment, Subject)
@@ -623,39 +631,14 @@ def report_card(
         .all()
     )
     policy = rules_for(db, context.school_id)
-    subjects: dict[str, dict] = {}
-    for result, assessment, subject in rows:
-        bucket = subjects.setdefault(str(subject.id), {"subject_id": str(subject.id), "subject": subject.name, "categories": {}, "items": 0})
-        if result.score is not None and not result.is_absent and not result.is_excused:
-            weight = Decimal(str(assessment.weight))
-            group = bucket["categories"].setdefault(assessment.assessment_type, [Decimal(0), Decimal(0)])
-            group[0] += (Decimal(str(result.score)) / Decimal(str(assessment.max_score))) * weight
-            group[1] += weight
-            bucket["items"] += 1
+    expected = []
     if policy.promotion:
         # A published subject with no result must not silently disappear from eligibility.
         expected = db.query(Subject).join(Assessment, Assessment.subject_id == Subject.id).filter(
             Assessment.school_id == context.school_id, Assessment.term_id == term.id,
             Assessment.class_id == enrollment.class_id, Assessment.is_published.is_(True)
         ).all()
-        for subject in expected:
-            subjects.setdefault(str(subject.id), {"subject_id": str(subject.id), "subject": subject.name,
-                                                 "categories": {}, "items": 0})
-    subject_results = []
-    total = Decimal("0")
-    count = 0
-    for bucket in subjects.values():
-        percentage = policy.percentage(bucket["categories"])
-        if percentage is not None:
-            total += percentage
-            count += 1
-        subject_results.append({
-            "subject_id": bucket["subject_id"],
-            "subject": bucket["subject"],
-            "percentage": round(float(percentage), 2) if percentage is not None else None,
-            "assessments_count": bucket["items"],
-        })
-    overall = round(float(total / count), 2) if count else None
+    subject_results, overall = summarize_results(rows, expected, policy)
     for subject_result in subject_results:
         subject_result["grade"] = policy.grade(subject_result["percentage"])
     return {
@@ -675,6 +658,39 @@ def report_card(
         "subjects": subject_results,
         "overall_percentage": overall,
     }
+
+
+def summarize_results(rows, expected, policy):
+    """Used for both individual reports and batch year-end recommendations."""
+    subjects: dict[str, dict] = {}
+    for result, assessment, subject in rows:
+        bucket = subjects.setdefault(str(subject.id), {"subject_id": str(subject.id), "subject": subject.name, "categories": {}, "items": 0})
+        if result.score is not None and not result.is_absent and not result.is_excused:
+            weight = Decimal(str(assessment.weight))
+            group = bucket["categories"].setdefault(assessment.assessment_type, [Decimal(0), Decimal(0)])
+            group[0] += (Decimal(str(result.score)) / Decimal(str(assessment.max_score))) * weight
+            group[1] += weight
+            bucket["items"] += 1
+    if policy.promotion:
+        for subject in expected:
+            subjects.setdefault(str(subject.id), {"subject_id": str(subject.id), "subject": subject.name,
+                                                 "categories": {}, "items": 0})
+    subject_results = []
+    total = Decimal("0")
+    count = 0
+    for bucket in subjects.values():
+        percentage = policy.percentage(bucket["categories"])
+        if percentage is not None:
+            total += percentage
+            count += 1
+        subject_results.append({
+            "subject_id": bucket["subject_id"],
+            "subject": bucket["subject"],
+            "percentage": round(float(percentage), 2) if percentage is not None else None,
+            "assessments_count": bucket["items"],
+        })
+    overall = round(float(total / count), 2) if count else None
+    return subject_results, overall
 
 
 @router.get("/overview")
