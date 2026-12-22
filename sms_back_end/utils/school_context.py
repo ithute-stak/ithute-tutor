@@ -2,11 +2,13 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import School, SchoolMembership, User
 from database.session import bind_actor, bind_school, get_db
 from utils.auth.tokens import get_current_user
+from utils.school_date import school_today
 from utils.convex import current_school_id
 
 
@@ -22,8 +24,25 @@ class SchoolContext:
     is_platform_admin: bool = False
 
 
-def _activate(db: Session, context: SchoolContext) -> SchoolContext:
+MODULES = {
+    "reports": ("reports",),
+    "operations": ("operations",),
+    "learning": ("lms", "learning", "quiz", "tutor"),
+}
+
+
+def _activate(request: Request, db: Session, context: SchoolContext) -> SchoolContext:
     bind_school(db, context.school_id)
+    route = request.scope.get("route")
+    prefix = getattr(route, "path", request.scope.get("path", "")).strip("/").split("/")[0]
+    for module, prefixes in MODULES.items():
+        if prefix in prefixes:
+            enabled = db.execute(text("""
+                SELECT :module = ANY(modules) AND (expires IS NULL OR expires >= :today)
+                FROM tutor_services WHERE school_id=:school
+            """), dict(module=module, school=context.school_id, today=school_today(db, context.school_id))).scalar()
+            if enabled is False:
+                raise HTTPException(403, f"School subscription does not include {module}")
     current_school_id.set(str(context.school_id))
     return context
 
@@ -67,7 +86,7 @@ async def get_school_context(
             raise HTTPException(status_code=404, detail="school workspace not found")
 
         if is_platform_admin:
-            return _activate(db, SchoolContext(
+            return _activate(request, db, SchoolContext(
                 school_id=selected,
                 role="super_admin",
                 user_id=user.id,
@@ -84,7 +103,7 @@ async def get_school_context(
             .first()
         )
         if membership is not None:
-            return _activate(db, SchoolContext(
+            return _activate(request, db, SchoolContext(
                 school_id=selected,
                 role=membership.role,
                 user_id=user.id,
@@ -96,7 +115,7 @@ async def get_school_context(
     memberships = _active_memberships(db, user)
     if len(memberships) == 1:
         membership = memberships[0]
-        return _activate(db, SchoolContext(
+        return _activate(request, db, SchoolContext(
             school_id=membership.school_id,
             role=membership.role,
             user_id=user.id,

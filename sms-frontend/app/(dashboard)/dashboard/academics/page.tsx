@@ -143,7 +143,7 @@ export default function AcademicCenterPage() {
       <div className="grid gap-4 lg:grid-cols-4">
         {[
           ["Curriculum", "Classes, grades and subjects offered by this school.", "/dashboard/subjects", BookOpen],
-          ["Teaching load", "Assign teachers to classes and subjects for the academic period.", "/dashboard/teachers/schedules", UsersRound],
+          ["Teaching load", "Assign teachers to classes and subjects for the academic period.", "/dashboard/students/attendance", UsersRound],
           ["Timetable", "Build and review school, class and teacher schedules.", "/dashboard/timetable", CalendarDays],
           ["Assessment & results", "Create assessments, capture marks and publish results.", "/dashboard/exams", ClipboardList],
         ].map(([title, description, href, Icon]) => {

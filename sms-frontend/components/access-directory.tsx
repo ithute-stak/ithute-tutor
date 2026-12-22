@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import { activateSchoolWorkspace } from "@/api/schools/workspace"
 import api from "@/lib/axios-setup"
 import { Button } from "@/components/ui/button"
+import { ServicesPanel } from "@/components/school-services"
 import { Input } from "@/components/ui/input"
 
 type Entry = {
@@ -107,6 +108,7 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
         </div>
         <h1 className="text-3xl font-semibold tracking-tight">{platform ? "Schools" : "Staff access"}</h1>
       </div>
+      {platform && <Button asChild><Link href="/onboarding/school">Register school</Link></Button>}
       <Button asChild variant="outline"><Link href="/dashboard">Workspace <ArrowRight/></Link></Button>
     </header>
     {error ? <div role="alert" className="rounded-xl border p-5">{error} <Button variant="link" onClick={reload}>Retry</Button></div>
@@ -130,6 +132,7 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
         <label className="block text-sm font-medium">Reason for the change
           <Input className="mt-2" maxLength={400} value={reason} onChange={e => setReason(e.target.value)}/></label>
         <Button disabled={busy || !changed || reason.trim().length < 3} onClick={save}>{busy ? "Saving…" : "Confirm change"}</Button>
+        {platform && <ServicesPanel key={selected.id} id={selected.id} platform/>}
         <h3 className="border-t pt-5 font-semibold">Recent changes</h3>
         {!history.length && <p className="text-sm text-muted-foreground">No recent changes recorded.</p>}
         {history.map((change, i) => <div className="text-sm" key={i}>

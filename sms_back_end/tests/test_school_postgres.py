@@ -464,3 +464,149 @@ def test_school_registration_flows_and_wrong_workspace(workspace):
     assert my_portal(db, ctx)["active_students"] == 1
     assert my_portal(db, ctx)["teachers"] == 1
     assert my_portal(db, SchoolContext(b.id, "student", learner.id))["name"] == "Test student"
+
+
+def test_packages_support_and_expiry(workspace):
+    from routes.school_services import (Subscription, subscribe, Message, request_support, answer, services)
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    sub = Subscription(package="Custom", modules={"reports"}, version=0, expires=None, reason="test package")
+    assert subscribe(b.id, sub, db, user)["version"] == 1
+    with pytest.raises(HTTPException, match="changed"):
+        subscribe(b.id, sub, db, user)
+
+    def visit(path):
+        req = Request(dict(type="http", path=path, headers=[(b"x-school-id", str(b.id).encode())]))
+        asyncio.run(get_school_context(req, db, user))
+
+    visit("/reports/export")
+    with pytest.raises(HTTPException, match="subscription"):
+        visit("/lms/classes")
+    subscribe(b.id, Subscription(package="Complete", modules={"reports", "learning", "operations"},
+                                 version=1, expires="2020-01-01", reason="expiry"), db, user)
+    with pytest.raises(HTTPException, match="subscription"):
+        visit("/reports/export")
+    ticket = request_support(Message(message="Help with setup"), db, ctx)["id"]
+    assert not services(db, a.id)["tickets"]
+    answer(b.id, ticket, Message(message="Resolved"), db, user)
+    assert services(db, b.id)["tickets"][0]["reply"] == "Resolved"
+    with pytest.raises(HTTPException, match="No open"):
+        answer(b.id, ticket, Message(message="Duplicate"), db, user)
+
+
+def test_calendar_roster_capacity_and_roll(workspace):
+    from datetime import date
+    from routes.school_setup import configure, Setup, options
+    from routes.register import classes, roster, mark, Roll, move, Move
+    from routes.academic_core import TeachingAssignmentCreate, create_teaching_assignment
+    from routes.students import create_student
+    from routes.teacher import create_teacher
+    from database.multi_tenant_school_management.schemas.student import StudentCreate
+    from database.multi_tenant_school_management.schemas.teacher import TeacherCreate
+    from database.multi_tenant_school_management.models import Grade, Subject
+    from utils.school_context import SchoolContext
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    db.add_all([Grade(name=uuid4().hex), Subject(name=uuid4().hex)])
+    db.flush()
+    catalog = options(db, ctx)
+    from utils.school_date import school_today
+    today = school_today(db, b.id)
+    dates = dict(start_date=today.replace(month=1, day=1), end_date=today.replace(month=12, day=31))
+    config = Setup(school_id=b.id, calendar=dict(name="Year", **dates, terms=[dict(name="First", **dates)]),
+                   classes=[dict(grade_id=catalog["grades"][0]["id"], name=uuid4().hex,
+                                 capacity=1, subjects=[catalog["subjects"][0]["id"]]) for _ in range(2)])
+    with pytest.raises(HTTPException, match="changed"):
+        configure(config.model_copy(update={"school_id": a.id}), db, ctx)
+    configure(config, db, ctx)
+    data = classes(db, ctx)
+    src, dest = [r["id"] for r in data["rooms"]]
+
+    def profile(role):
+        return dict(username=role, email=f"{uuid4()}@example.org", role=role, password="",
+                    school_id=b.id, person=dict(first_name="Test", last_name=role,
+                    gender="female", date_of_birth="2000-02-02", nationality="Mosotho"))
+    teacher = asyncio.run(create_teacher(TeacherCreate(school_id=b.id, user=profile("teacher")), db, ctx))
+    assignment = TeachingAssignmentCreate(teacher_id=teacher.id, class_id=dest,
+        subject_id=data["subjects"][0]["id"], academic_year_id=data["year"])
+    create_teaching_assignment(assignment, db, ctx)
+    with pytest.raises(HTTPException, match="already"):
+        create_teaching_assignment(assignment, db, ctx)
+    staff = SchoolContext(b.id, "teacher", teacher.user_id)
+    assert [r["id"] for r in classes(db, staff)["rooms"]] == [dest]
+    with pytest.raises(HTTPException, match="assigned"):
+        roster(src, today, db, staff)
+    def enrol():
+        return create_student(StudentCreate(admission_number=uuid4().hex, class_id=src,
+                                            user=profile("student")), db, ctx)
+    student = enrol()
+    with pytest.raises(HTTPException, match="full"):
+        enrol()
+    row = roster(src, today, db, ctx)[0]
+    move(src, Move(destination=dest, enrollment=row["enrollment"]), db, ctx)
+    assert roster(src, today, db, ctx) == []
+    with pytest.raises(HTTPException, match="changed"):
+        mark(dest, Roll(day=today, marks={student.id:"present", uuid4():"absent"}), db, staff)
+    roll = Roll(day=today, marks={student.id:"late"})
+    assert mark(dest, roll, db, staff)["recorded"] == 1
+    assert roster(dest, today, db, staff)[0]["status"] == "late"
+    with pytest.raises(HTTPException, match="changed"):
+        mark(dest, roll, db, staff)
+    from routes.student_attendance import get_all_student_attendance, attendance_dashboard_kpi
+    from routes.academic_core import (AssessmentCreate, ResultUpsert, create_assessment,
+        publish_assessment, upsert_assessment_result, report_card, AcademicTerm)
+    assert len(get_all_student_attendance(db, staff)) == 1
+    assert attendance_dashboard_kpi(db, staff)["summary"]["late"] == 1
+    outsider = SchoolContext(b.id, "teacher", user.id)
+    assert not get_all_student_attendance(db, outsider)
+    term = db.query(AcademicTerm).filter_by(school_id=b.id).one()
+    test = AssessmentCreate(academic_year_id=data["year"], term_id=term.id, class_id=dest,
+        subject_id=assignment.subject_id, title="Exam", max_score=50, assessment_date=today)
+    with pytest.raises(HTTPException, match="publish"):
+        create_assessment(test.model_copy(update={"is_published":True}), db, staff)
+    exam = create_assessment(test, db, staff)
+    score = ResultUpsert(student_id=student.id, score=45)
+    with pytest.raises(HTTPException, match="assignment"):
+        upsert_assessment_result(exam.id, score, db, outsider)
+    upsert_assessment_result(exam.id, score, db, staff)
+    assert report_card(student.id, term.id, db, ctx)["overall_percentage"] is None
+    publish_assessment(exam.id, True, db, ctx)
+    assert report_card(student.id, term.id, db, ctx)["overall_percentage"] == 90
+    with pytest.raises(HTTPException, match="locked"):
+        upsert_assessment_result(exam.id, score, db, staff)
+
+
+def test_setup_and_support_http_roles(workspace):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from routes import school_setup, school_services, register
+    from utils.auth.tokens import get_current_user
+    db, user, (a, b), _ = workspace
+    app = FastAPI()
+    for module in (school_setup, school_services, register):
+        app.include_router(module.router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user
+    with TestClient(app, headers={"X-School-ID": str(b.id)}) as client:
+        assert client.get("/workspace/setup").status_code == 200
+        assert client.get("/workspace/register").json()["rooms"] == []
+        assert client.post("/workspace/services/tickets", json={"message":"Help please"}).status_code == 201
+        assert client.get("/workspace/services").json()["tickets"][0]["message"] == "Help please"
+        assert client.get(f"/platform/schools/{b.id}/services").status_code == 403
+
+
+def test_appoint_requires_existing_identity_and_never_overwrites(workspace):
+    from routes.school_services import Appointment, appoint
+    db, actor, (a, b), _ = workspace
+    select_school(db, actor, b)
+    target = User(auth_user_id=uuid4(), username="Test", email=f"{uuid4()}@example.org", role="teacher")
+    db.add(target)
+    db.flush()
+    payload = Appointment(auth_user_id=target.auth_user_id, email=target.email, reason="School opened")
+    with pytest.raises(HTTPException, match="Confirm"):
+        appoint(b.id, payload.model_copy(update={"email":"other@example.org"}), db, actor)
+    appoint(b.id, payload, db, actor)
+    assert db.query(SchoolMembership).filter_by(school_id=b.id,user_id=target.id).one().role == "school_admin"
+    with pytest.raises(HTTPException, match="Existing"):
+        appoint(b.id, payload, db, actor)

@@ -22,6 +22,7 @@ def build_student_attendance_kpi(
     total_present = 0
     total_absent = 0
     total_late = 0
+    total_excused = 0
 
     # =========================
     # CHART DATA
@@ -33,6 +34,7 @@ def build_student_attendance_kpi(
         lambda: {
             "present": 0,
             "absent": 0,
+            "excused": 0,
             "late": 0
         }
     )
@@ -41,6 +43,7 @@ def build_student_attendance_kpi(
         lambda: {
             "present": 0,
             "absent": 0,
+            "excused": 0,
             "late": 0,
             "total": 0
         }
@@ -50,6 +53,7 @@ def build_student_attendance_kpi(
         lambda: {
             "present": 0,
             "absent": 0,
+            "excused": 0,
             "late": 0,
             "total": 0
         }
@@ -111,6 +115,9 @@ def build_student_attendance_kpi(
 
         elif status == "absent":
             total_absent += 1
+
+        elif status == "excused":
+            total_excused += 1
 
         elif status == "late":
             total_late += 1
@@ -196,6 +203,7 @@ def build_student_attendance_kpi(
             "student": student,
             "absent": stats["absent"],
             "late": stats["late"],
+            "excused": stats["excused"],
             "present": stats["present"],
             "total": stats["total"]
         })
@@ -237,6 +245,7 @@ def build_student_attendance_kpi(
             "present": stats["present"],
             "absent": stats["absent"],
             "late": stats["late"],
+            "excused": stats["excused"],
             "total": total
         })
 
@@ -265,6 +274,7 @@ def build_student_attendance_kpi(
             "absent": total_absent,
 
             "late": total_late,
+            "excused": total_excused,
 
             "attendance_rate": attendance_rate
         },

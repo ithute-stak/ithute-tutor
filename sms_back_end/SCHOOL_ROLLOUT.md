@@ -13,3 +13,20 @@ Each school uses its existing schools.id. Central accounts, schools, subjects, g
 ## Recovery
 
 Keep a tested pre-release backup and the previous image tags. On a failed rollout, stop application writes, preserve logs and reconcile any newer records before restoring the staging-tested snapshot and matching application versions. Downgrades deliberately retain access history and payment ownership. An older API has no school transaction context and cannot safely serve the protected schema.
+
+## School services and daily registers
+
+Before upgrading, run the following query using the migration owner with access to all schools. Reconcile any duplicates against the original register before proceeding. The new unique index fails on conflicts and never discards records.
+
+```sql
+SELECT school_id, student_id, attendance_date, count(*)
+FROM student_attendance
+WHERE school_id IS NOT NULL
+GROUP BY school_id, student_id, attendance_date
+HAVING count(*) > 1;
+```
+
+- In /platform, select a school and open Manage. Core retains school administration, admissions, enrolment and academics. Complete adds reports, operations and learning. Custom enables individual groups. Existing schools default to Complete without an expiry. The end date is inclusive in the school time zone. Packages do not charge money. Active membership and private receipt byte counts are operational measures, not login activity or total disk usage.
+- To appoint an administrator, verify the central account ID and email independently. The account must already be linked to Tutor. For an existing member, use Staff access in the school. No invitation emails are sent.
+- In /dashboard/setup, select the year, terms and classes. Subjects are shared across classes of the same grade within that school. New links default to one daily and five weekly credit hours. Check the school profile, time zone and curriculum before scheduling. Support tickets and replies stay in the application.
+- In /dashboard/students/attendance, assign a teacher to a class and subject, then verify the register as that teacher. The register shows current placements valid on the chosen day. Attendance requires an open term. Verify moves before attendance and test a full class. Test assessment creation, score entry, publication and locking on a disposable school.

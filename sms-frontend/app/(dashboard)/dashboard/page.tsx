@@ -100,6 +100,8 @@ export default function Page() {
       <p>No enrolled learners are linked to your account at this school.</p>)}
     {portal?.portal === "staff" && <p>Choose a school service from the navigation menu.</p>}
     <div className="flex flex-wrap gap-3">
+      {admin && <Button asChild><Link href="/dashboard/setup">Configure school</Link></Button>}
+      {(admin || ["principal","vice_principal","registrar","teacher","class_teacher"].includes(role)) && <Button asChild><Link href="/dashboard/students/attendance">Class register</Link></Button>}
       {admin && <Button variant="outline" asChild><Link href="/dashboard/access">Staff access</Link></Button>}
       {portal?.portal === "management" && <Button variant="outline" asChild><Link href="/dashboard/academics">Academic calendar</Link></Button>}
       {["bursar","accountant","cashier"].includes(role) && <Button asChild><Link href="/dashboard/payments">Payments</Link></Button>}

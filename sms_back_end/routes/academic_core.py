@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, func
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models.academic_core import (
@@ -19,6 +19,7 @@ from database.multi_tenant_school_management.models.academic_core import (
 from database.multi_tenant_school_management.models import (
     Class,
     ParentStudent,
+    School,
     SchoolClass,
     SchoolGradeSubject,
     Student,
@@ -206,7 +207,14 @@ def create_academic_year(
 ):
     if payload.end_date < payload.start_date:
         raise HTTPException(400, "Academic year end date must be after start date")
+    db.query(School).filter_by(id=context.school_id).with_for_update().one()
+    if db.query(AcademicYear).filter_by(school_id=context.school_id).filter(or_(
+        AcademicYear.name == payload.name,
+        and_(AcademicYear.start_date <= payload.end_date, AcademicYear.end_date >= payload.start_date)
+    )).first():
+        raise HTTPException(409, "Academic year name or dates conflict with an existing year")
     if payload.is_current:
+        db.query(AcademicTerm).filter_by(school_id=context.school_id).update({AcademicTerm.is_current: False})
         db.query(AcademicYear).filter(AcademicYear.school_id == context.school_id).update({AcademicYear.is_current: False})
     item = AcademicYear(school_id=context.school_id, **payload.model_dump())
     db.add(item)
@@ -249,7 +257,15 @@ def create_academic_term(
         raise HTTPException(409, "Academic year is closed")
     if payload.start_date < year.start_date or payload.end_date > year.end_date or payload.end_date < payload.start_date:
         raise HTTPException(400, "Term dates must fall inside the academic year")
+    db.query(School).filter_by(id=context.school_id).with_for_update().one()
+    if db.query(AcademicTerm).filter_by(school_id=context.school_id, academic_year_id=year.id).filter(or_(
+        AcademicTerm.name == payload.name, AcademicTerm.sequence == payload.sequence,
+        and_(AcademicTerm.start_date <= payload.end_date, AcademicTerm.end_date >= payload.start_date)
+    )).first():
+        raise HTTPException(409, "Term name, sequence or dates conflict with an existing term")
     if payload.is_current:
+        db.query(AcademicYear).filter_by(school_id=context.school_id).filter(
+            AcademicYear.id != year.id).update({AcademicYear.is_current: False})
         db.query(AcademicTerm).filter(AcademicTerm.school_id == context.school_id).update({AcademicTerm.is_current: False})
         year.is_current = True
     item = AcademicTerm(school_id=context.school_id, **payload.model_dump())
@@ -287,6 +303,16 @@ def create_teaching_assignment(
     classroom = _school_class(db, context.school_id, payload.class_id)
     _school_subject(db, context.school_id, classroom, payload.subject_id)
     _teacher(db, context.school_id, payload.teacher_id)
+    if payload.term_id and term.is_closed:
+        raise HTTPException(409, "Academic term is closed")
+    db.query(AcademicYear).filter_by(id=year.id).with_for_update().one()
+    matches = db.query(TeachingAssignment).filter_by(
+        school_id=context.school_id, academic_year_id=year.id, class_id=payload.class_id,
+        teacher_id=payload.teacher_id, subject_id=payload.subject_id, is_active=True)
+    if payload.term_id:
+        matches = matches.filter(or_(TeachingAssignment.term_id.is_(None), TeachingAssignment.term_id == payload.term_id))
+    if matches.first():
+        raise HTTPException(409, "This assignment already covers the selected period")
     item = TeachingAssignment(school_id=context.school_id, **payload.model_dump())
     db.add(item)
     db.commit()
@@ -329,6 +355,10 @@ def create_timetable_entry(
         raise HTTPException(404, "Teaching assignment not found in this school")
     if assignment.academic_year_id != year.id or (assignment.term_id and assignment.term_id != term.id):
         raise HTTPException(400, "Teaching assignment does not belong to this academic period")
+    db.query(AcademicTerm).filter_by(id=term.id).with_for_update().one()
+    conflicts = [TeachingAssignment.teacher_id == assignment.teacher_id, TeachingAssignment.class_id == assignment.class_id]
+    if payload.room and payload.room.strip():
+        conflicts.append(func.lower(func.trim(TimetableEntry.room)) == payload.room.strip().lower())
     overlap = (
         db.query(TimetableEntry)
         .join(TeachingAssignment, TeachingAssignment.id == TimetableEntry.teaching_assignment_id)
@@ -338,12 +368,12 @@ def create_timetable_entry(
             TimetableEntry.day_of_week == payload.day_of_week,
             TimetableEntry.start_time < payload.end_time,
             TimetableEntry.end_time > payload.start_time,
-            or_(TeachingAssignment.teacher_id == assignment.teacher_id, TeachingAssignment.class_id == assignment.class_id),
+            or_(*conflicts),
         )
         .first()
     )
     if overlap:
-        raise HTTPException(409, "Teacher or class already has a timetable entry in this time slot")
+        raise HTTPException(409, "Teacher, room or class already has a timetable entry in this time slot")
     item = TimetableEntry(school_id=context.school_id, **payload.model_dump())
     db.add(item)
     db.commit()
@@ -369,6 +399,34 @@ def list_timetable(
     return query.order_by(TimetableEntry.day_of_week.asc(), TimetableEntry.start_time.asc()).all()
 
 
+def assessment_teacher(db, context, assessment):
+    if context.is_platform_admin or context.role in ACADEMIC_MANAGERS:
+        return assessment.teacher_id
+    link = db.query(TeachingAssignment).join(Teacher).filter(
+        TeachingAssignment.school_id == context.school_id, Teacher.school_id == context.school_id,
+        TeachingAssignment.is_active.is_(True), Teacher.user_id == context.user_id,
+        TeachingAssignment.academic_year_id == assessment.academic_year_id,
+        TeachingAssignment.subject_id == assessment.subject_id,
+        TeachingAssignment.class_id == assessment.class_id,
+        or_(TeachingAssignment.term_id.is_(None), TeachingAssignment.term_id == assessment.term_id)
+    ).first()
+    if not link or assessment.teacher_id not in (None, link.teacher_id):
+        raise HTTPException(403, "An active teaching assignment for this class and subject is required")
+    return link.teacher_id
+
+
+def editable_assessment(db, context, assessment_id):
+    assessment = db.query(Assessment).filter_by(
+        id=assessment_id, school_id=context.school_id
+    ).with_for_update().first()
+    if assessment is None:
+        raise HTTPException(404, "Assessment not found in this school")
+    if (_year(db, context.school_id, assessment.academic_year_id).is_closed
+            or _term(db, context.school_id, assessment.term_id).is_closed):
+        raise HTTPException(409, "Academic period is closed")
+    return assessment
+
+
 @router.post("/assessments", response_model=AssessmentRead, status_code=201)
 def create_assessment(
     payload: AssessmentCreate,
@@ -385,7 +443,13 @@ def create_assessment(
     _school_subject(db, context.school_id, classroom, payload.subject_id)
     if payload.teacher_id:
         _teacher(db, context.school_id, payload.teacher_id)
-    item = Assessment(school_id=context.school_id, **payload.model_dump())
+    if not term.start_date <= payload.assessment_date <= term.end_date:
+        raise HTTPException(422, "Assessment date is outside the selected term")
+    if payload.is_published and not context.is_platform_admin and context.role not in ACADEMIC_MANAGERS:
+        raise HTTPException(403, "Only academic managers can publish results")
+    teacher_id = assessment_teacher(db, context, payload)
+    item = Assessment(school_id=context.school_id, teacher_id=teacher_id,
+                      **payload.model_dump(exclude={"teacher_id"}))
     db.add(item)
     db.commit()
     db.refresh(item)
@@ -417,9 +481,10 @@ def upsert_assessment_result(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_WRITERS)),
 ):
-    assessment = db.query(Assessment).filter(Assessment.id == assessment_id, Assessment.school_id == context.school_id).first()
-    if assessment is None:
-        raise HTTPException(404, "Assessment not found in this school")
+    assessment = editable_assessment(db, context, assessment_id)
+    assessment_teacher(db, context, assessment)
+    if payload.score is not None and (payload.is_absent or payload.is_excused):
+        raise HTTPException(422, "Remove the score for absent or excused learners")
     if assessment.is_locked:
         raise HTTPException(409, "Assessment results are locked")
     _enrolled(db, context.school_id, payload.student_id, assessment.class_id)
@@ -444,9 +509,7 @@ def publish_assessment(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS)),
 ):
-    assessment = db.query(Assessment).filter(Assessment.id == assessment_id, Assessment.school_id == context.school_id).first()
-    if assessment is None:
-        raise HTTPException(404, "Assessment not found in this school")
+    assessment = editable_assessment(db, context, assessment_id)
     assessment.is_published = True
     if lock:
         assessment.is_locked = True
@@ -486,7 +549,7 @@ def report_card(
     subjects: dict[str, dict] = {}
     for result, assessment, subject in rows:
         bucket = subjects.setdefault(str(subject.id), {"subject_id": str(subject.id), "subject": subject.name, "earned": Decimal("0"), "possible": Decimal("0"), "items": 0})
-        if result.score is not None and not result.is_absent:
+        if result.score is not None and not result.is_absent and not result.is_excused:
             weight = Decimal(str(assessment.weight))
             bucket["earned"] += (Decimal(str(result.score)) / Decimal(str(assessment.max_score))) * weight
             bucket["possible"] += weight

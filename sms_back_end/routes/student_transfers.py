@@ -28,6 +28,7 @@ from database.multi_tenant_school_management.models.academic_core import (
 )
 from database.multi_tenant_school_management.models.student_transfer import StudentTransfer, StudentTransferEvent
 from database.session import get_db, transfer_scope
+from routes.service.capacity import reserve_place
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/student-transfers", tags=["Student Transfers"])
@@ -485,6 +486,7 @@ def accept_transfer(
     if class_link is None:
         raise HTTPException(404, "Selected class is not enabled in the receiving school")
 
+    reserve_place(db, context.school_id, payload.class_id)
     transfer_scope(db, transfer=transfer.id, operation="accept")
     source_enrollment = db.query(StudentEnrollment).filter(
         StudentEnrollment.student_id == transfer.student_id,

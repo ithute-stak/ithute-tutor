@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import (
     Person,
-    SchoolClass,
     SchoolMembership,
     Student,
     StudentEnrollment,
@@ -22,9 +21,11 @@ from database.multi_tenant_school_management.schemas.student import (
     StudentRead,
 )
 from database.session import get_db
+from routes.service.capacity import reserve_place
 from routes.finance_management.service.payment_component.inner_components.get_student_statement import get_student_statement
 from routes.service.student_number import StudentAdmissionNumberService
 from utils.auth.password_hash_verify import hash_password
+from utils.school_date import school_today
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 DIRECTORY = ("school_admin", "principal", "vice_principal", "teacher", "class_teacher",
@@ -65,13 +66,6 @@ def _student_for_school(db: Session, student_id: UUID, school_id: UUID) -> Stude
     return _students_for_school(db, school_id).filter(Student.id == student_id).first()
 
 
-def _enabled_class(db: Session, school_id: UUID, class_id: UUID):
-    link = db.query(SchoolClass).filter(SchoolClass.school_id == school_id, SchoolClass.class_id == class_id).first()
-    if link is None:
-        raise HTTPException(404, "Class is not enabled in this school")
-    return link
-
-
 def _resolve_period(db: Session, school_id: UUID, start_date: date, year_id: UUID | None, term_id: UUID | None):
     year = None
     term = None
@@ -101,7 +95,6 @@ def _resolve_period(db: Session, school_id: UUID, start_date: date, year_id: UUI
 
 
 def _open_enrollment(db: Session, student_id: UUID, school_id: UUID, payload: EnrollmentCreate):
-    _enabled_class(db, school_id, payload.class_id)
     existing = db.query(StudentEnrollment).filter(
         StudentEnrollment.student_id == student_id,
         StudentEnrollment.school_id == school_id,
@@ -148,8 +141,8 @@ def create_student(
         raise HTTPException(409, "Active school changed. Refresh before registering a learner.")
     if db.query(User).filter(User.email == payload.user.email).first():
         raise HTTPException(409, "This email already has a Tutor identity; enrol the existing learner instead")
-    _enabled_class(db, context.school_id, payload.class_id)
 
+    reserve_place(db, context.school_id, payload.class_id)
     user_payload = payload.user.model_dump(exclude={"person", "password", "school_id", "role"})
     user = User(
         **user_payload,
@@ -174,7 +167,7 @@ def create_student(
     student = Student(id=user.id, admission_number=payload.admission_number, class_id=payload.class_id)
     db.add(student)
     db.flush()
-    _open_enrollment(db, student.id, context.school_id, EnrollmentCreate(class_id=payload.class_id))
+    _open_enrollment(db, student.id, context.school_id, EnrollmentCreate(class_id=payload.class_id, start_date=school_today(db, context.school_id)))
     db.commit()
     db.refresh(student)
     return student
@@ -193,6 +186,7 @@ def enroll_existing_learner(
     student = db.get(Student, student_id)
     if student is None:
         raise HTTPException(404, "Learner identity not found")
+    reserve_place(db, context.school_id, payload.class_id)
     enrollment = _open_enrollment(db, student.id, context.school_id, payload)
     membership = db.query(SchoolMembership).filter(
         SchoolMembership.user_id == student.id,

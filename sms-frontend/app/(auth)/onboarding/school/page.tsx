@@ -1,7 +1,6 @@
 "use client"
 
 import { FormEvent, useState } from "react"
-import { useRouter } from "next/navigation"
 import { Building2, Loader2, ShieldCheck } from "lucide-react"
 import { toast } from "sonner"
 
@@ -27,8 +26,8 @@ const SCHOOL_CATEGORIES = [
 ] as const
 
 export default function SchoolOnboardingPage() {
-  const router = useRouter()
   const [loading, setLoading] = useState(false)
+  const [created, remember] = useState<{id:string; name:string}>()
   const [form, setForm] = useState({
     name: "",
     category: "primary_school",
@@ -49,7 +48,7 @@ export default function SchoolOnboardingPage() {
     event.preventDefault()
     setLoading(true)
     try {
-      const school = await createSchoolWorkspace({
+      const school = created ?? await createSchoolWorkspace({
         name: form.name.trim(),
         category: form.category,
         school_code: form.school_code.trim() || null,
@@ -60,10 +59,10 @@ export default function SchoolOnboardingPage() {
         email: form.email.trim() || null,
         website: form.website.trim() || null,
       })
+      remember(school)
       await activateSchoolWorkspace(school.id)
       toast.success(`${school.name} workspace created`)
-      router.replace("/dashboard/school-profile")
-      router.refresh()
+      window.location.replace("/dashboard/setup")
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unable to create school workspace"
       toast.error(message)
@@ -109,6 +108,7 @@ export default function SchoolOnboardingPage() {
           </CardHeader>
           <CardContent>
             <form onSubmit={submit} className="grid gap-5 md:grid-cols-2">
+              <fieldset disabled={!!created} className="contents">
               <div className="grid gap-2 md:col-span-2">
                 <Label htmlFor="name">School name</Label>
                 <Input
@@ -213,9 +213,10 @@ export default function SchoolOnboardingPage() {
                 />
               </div>
 
+              </fieldset>
               <Button type="submit" className="h-11 md:col-span-2" disabled={loading}>
                 {loading && <Loader2 className="mr-2 size-4 animate-spin" />}
-                Create school workspace
+                {created ? "Retry opening "+created.name : "Create school workspace"}
               </Button>
             </form>
           </CardContent>
