@@ -1495,3 +1495,117 @@ def test_year_end_permissions_and_override():
     plan.decisions[0].destination = uuid4()
     with pytest.raises(HTTPException, match="this school"):
         end._review(data,plan)
+
+
+def test_school_intake_journey(workspace):
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database.session import get_db
+    from database.multi_tenant_school_management.models import (
+        Class, Grade, SchoolClass, StudentEnrollment, ParentStudent)
+    from routes import school_intake as intake, admissions
+    from utils.auth.tokens import get_current_user
+    from utils.auth.local_school import activate
+    db, user, (a,b), links = workspace
+    select_school(db,user,b)
+    b.is_registered=True
+    grade=Grade(name=uuid4().hex[:8])
+    db.add(grade)
+    db.flush()
+    room=Class(grade_id=grade.id,name="North")
+    db.add(room)
+    db.flush()
+    db.add(SchoolClass(school_id=b.id,class_id=room.id,capacity=1))
+    db.flush()
+    sid,other,grade_id,room_id=b.id,a.id,grade.id,room.id
+    connection=db.connection()
+    app=FastAPI()
+    app.include_router(intake.router)
+    app.include_router(admissions.router)
+
+    def session():
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as request_db:
+            yield request_db
+
+    app.dependency_overrides[get_db]=session
+    app.dependency_overrides[get_current_user]=lambda:user
+    admin={"X-School-ID":str(sid)}
+    with TestClient(app) as client:
+        public=f"/admissions/public/{sid}"
+        assert client.get(public).status_code==404
+        setup=dict(school_id=str(sid),enabled=True,checklist=["Birth record"],revision=0)
+        assert client.put("/admissions/intake",headers=admin,json=setup).status_code==200
+        assert client.put("/admissions/intake",headers=admin,json=setup).status_code==409
+        assert client.get(public).json()["grades"][0]["id"]==str(grade_id)
+        address=f"parent-{uuid4().hex}@example.org"
+        form=dict(applicant_first_name="Test",applicant_last_name="Learner",date_of_birth="2014-01-01",
+                  gender="female",nationality="Mosotho",guardian_name="Test Guardian",
+                  guardian_email=address,guardian_phone="50123456",desired_grade_id=str(grade_id),
+                  revision=1,consent=True)
+
+        def submit(data=b"%PDF-1.4 test"):
+            return client.post(public,data={"details":json.dumps(form)},files={"documents":("record.pdf",data)})
+        assert submit(b"bad").status_code==422
+        first=submit()
+        assert first.status_code==201,first.text
+        aid=first.json()["reference"]
+        assert submit().status_code==409
+        path=f"/admissions/file/{aid}"
+        doc=client.get(path,headers=admin).json()[0]
+        file=path+"/"+doc["id"]
+        assert client.get(file,headers={"X-School-ID":str(other)}).status_code==403
+        assert client.get(file,headers=admin).content.startswith(b"%PDF")
+        from database.session import bind_school
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as other_db:
+            bind_school(other_db, other)
+            assert other_db.scalar(text("SELECT count(*) FROM application_evidence")) == 0
+            assert other_db.scalar(text("SELECT count(*) FROM school_intakes")) == 0
+            assert other_db.scalar(text("SELECT count(*) FROM admission_applications")) == 0
+        def approve(ref):
+            return client.put(f"/admissions/applications/{ref}/decision",headers=admin,json={"status":"accepted"})
+        assert approve(aid).status_code==409
+        assert client.put(file,headers=admin,json={"status":"rejected","reason":"Unreadable"}).is_success
+        assert approve(aid).status_code==409
+        assert client.post(file,headers=admin,files={"document":("new.pdf",b"%PDF-1.4 new")}).is_success
+        assert client.put(file,headers=admin,json={"status":"verified"}).is_success
+        assert approve(aid).json()["status"]=="accepted"
+        url=f"/admissions/placement/{aid}"
+        confirm=dict(school_id=str(sid),verified_guardian=True)
+        assert client.post(url,headers=admin,json={**confirm,"class_id":str(uuid4())}).status_code==409
+        result=client.post(url,headers=admin,json=confirm)
+        assert result.status_code==200,result.text
+        assert result.json()["number"] and result.json()["status"]=="enrolled"
+        assert client.post(url,headers=admin,json=confirm).status_code==409
+        rotated=client.post(url+"/renew",headers=admin)
+        assert rotated.is_success and rotated.json()["setup"] != result.json()["setup"]
+        code=rotated.json()["setup"].split("invite=")[1]
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as guardian_db:
+            activate(guardian_db,address,code,"test password for intake only")
+        assert client.post(url+"/renew",headers=admin).status_code==409
+        assert db.query(ParentStudent).filter_by(school_id=sid).count()==1
+        assert db.query(StudentEnrollment).filter_by(school_id=sid,class_id=room_id).count()==1
+        form["applicant_first_name"]="Sibling"
+        second=submit().json()["reference"]
+        docs=f"/admissions/file/{second}"
+        fid=client.get(docs,headers=admin).json()[0]["id"]
+        assert client.put(docs+"/"+fid,headers=admin,json={"status":"verified"}).is_success
+        assert approve(second).json()["status"]=="waitlisted"
+        db.query(SchoolClass).filter_by(school_id=sid,class_id=room_id).update({"capacity":2})
+        assert approve(second).json()["status"]=="accepted"
+        sibling=client.post(f"/admissions/placement/{second}",headers=admin,json=confirm)
+        assert sibling.status_code==200 and sibling.json()["setup"] is None
+        assert db.query(ParentStudent).filter_by(school_id=sid).count()==2
+        from utils.auth.local_school import start, current, COOKIE
+        from routes.portal import my_portal
+        from fastapi import Response
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as login_db:
+            response=Response()
+            start(login_db,address,"test password for intake only",response)
+            cookie=response.headers["set-cookie"].split(";")[0]
+            assert cookie.startswith(COOKIE+"=")
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as portal_db:
+            visitor=Request({"type":"http","method":"GET","headers":[(b"cookie",cookie.encode())]})
+            guardian=current(visitor,portal_db)
+            family=select_school(portal_db,guardian,b)
+            assert family.role=="guardian" and len(my_portal(portal_db,family)["children"])==2

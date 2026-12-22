@@ -39,7 +39,8 @@ export const sidebarData = (user: UserAuthResponse | null): SidebarData => ({
             items: [
                 { title: "All Students", url: "/dashboard/students", icon: <UserIcon /> },
                 { title: "Applications", url: "/dashboard/admissions", icon: <UserPlusIcon /> },
-                { title: "Admissions & Transfers", url: "/dashboard/students/admissions", icon: <ClipboardCheckIcon /> },
+                { title: "Student admissions", url: "/dashboard/admissions", icon: <ClipboardCheckIcon /> },
+                { title: "School transfers", url: "/dashboard/students/admissions", icon: <ClipboardCheckIcon /> },
                 { title: "Attendance", url: "/dashboard/students/attendance", icon: <CalendarIcon /> },
                 { title: "Student Care & Records", url: "/dashboard/student-care", icon: <HeartPulseIcon /> },
             ],
