@@ -11,6 +11,7 @@ import {
   activateSchoolWorkspace,
   createSchoolWorkspace,
 } from "@/api/schools/workspace"
+import { SchoolCollections } from "@/provider/dataProvider"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 
 const SCHOOL_CATEGORIES = [
@@ -50,7 +51,7 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
     )
   }
 
-  if (workspace) return <>{children}</>
+  if (workspace) return <><SchoolCollections key={workspace.school.id} role={workspace.is_platform_admin ? "super_admin" : workspace.role}/>{children}</>
 
   if (memberships.length === 1) {
     return (
