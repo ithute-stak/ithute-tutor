@@ -84,8 +84,8 @@ def project_platform_owner(db: Session, claims: dict[str, Any]) -> User:
     user = db.query(User).filter(User.auth_user_id == subject).first()
     if user is None:
         user = db.query(User).filter(User.email == email).first()
-        if user is not None and getattr(user, "channel", None) == "local_school":
-            raise HTTPException(409, "A separate school account already uses this email")
+        if user is not None and getattr(user, "channel", None) in ("local_school", "local_platform"):
+            raise HTTPException(409, "A separate local account already uses this email")
         if user is not None and user.auth_user_id not in (None, subject):
             raise HTTPException(status_code=409, detail="system owner email is linked to another central identity")
 
