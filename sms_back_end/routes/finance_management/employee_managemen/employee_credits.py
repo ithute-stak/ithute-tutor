@@ -3,8 +3,10 @@ from sqlalchemy.orm import Session
 
 from database.employee_management.schemas.employee_management import EmployeeCreditResponse
 from database.session import get_db
+from utils.school_context import require_school_roles
 
 router = APIRouter(
+    dependencies=[Depends(require_school_roles("school_admin", "payroll_officer", "accountant"))],
     prefix="/employee-credits",
     tags=["Employee Credits"],
 )

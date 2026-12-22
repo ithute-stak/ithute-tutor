@@ -4,9 +4,11 @@ from sqlalchemy.orm import Session
 from database.employee_management.schemas.emaployee_payment import EmployeePaymentResponse
 from database.employee_management.schemas.employee_management import PayEmployeeRequest
 from database.session import get_db
+from utils.school_context import require_school_roles
 from routes.finance_management.employee_managemen.service.payment_allocation_service import EmployeePaymentService
 
 router = APIRouter(
+    dependencies=[Depends(require_school_roles("school_admin", "payroll_officer", "accountant"))],
     prefix="/employee-payments",
     tags=["Employee Payments"],
 )

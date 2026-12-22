@@ -66,63 +66,67 @@ EMPLOYEE_BACKFILLS = (
 )
 
 
-if __name__ == "__main__":
-    with engine.begin() as connection:
-        for statement in SCHEMA_STATEMENTS:
+def ensure_schema(connection):
+    for statement in SCHEMA_STATEMENTS:
+        connection.execute(text(statement))
+
+    rows = connection.execute(
+        text("SELECT id, school_id, role::text AS role FROM users WHERE school_id IS NOT NULL")
+    ).mappings()
+    for row in rows:
+        connection.execute(
+            text(
+                """
+                INSERT INTO school_memberships
+                    (id, user_id, school_id, role, title, is_active, is_default)
+                VALUES
+                    (:id, :user_id, :school_id, :role, :title, TRUE, TRUE)
+                ON CONFLICT (user_id, school_id) DO NOTHING
+                """
+            ),
+            {
+                "id": uuid.uuid4(),
+                "user_id": row["id"],
+                "school_id": row["school_id"],
+                "role": row["role"],
+                "title": "Migrated school membership",
+            },
+        )
+
+    for table_name, statement in EMPLOYEE_BACKFILLS:
+        exists = connection.execute(
+            text("SELECT to_regclass(:table_name) IS NOT NULL"),
+            {"table_name": table_name},
+        ).scalar()
+        if exists:
             connection.execute(text(statement))
 
-        rows = connection.execute(
-            text("SELECT id, school_id, role::text AS role FROM users WHERE school_id IS NOT NULL")
-        ).mappings()
-        for row in rows:
-            connection.execute(
-                text(
-                    """
-                    INSERT INTO school_memberships
-                        (id, user_id, school_id, role, title, is_active, is_default)
-                    VALUES
-                        (:id, :user_id, :school_id, :role, :title, TRUE, TRUE)
-                    ON CONFLICT (user_id, school_id) DO NOTHING
-                    """
-                ),
-                {
-                    "id": uuid.uuid4(),
-                    "user_id": row["id"],
-                    "school_id": row["school_id"],
-                    "role": row["role"],
-                    "title": "Migrated school membership",
-                },
-            )
-
-        for table_name, statement in EMPLOYEE_BACKFILLS:
-            exists = connection.execute(
-                text("SELECT to_regclass(:table_name) IS NOT NULL"),
-                {"table_name": table_name},
-            ).scalar()
-            if exists:
-                connection.execute(text(statement))
-
-        enrollment_table_exists = connection.execute(
-            text("SELECT to_regclass('student_enrollments') IS NOT NULL")
-        ).scalar()
-        if enrollment_table_exists:
-            connection.execute(
-                text(
-                    """
-                    WITH unambiguous AS (
-                        SELECT student_id, (array_agg(DISTINCT school_id))[1] AS school_id
-                        FROM student_enrollments
-                        WHERE school_id IS NOT NULL
-                        GROUP BY student_id
-                        HAVING COUNT(DISTINCT school_id) = 1
-                    )
-                    UPDATE fee_payments p
-                    SET school_id = u.school_id
-                    FROM unambiguous u
-                    WHERE p.student_id = u.student_id
-                      AND p.school_id IS NULL
-                    """
+    enrollment_table_exists = connection.execute(
+        text("SELECT to_regclass('student_enrollments') IS NOT NULL")
+    ).scalar()
+    if enrollment_table_exists:
+        connection.execute(
+            text(
+                """
+                WITH unambiguous AS (
+                    SELECT student_id, (array_agg(DISTINCT school_id))[1] AS school_id
+                    FROM student_enrollments
+                    WHERE school_id IS NOT NULL
+                    GROUP BY student_id
+                    HAVING COUNT(DISTINCT school_id) = 1
                 )
+                UPDATE fee_payments p
+                SET school_id = u.school_id
+                FROM unambiguous u
+                WHERE p.student_id = u.student_id
+                  AND p.school_id IS NULL
+                """
             )
+        )
 
     print("Tutor central-auth and school-workspace schema is ready.")
+
+
+if __name__ == "__main__":
+    with engine.begin() as connection:
+        ensure_schema(connection)

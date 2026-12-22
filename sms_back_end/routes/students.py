@@ -27,6 +27,9 @@ from routes.service.student_number import StudentAdmissionNumberService
 from utils.auth.password_hash_verify import hash_password
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
+DIRECTORY = ("school_admin", "principal", "vice_principal", "teacher", "class_teacher",
+             "registrar", "admissions_officer", "bursar", "cashier", "accountant")
+
 router = APIRouter(prefix="/students", tags=["Students"])
 
 STUDENT_MANAGERS = ("school_admin", "principal", "vice_principal", "registrar", "admissions_officer")
@@ -126,7 +129,7 @@ def _open_enrollment(db: Session, student_id: UUID, school_id: UUID, payload: En
 @router.get("/generate-admission-number", response_model=StudentAdmissionNumberResponse)
 def generate_student_admission_number(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*DIRECTORY)),
 ):
     try:
         admission_number = StudentAdmissionNumberService.generate_admission_number(db=db)
@@ -181,6 +184,9 @@ def enroll_existing_learner(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*STUDENT_MANAGERS)),
 ):
+    prior = db.query(StudentEnrollment).filter_by(student_id=student_id, school_id=context.school_id).first()
+    if prior is None:
+        raise HTTPException(404, "Use a verified transfer for a learner from another school")
     student = db.get(Student, student_id)
     if student is None:
         raise HTTPException(404, "Learner identity not found")
@@ -236,7 +242,7 @@ def close_student_enrollment(
 def enrollment_history(
     student_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*DIRECTORY)),
 ):
     # Schools see only their own historical relationship with the learner.
     return db.query(StudentEnrollment).filter(
@@ -248,7 +254,7 @@ def enrollment_history(
 @router.get("/", response_model=list[StudentRead])
 def read_students(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*DIRECTORY)),
 ):
     return _students_for_school(db, context.school_id).all()
 
@@ -257,7 +263,7 @@ def read_students(
 def get_student(
     student_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*DIRECTORY)),
 ):
     student = _student_for_school(db, student_id, context.school_id)
     if not student:
@@ -285,9 +291,10 @@ def delete_student(
 def student_statement(
     student_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles(*DIRECTORY)),
 ):
     student = _student_for_school(db, student_id, context.school_id)
     if not student:
         raise HTTPException(404, "Student not found in this school")
+    require_school_roles("school_admin", "principal", "vice_principal", "cashier", "bursar", "accountant")(context)
     return get_student_statement(db=db, student_id=str(student_id))

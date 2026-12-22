@@ -167,6 +167,8 @@ def update_school(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    if data.model_fields_set & {"is_active", "is_registered"}:
+        raise HTTPException(409, "Use the audited platform status action")
     try:
         return school_service.update_school_service(db, school_id, data, user)
     except PermissionError as exc:

@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import Notification, User
@@ -22,7 +22,7 @@ def _visible_notifications(db: Session, current_user: User, context: SchoolConte
     return query.filter(
         or_(
             Notification.user_id == current_user.id,
-            Notification.channel == current_user.channel,
+            and_(Notification.user_id.is_(None), Notification.channel == current_user.channel),
         )
     )
 

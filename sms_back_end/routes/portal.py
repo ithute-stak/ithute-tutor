@@ -49,10 +49,10 @@ def _student_snapshot(db: Session, context: SchoolContext, student_id):
 
 @router.get("/me")
 def my_portal(db: Session = Depends(get_db), context: SchoolContext = Depends(get_school_context)):
-    if context.role == "student":
+    if context.role in {"student", "prefect"}:
         return {"portal": "student", **_student_snapshot(db, context, context.user_id)}
 
-    if context.role == "parent":
+    if context.role in {"parent", "guardian"}:
         links = db.query(ParentStudent).filter(ParentStudent.parent_id == context.user_id).all()
         return {
             "portal": "parent",

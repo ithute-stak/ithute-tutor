@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
-from database.session import get_db
+from database.session import get_db, bind_actor
 from utils.central_auth import require_central_claims, resolve_tutor_user
 
 
@@ -21,7 +21,9 @@ def get_current_user(
     importing this module must never require local JWT key material.
     """
     claims = require_central_claims(request)
-    return resolve_tutor_user(db, claims)
+    user = resolve_tutor_user(db, claims)
+    bind_actor(db, user.id)
+    return user
 
 
 def authenticate_user(user):

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import School, SchoolMembership, User
 from database.multi_tenant_school_management.schemas.school import SchoolCreate, SchoolUpdate
+from database.session import _apply_school
 from routes.service.crud import school as school_crud
 
 
@@ -49,6 +50,8 @@ def create_school_service(db: Session, data: SchoolCreate, user: User):
         is_active=True,
         is_default=existing_memberships == 0,
     )
+    # Only the backend-generated ID is used for the initial administrator.
+    _apply_school(db.connection(), school.id)
     db.add(membership)
 
     # Compatibility bridge for older modules while they are migrated to the

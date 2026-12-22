@@ -51,9 +51,12 @@ jobs:
           engine = create_engine(os.environ["DATABASE_URL"], isolation_level="AUTOCOMMIT")
           with engine.connect() as conn:
               conn.exec_driver_sql("CREATE DATABASE tutor_school_test")
+              conn.exec_driver_sql("CREATE ROLE school_runtime LOGIN PASSWORD 'ci_only_runtime' NOSUPERUSER NOBYPASSRLS")
           PY
           export DATABASE_URL="$TUTOR_TEST_DATABASE_URL"
           unset RESEARCH_TEST_DATABASE_URL
           ./docker-entrypoint.sh true
-          ./docker-entrypoint.sh python -c 'import main; from utils.startup_seed import run_startup_seed; run_startup_seed()'
+          TUTOR_MIGRATION_DATABASE_URL="$DATABASE_URL" TUTOR_RUNTIME_ROLE=school_runtime \
+            DATABASE_URL=postgresql+psycopg2://school_runtime:ci_only_runtime@127.0.0.1:5432/tutor_school_test \
+            ./docker-entrypoint.sh python -c 'import main; from utils.startup_seed import run_startup_seed; run_startup_seed()'
           python -m pytest -q tests --ignore=tests/test_market_research_postgres.py

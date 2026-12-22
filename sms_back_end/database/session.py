@@ -32,8 +32,38 @@ def _apply_school(connection, school_id):
 def _restore_school(session, transaction, connection):
     # A handler can commit and refresh in the same request. Each new
     # transaction needs its own setting, including on pooled connections.
-    if not transaction.nested and "school_id" in session.info:
-        _apply_school(connection, session.info["school_id"])
+    if not transaction.nested:
+        if "actor" in session.info:
+            _setting(connection, "actor", session.info["actor"])
+        if "school_id" in session.info:
+            _apply_school(connection, session.info["school_id"])
+
+
+def _setting(connection, key, value):
+    if connection.dialect.name == "postgresql":
+        connection.execute(text("SELECT set_config(:key, :value, true)"),
+                           {"key": "app.tutor_" + key, "value": str(value)})
+
+
+def bind_actor(session, user_id):
+    if session.info.get("actor", user_id) != user_id:
+        raise RuntimeError("Cannot change authenticated actor in a request")
+    connection = session.connection()
+    if connection.dialect.name == "postgresql" and "actor" not in session.info:
+        privileged = connection.scalar(text(
+            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user"))
+        if privileged:
+            from fastapi import HTTPException
+            raise HTTPException(503, "Tutor requires a runtime database role subject to row security")
+    _setting(connection, "actor", user_id)
+    session.info["actor"] = user_id
+
+
+def transfer_scope(session, **values):
+    # A transfer grant never survives commit or rollback.
+    for key, value in values.items():
+        _setting(session.connection(), key, value)
+
 
 
 def bind_school(session, school_id):

@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, AliasChoices
 from sqlalchemy import Numeric
 
 
@@ -13,7 +13,7 @@ from sqlalchemy import Numeric
 # =========================================
 
 class CreateFeePayment(BaseModel):
-    amount_paid: float
+    amount_paid: float = Field(gt=0, allow_inf_nan=False)
     student_id: UUID
     payment_method:str
     reference: str
@@ -22,7 +22,7 @@ class CreateFeePayment(BaseModel):
 
 class FeePaymentBase(BaseModel):
  
-    amount_paid: float
+    amount_paid: float = Field(gt=0, allow_inf_nan=False)
 
     student_id: UUID
 
@@ -49,7 +49,7 @@ class FeePaymentCreate(
 
 class FeePaymentUpdate(BaseModel):
 
-    amount: Optional[float] = None
+    amount: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
 
     payment_method: Optional[str] = None
 
@@ -66,7 +66,7 @@ class FeePaymentResponse(
 
     id: UUID
 
-    paid_at: datetime
+    paid_at: datetime = Field(validation_alias=AliasChoices("paid_at", "created_at"))
 
     created_at: datetime
 

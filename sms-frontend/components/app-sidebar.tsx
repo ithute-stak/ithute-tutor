@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { NavMain } from "@/components/nav-main"
+import { ShieldCheck } from "lucide-react"
 import { NavSecondary } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
 import {
@@ -22,6 +23,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { user } = useAppSelector((state) => state.auth);
   const { workspace } = useSchoolWorkspace();
   const data = sidebarData(user)
+  if (workspace?.role === "school_admin" || workspace?.is_platform_admin) {
+    data.navMain.unshift({title: "Staff access", url: "/dashboard/access", icon: <ShieldCheck />})
+  }
+  if (user?.role === "super_admin") {
+    data.navMain.unshift({title: "School directory", url: "/platform", icon: <ShieldCheck />})
+  }
   const schoolName = workspace?.school.name ?? "!thute Tutor"
   const schoolInitial = schoolName.slice(0, 1).toUpperCase()
 

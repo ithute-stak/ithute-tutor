@@ -52,7 +52,7 @@ def generate_employee_payroll(
 @router.get("/", response_model=list[EmployeePayrollResponse])
 def get_all_payrolls(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles("school_admin", "principal", "payroll_officer", "accountant", "hr_manager")),
 ):
     return (
         _school_payroll_query(db, context.school_id)
@@ -65,7 +65,7 @@ def get_all_payrolls(
 def get_employee_payrolls(
     employee_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles("school_admin", "principal", "payroll_officer", "accountant", "hr_manager")),
 ):
     employee = (
         db.query(Employee)

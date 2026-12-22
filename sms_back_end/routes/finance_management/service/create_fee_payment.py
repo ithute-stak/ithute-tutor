@@ -18,7 +18,7 @@ from routes.finance_management.service.payment_component.create_quarterly_paymen
 from routes.finance_management.service.payment_component.generate_payment_number import generate_receipt_number
 from routes.finance_management.service.payment_component.inner_components.reciept_creator import \
     build_payment_receipt_pdf
-from sqlalchemy.exc import IntegrityError
+
 
 from routes.service.notifications import create_notification
 from ws.broadcasting.stundent_payment import student_payment_socket
@@ -38,7 +38,7 @@ async def create_student_payment_nit(db: Session, payLoad):
     # =====================================================
     fee_config = (
         db.query(SchoolFeeConfiguration)
-        .filter(SchoolFeeConfiguration.school_id == student.user.school_id)
+        .filter(SchoolFeeConfiguration.school_id == db.info["school_id"])
         .first()
     )
 
@@ -85,6 +85,7 @@ async def create_student_payment_nit(db: Session, payLoad):
     # 6. CREATE PAYMENT RECORD
     # =====================================================
     payment = FeePayment(
+        school_id=db.info["school_id"],
         student_id=student.id,
         amount_paid=payment_amount,
         payment_method=payLoad.payment_method or "cash",
@@ -92,20 +93,8 @@ async def create_student_payment_nit(db: Session, payLoad):
         payment_number=generate_receipt_number(db)
     )
 
-    for _ in range(5):
-        payment.payment_number = generate_receipt_number(db)
-
-        try:
-            db.add(payment)
-            db.flush()
-            break
-        except IntegrityError:
-            db.rollback()
-    else:
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to generate unique payment number",
-        )
+    db.add(payment)
+    db.flush()
 
     # =====================================================
     # 7. GET UNPAID INVOICES
@@ -113,6 +102,7 @@ async def create_student_payment_nit(db: Session, payLoad):
     invoices = (
         db.query(FeeInvoice)
         .filter(
+            FeeInvoice.school_id == db.info["school_id"],
             FeeInvoice.student_id == student.id,
             FeeInvoice.fee_plan_id == fee_plan.id,
             FeeInvoice.balance > 0
@@ -127,7 +117,9 @@ async def create_student_payment_nit(db: Session, payLoad):
     # =====================================================
     credit_rows = (
         db.query(StudentCredit)
+        .join(FeePayment, StudentCredit.source_payment_id == FeePayment.id)
         .filter(
+            FeePayment.school_id == db.info["school_id"],
             StudentCredit.student_id == student.id,
             StudentCredit.amount > 0
         )

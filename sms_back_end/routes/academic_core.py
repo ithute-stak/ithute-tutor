@@ -18,6 +18,7 @@ from database.multi_tenant_school_management.models.academic_core import (
 )
 from database.multi_tenant_school_management.models import (
     Class,
+    ParentStudent,
     SchoolClass,
     SchoolGradeSubject,
     Student,
@@ -404,7 +405,7 @@ def list_assessments(
     for column, value in ((Assessment.term_id, term_id), (Assessment.class_id, class_id), (Assessment.subject_id, subject_id)):
         if value:
             query = query.filter(column == value)
-    if published_only:
+    if published_only or (not context.is_platform_admin and context.role not in ACADEMIC_WRITERS):
         query = query.filter(Assessment.is_published.is_(True))
     return query.order_by(Assessment.assessment_date.desc()).all()
 
@@ -461,6 +462,12 @@ def report_card(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(get_school_context),
 ):
+    if not context.is_platform_admin and context.role not in ACADEMIC_WRITERS:
+        own = context.role in {"student", "prefect"} and context.user_id == student_id
+        linked = context.role in {"parent", "guardian"} and db.query(ParentStudent).filter_by(
+            student_id=student_id, parent_id=context.user_id).first()
+        if not own and not linked:
+            raise HTTPException(403, "Report card access denied")
     term = _term(db, context.school_id, term_id)
     enrollment = _enrolled(db, context.school_id, student_id)
     student = db.get(Student, student_id)

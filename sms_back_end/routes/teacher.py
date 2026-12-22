@@ -86,7 +86,7 @@ async def create_teacher(
 @router.get("/", response_model=List[TeacherRead])
 def read_teachers(
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles("school_admin", "principal", "vice_principal", "hr_manager", "registrar", "teacher", "class_teacher")),
 ):
     return db.query(Teacher).filter(Teacher.school_id == context.school_id).all()
 
@@ -95,7 +95,7 @@ def read_teachers(
 def get_teacher(
     teacher_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(require_school_roles("school_admin", "principal", "vice_principal", "hr_manager", "registrar", "teacher", "class_teacher")),
 ):
     teacher = (
         db.query(Teacher)

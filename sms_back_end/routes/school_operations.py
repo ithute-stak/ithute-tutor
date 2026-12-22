@@ -14,11 +14,15 @@ from database.multi_tenant_school_management.models.tutor_completion import (
     TransportAssignment,
     TransportRoute,
 )
+from database.multi_tenant_school_management.models import StudentEnrollment
 from database.session import get_db
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/operations", tags=["School Operations"])
-MANAGERS = ("school_admin", "principal", "vice_principal", "registrar", "librarian", "transport_manager", "asset_manager")
+MANAGERS = ("school_admin", "principal", "vice_principal", "registrar")
+LIBRARY = (*MANAGERS, "librarian")
+TRANSPORT = (*MANAGERS, "transport_manager")
+INVENTORY = (*MANAGERS, "procurement_officer", "store_keeper")
 
 
 class CalendarCreate(BaseModel):
@@ -84,13 +88,15 @@ def books(db: Session = Depends(get_db), context: SchoolContext = Depends(get_sc
 
 
 @router.post("/library/books")
-def add_book(payload: BookCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def add_book(payload: BookCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*LIBRARY))):
     book = LibraryBook(school_id=context.school_id, copies_available=payload.copies_total, **payload.model_dump())
     db.add(book); db.commit(); db.refresh(book); return book
 
 
 @router.post("/library/loans")
-def borrow_book(payload: LoanCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def borrow_book(payload: LoanCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*LIBRARY))):
+    if not db.query(StudentEnrollment).filter_by(student_id=payload.student_id, school_id=context.school_id, is_current=True).first():
+        raise HTTPException(404, "Student not enrolled in this school")
     book = db.query(LibraryBook).filter(LibraryBook.id == payload.book_id, LibraryBook.school_id == context.school_id).with_for_update().first()
     if not book or book.copies_available <= 0:
         raise HTTPException(status_code=409, detail="book is not available")
@@ -106,7 +112,7 @@ def borrow_book(payload: LoanCreate, db: Session = Depends(get_db), context: Sch
 
 
 @router.put("/library/loans/{loan_id}/return")
-def return_book(loan_id: UUID, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def return_book(loan_id: UUID, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*LIBRARY))):
     loan = db.query(LibraryLoan).filter(LibraryLoan.id == loan_id, LibraryLoan.school_id == context.school_id).with_for_update().first()
     if not loan:
         raise HTTPException(status_code=404, detail="loan not found")
@@ -125,23 +131,27 @@ def routes(db: Session = Depends(get_db), context: SchoolContext = Depends(get_s
 
 
 @router.post("/transport/routes")
-def add_route(payload: RouteCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def add_route(payload: RouteCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*TRANSPORT))):
     route = TransportRoute(school_id=context.school_id, **payload.model_dump())
     db.add(route); db.commit(); db.refresh(route); return route
 
 
 @router.post("/transport/assignments")
-def assign_transport(payload: TransportAssign, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def assign_transport(payload: TransportAssign, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*TRANSPORT))):
+    if not db.query(StudentEnrollment).filter_by(student_id=payload.student_id, school_id=context.school_id, is_current=True).first():
+        raise HTTPException(404, "Student not enrolled in this school")
+    if not db.query(TransportRoute).filter_by(id=payload.route_id, school_id=context.school_id, is_active=True).first():
+        raise HTTPException(404, "Transport route not found")
     item = TransportAssignment(school_id=context.school_id, **payload.model_dump())
     db.add(item); db.commit(); db.refresh(item); return item
 
 
 @router.get("/assets")
-def assets(db: Session = Depends(get_db), context: SchoolContext = Depends(get_school_context)):
+def assets(db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*INVENTORY))):
     return db.query(InventoryAsset).filter(InventoryAsset.school_id == context.school_id).order_by(InventoryAsset.name.asc()).all()
 
 
 @router.post("/assets")
-def add_asset(payload: AssetCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*MANAGERS))):
+def add_asset(payload: AssetCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*INVENTORY))):
     asset = InventoryAsset(school_id=context.school_id, **payload.model_dump())
     db.add(asset); db.commit(); db.refresh(asset); return asset

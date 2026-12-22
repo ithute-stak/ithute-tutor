@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from database.config.config import settings
 from database.multi_tenant_school_management.models import School, SchoolMembership, User
 from database.multi_tenant_school_management.schemas.user import UserLogin, UserRead, UserUpdate
-from database.session import get_db
+from database.session import get_db, bind_actor
 from utils.auth.password_hash_verify import hash_password, verify_password
 from utils.auth.tokens import authenticate_user, get_current_user
 from utils.central_auth import (
@@ -210,8 +210,9 @@ def oidc_callback(
     if linked_user is None:
         destination = "/login?link_required=1"
     elif claims.get("is_platform_admin") is True:
-        destination = "/dashboard"
+        destination = "/platform"
     else:
+        bind_actor(db, linked_user.id)
         has_membership = (
             db.query(SchoolMembership)
             .join(School, School.id == SchoolMembership.school_id)
@@ -425,6 +426,10 @@ def get_user(
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.id != current_user.id and not (context.is_platform_admin or context.role in {
+        "school_admin", "principal", "hr_manager", "system_administrator"
+    }):
+        raise HTTPException(403, "Access limited to your profile")
     if user.id != current_user.id and not _user_belongs_to_school(db, user, context.school_id):
         raise HTTPException(status_code=404, detail="User not found in this school")
     return user
@@ -443,6 +448,8 @@ def update_user(
     if user is None or not _user_belongs_to_school(db, user, context.school_id):
         raise HTTPException(status_code=404, detail="User not found in this school")
 
+    if not context.is_platform_admin and user.id != context.user_id:
+        raise HTTPException(403, "Only the account holder can edit shared identity details")
     update_data = payload.model_dump(exclude_unset=True)
     if "password" in update_data:
         if not settings.LEGACY_AUTH_ENABLED:
@@ -473,8 +480,14 @@ def remove_user_from_school(
     if user.id == context.user_id and not context.is_platform_admin:
         raise HTTPException(status_code=400, detail="You cannot remove your own active school membership")
 
+    from routes.workspace_access import lock_admins, guard_admin, record
+    lock_admins(db, context.school_id)
     membership = _membership_for_school(db, user.id, context.school_id)
     if membership is not None:
+        if membership.role == "school_admin" and not context.is_platform_admin and context.role != "school_admin":
+            raise HTTPException(403, "School administrator required")
+        guard_admin(db, membership)
+        record(db, context.school_id, context.user_id, "staff.removed", {"role": membership.role}, user.id)
         membership.is_active = False
         membership.is_default = False
 

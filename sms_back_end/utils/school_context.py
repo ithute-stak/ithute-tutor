@@ -5,7 +5,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import School, SchoolMembership, User
-from database.session import bind_school, get_db
+from database.session import bind_actor, bind_school, get_db
 from utils.auth.tokens import get_current_user
 from utils.convex import current_school_id
 
@@ -57,6 +57,7 @@ async def get_school_context(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> SchoolContext:
+    bind_actor(db, user.id)
     selected = _selected_school_id(request)
     is_platform_admin = str(user.role) == "super_admin" or getattr(user.role, "value", None) == "super_admin"
 
@@ -121,7 +122,7 @@ def require_school_roles(*allowed_roles: str):
     allowed = set(allowed_roles)
 
     def dependency(context: SchoolContext = Depends(get_school_context)) -> SchoolContext:
-        if context.is_platform_admin or context.role in allowed:
+        if context.is_platform_admin or (context.role != "super_admin" and context.role in allowed):
             return context
         raise HTTPException(status_code=403, detail="insufficient permission in this school workspace")
 

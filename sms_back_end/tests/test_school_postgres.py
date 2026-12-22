@@ -28,7 +28,6 @@ def workspace():
             conn.execute(text(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS"))
             conn.execute(text(f"GRANT USAGE ON SCHEMA public TO {role}"))
             conn.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}"))
-            conn.execute(text(f"SET LOCAL ROLE {role}"))
             with SessionLocal(bind=conn, join_transaction_mode="create_savepoint") as db:
                 schools = [School(name=str(uuid4()), category="primary_school") for _ in range(2)]
                 db.add_all(schools)
@@ -41,6 +40,9 @@ def workspace():
                          for s, r in zip(schools, ("teacher", "school_admin"))]
                 db.add_all(links)
                 db.flush()
+                conn.execute(text(f"SET LOCAL ROLE {role}"))
+                from database.session import bind_actor
+                bind_actor(db, user.id)
                 yield db, user, schools, links
         finally:
             tx.rollback()
@@ -55,6 +57,7 @@ def select_school(db, user, school=None):
 
 def test_inactive_membership_cannot_use_profile_default(workspace):
     db, user, (a, b), links = workspace
+    db.execute(text("SELECT set_config('app.tutor_school_id', :school, true)"), {"school": str(a.id)})
     links[0].is_active = False
     db.flush()
     with pytest.raises(HTTPException) as denied:
@@ -157,6 +160,7 @@ def test_school_register_permissions(workspace, path, role, expected):
     from utils.auth.tokens import get_current_user
 
     db, user, (a, b), links = workspace
+    db.execute(text("SELECT set_config('app.tutor_school_id', :school, true)"), {"school": str(a.id)})
     links[0].role = role
     db.flush()
     app = FastAPI()
@@ -184,9 +188,16 @@ def test_independent_school_onboarding_and_suspension(workspace):
     a, b = [create_school_service(db, SchoolCreate(name=f"School {uuid4()}",
                                                    category="primary_school"), owner)
             for owner in owners]
+    from database.session import bind_actor
+    def as_owner(owner):
+        db.info.pop("actor", None)
+        bind_actor(db, owner.id)
+    as_owner(owners[0])
     assert get_schools_service(db, owners[0]) == [a]
+    as_owner(owners[1])
     assert get_schools_service(db, owners[1]) == [b]
     assert not a.is_registered and not b.is_registered
+    as_owner(owners[0])
     with pytest.raises(PermissionError):
         update_school_service(db, b.id, SchoolUpdate(name="Wrong school"), owners[0])
     with pytest.raises(PermissionError):
@@ -196,4 +207,208 @@ def test_independent_school_onboarding_and_suspension(workspace):
     with pytest.raises(HTTPException) as denied:
         select_school(db, owners[0])
     assert denied.value.status_code == 403
+    as_owner(owners[1])
     assert select_school(db, owners[1], b).role == "school_admin"
+
+
+def test_real_transfer_preserves_finance_and_attendance(workspace):
+    from datetime import date
+    from uuid import UUID
+    from database.multi_tenant_school_management.models import (
+        Class, Grade, SchoolClass, Student, StudentAttendance, StudentEnrollment, FeePayment, Person,
+    )
+    from database.session import bind_school
+    from routes import student_transfers as transfers
+    from utils.school_context import SchoolContext
+
+    db, user, (a, b), _ = workspace
+    source, destination, actor = a.id, b.id, user.id
+    bind_school(db, source)
+    user_id = uuid4()
+    db.add(User(id=user_id, username="Learner", email=f"{user_id}@example.org",
+                role="student", school_id=source))
+    db.flush()
+    db.add(SchoolMembership(school_id=source, user_id=user_id, role="student"))
+    db.flush()
+    db.add(Person(id=user_id, first_name="Test", last_name="Learner", gender="female",
+                  date_of_birth=date(2010, 1, 1), nationality="Mosotho"))
+    db.add(Student(id=user_id, admission_number=uuid4().hex[:10]))
+    grade = Grade(name=uuid4().hex[:10])
+    db.add(grade)
+    db.flush()
+    classroom = Class(name=uuid4().hex[:10], grade_id=grade.id)
+    db.add(classroom)
+    db.flush()
+    class_id = classroom.id
+    db.add(StudentEnrollment(school_id=source, student_id=user_id, start_date=date.today()))
+    db.add(StudentAttendance(school_id=source, student_id=user_id, attendance_date=date.today()))
+    db.add(FeePayment(school_id=source, student_id=user_id, amount_paid=100,
+                      payment_number=uuid4().hex[:14]))
+    db.flush()
+    issuing = SchoolContext(source, "registrar", actor)
+    release = transfers.issue_transfer_code(user_id, transfers.TransferIssue(
+        consent_confirmed=True, transfer_reason="Relocation"), db, issuing)
+    transfer_id = UUID(release["transfer_id"])
+    connection = db.get_bind()
+    db.close()
+    with SessionLocal(bind=connection, join_transaction_mode="create_savepoint") as receiving:
+        bind_school(receiving, destination)
+        ctx = SchoolContext(destination, "school_admin", actor)
+        receiving.add(SchoolClass(school_id=destination, class_id=class_id, capacity=30))
+        receiving.flush()
+        assert receiving.get(Student, user_id) is None
+        assert receiving.get(Person, user_id) is None
+        assert receiving.query(StudentAttendance).count() == 0
+        assert receiving.query(FeePayment).count() == 0
+        transfers.claim_transfer(transfers.TransferClaim(code=release["code"]), receiving, ctx)
+        packet = transfers.review_transfer_packet(transfer_id, receiving, ctx)
+        assert packet["attendance_summary"]["records_reviewed"] == 1
+        assert receiving.query(FeePayment).count() == 0
+        transfers.accept_transfer(transfer_id, transfers.TransferAccept(
+            class_id=class_id, records_verified=True), receiving, ctx)
+        assert receiving.query(StudentEnrollment).filter_by(is_current=True).one().school_id == destination
+        assert receiving.query(FeePayment).count() == 0
+        records = transfers.transferred_learner_records(transfer_id, receiving, ctx)
+        assert records["attendance"][0]["school_id"] == str(source)
+        assert receiving.query(FeePayment).count() == 0
+    with SessionLocal(bind=connection, join_transaction_mode="create_savepoint") as original:
+        bind_school(original, source)
+        assert original.query(FeePayment).one().amount_paid == 100
+        assert not original.query(StudentEnrollment).one().is_current
+        assert not original.query(SchoolMembership).filter_by(user_id=user_id).one().is_active
+
+
+def test_access_guardrails_and_audit(workspace):
+    from routes.workspace_access import AccessAction, change_access, directory, guard_admin
+    db, user, (a, b), links = workspace
+    ctx = select_school(db, user, b)
+    target = User(username="Staff", email=f"{uuid4()}@example.org", role="teacher", school_id=b.id)
+    db.add(target)
+    db.flush()
+    membership = SchoolMembership(user_id=target.id, school_id=b.id, role="teacher")
+    db.add(membership)
+    db.flush()
+    action = AccessAction(role="registrar", active=False, expected_active=True,
+                          expected_role="teacher", reason="Job change")
+    with pytest.raises(HTTPException, match="administrator"):
+        guard_admin(db, links[1])
+    with pytest.raises(HTTPException, match="Protected"):
+        change_access(links[1].id, action, db, ctx)
+    with pytest.raises(HTTPException, match="Membership not found"):
+        change_access(links[0].id, action, db, ctx)
+    with pytest.raises(HTTPException, match="Only school staff"):
+        change_access(membership.id, AccessAction(**{**action.model_dump(), "role":"super_admin"}), db, ctx)
+    assert change_access(membership.id, action, db, ctx)["active"] is False
+    with pytest.raises(HTTPException, match="Access changed"):
+        change_access(membership.id, action, db, ctx)
+    changes = directory(db, ctx)["history"]
+    assert len(changes) == 1 and changes[0]["subject_id"] == target.id
+    assert changes[0]["details"]["reason"] == "Job change"
+
+
+def test_platform_status_api_and_audit(workspace):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.workspace_access import router
+    from database.session import get_db
+    from utils.auth.tokens import get_current_user
+    db, user, (a, b), _ = workspace
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user
+    base = f"/platform/schools/{a.id}"
+    data = dict(active=False, verified=True, expected_active=True, expected_verified=False,
+                reason="Registration confirmed, pending opening")
+    with TestClient(app) as client:
+        assert client.get("/platform/schools").status_code == 403
+        assert client.patch(base, json=data).status_code == 403
+        user.role = "super_admin"
+        db.flush()
+        assert client.get("/platform/schools").status_code == 200
+        assert client.patch(base, json=data).json()["active"] is False
+        assert client.patch(base, json=data).status_code == 409
+        changes = client.get(base + "/history").json()
+        assert changes[0]["details"]["reason"] == data["reason"]
+        assert b.is_active
+
+
+def test_websocket_sends_only_to_authorized_workspace():
+    from unittest.mock import AsyncMock
+    from utils.convex import current_school_id
+    from utils.school_context import SchoolContext
+    from ws.connection_manager import ConnectionManager
+    manager = ConnectionManager()
+    a, b = uuid4(), uuid4()
+    allowed, other, unauthorized = AsyncMock(), AsyncMock(), AsyncMock()
+    for socket, school, role in [(allowed, a, "bursar"), (other, b, "bursar"), (unauthorized, a, "teacher")]:
+        asyncio.run(manager.connect(socket, SchoolContext(school, role, uuid4())))
+    token = current_school_id.set(str(a))
+    try:
+        asyncio.run(manager.broadcast({"event":"PAYMENT_COMPLETED", "channel":"finance", "data":{"student":"private"}}))
+    finally:
+        current_school_id.reset(token)
+    allowed.send_json.assert_awaited_once_with({"event":"PAYMENT_COMPLETED", "channel":"finance"})
+    other.send_json.assert_not_awaited()
+    unauthorized.send_json.assert_not_awaited()
+
+
+def test_private_materials_and_school_scoped_payroll(workspace):
+    from database.multi_tenant_school_management.models import LearningMaterial, Employee
+    from database.session import bind_school
+    db, user, (a, b), _ = workspace
+    source, other = a.id, b.id
+    bind_school(db, source)
+    db.add(Employee(school_id=source, employee_number=uuid4().hex[:10]))
+    db.add(LearningMaterial(school_id=source, body="Lesson content", title="Private"))
+    db.add(LearningMaterial(school_id=source, body="Lesson content", title="Shared", visibility="public", moderation_status="approved"))
+    db.commit()
+    assert db.query(Employee).count() == 1
+    conn = db.get_bind()
+    db.close()
+    with SessionLocal(bind=conn, join_transaction_mode="create_savepoint") as second:
+        bind_school(second, other)
+        assert second.query(Employee).count() == 0
+        assert second.query(LearningMaterial).one().title == "Shared"
+
+
+def test_no_unprotected_school_owned_tables(workspace):
+    db, *_ = workspace
+    # users.school_id is a legacy profile preference. Users, schools and the
+    # grade catalog are shared. Membership is the source of school permissions.
+    unprotected = db.scalars(text("""
+        SELECT c.relname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid
+        WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
+        AND a.attname IN ('school_id', 'source_school_id', 'destination_school_id')
+        AND c.relname <> 'users'
+        AND NOT (c.relforcerowsecurity AND row_security_active(c.oid))
+    """)).all()
+    assert unprotected == []
+    tables = db.scalars(text("""SELECT relname FROM pg_class
+        WHERE relnamespace='public'::regnamespace AND relforcerowsecurity""")).all()
+    assert {"persons", "students", "student_enrollments", "student_attendance",
+            "fee_payments", "fee_invoices", "employee_payrolls", "student_transfers",
+            "school_memberships", "tutor_access_log"}.issubset(tables)
+    for table in tables:
+        # Compile each policy on the restricted connection to detect circular policies.
+        db.execute(text('SELECT 1 FROM "' + table.replace('"', '""') + '" LIMIT 1'))
+
+
+def test_report_card_rejects_unrelated_learner(workspace):
+    from routes.academic_core import report_card
+    from utils.school_context import SchoolContext
+    db, user, (a, b), _ = workspace
+    with pytest.raises(HTTPException) as denied:
+        report_card(uuid4(), uuid4(), db, SchoolContext(a.id, "student", user.id))
+    assert denied.value.status_code == 403
+
+
+def test_database_rejects_cross_school_write_and_missing_context(workspace):
+    db, user, (a, b), _ = workspace
+    with pytest.raises(ProgrammingError), db.begin_nested():
+        db.execute(text("INSERT INTO employees (id,school_id,employee_number) VALUES (:id,:school,'fixture')"),
+                   {"id":uuid4(),"school":a.id})
+    select_school(db, user, a)
+    with pytest.raises(ProgrammingError), db.begin_nested():
+        db.execute(text("INSERT INTO employees (id,school_id,employee_number) VALUES (:id,:school,'other')"),
+                   {"id":uuid4(),"school":b.id})

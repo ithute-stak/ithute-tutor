@@ -135,3 +135,18 @@ def delete_payment(
     if not payment:
         raise HTTPException(status_code=404, detail="Payment not found")
     return {"message": "Payment deleted successfully"}
+
+
+
+@router.get("/{payment_id}/receipt")
+def receipt(payment_id: UUID, db: Session = Depends(get_db),
+            context: SchoolContext = Depends(require_school_roles(*READ_ROLES))):
+    from fastapi.responses import FileResponse
+    from routes.finance_management.service.payment_component.inner_components.reciept_creator import receipt_path
+
+    payment = _school_payment_query(db, context.school_id).filter_by(id=payment_id).first()
+    path = receipt_path(context.school_id, payment_id)
+    if not payment or not path.is_file():
+        raise HTTPException(404, "Receipt not found")
+    return FileResponse(path, media_type="application/pdf", filename=f"{payment_id}.pdf",
+                        headers={"Cache-Control": "private, no-store"})

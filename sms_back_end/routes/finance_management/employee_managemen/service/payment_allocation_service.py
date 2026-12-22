@@ -12,25 +12,8 @@ from database.multi_tenant_school_management.models import (
 
 
 def generate_employee_payment_number(db: Session):
-    year = datetime.now().year
-    prefix = f"EMP-PAY-{year}-"
-
-    last_payment = (
-        db.query(EmployeePayment)
-        .filter(EmployeePayment.payment_number.like(f"{prefix}%"))
-        .order_by(EmployeePayment.payment_number.desc())
-        .first()
-    )
-
-    if not last_payment:
-        next_number = 1
-    else:
-        last_sequence = int(
-            last_payment.payment_number.replace(prefix, "")
-        )
-        next_number = last_sequence + 1
-
-    return f"{prefix}{next_number:06d}"
+    from uuid import uuid4
+    return f"EMP-PAY-{datetime.now().year}-{uuid4().hex[:14]}"
 
 
 class EmployeePaymentService:

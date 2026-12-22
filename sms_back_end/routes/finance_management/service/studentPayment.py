@@ -1,6 +1,7 @@
 # services/student_fee_payment.py
 
 from uuid import UUID
+from routes.finance_management.service.payment_component.generate_payment_number import generate_receipt_number
 
 from sqlalchemy.orm import Session, joinedload
 
@@ -19,7 +20,9 @@ def create_student_fee_payment(
 
     payment = FeePayment(
         student_id=payload.student_id,
-        amount=payload.amount,
+        school_id=db.info["school_id"],
+        payment_number=generate_receipt_number(db),
+        amount_paid=payload.amount_paid,
         payment_method=str(payload.payment_method),
         reference=str(payload.reference)
     )
@@ -95,6 +98,8 @@ def update_student_fee_payment(
         exclude_unset=True
     )
 
+    if "amount" in update_data:
+        update_data["amount_paid"] = update_data.pop("amount")
     for key, value in update_data.items():
         setattr(payment, key, value)
 
