@@ -53,15 +53,16 @@ def _student_snapshot(db: Session, context: SchoolContext, student_id):
     person = db.get(Person, student_id)
     assignments = []
     learning = module_enabled(db, context.school_id, "learning")
+    learner = context.role in {"student", "prefect"}
     lessons = []
     if learning and enrollment.class_id:
         lessons = db.query(Lesson).filter_by(school_id=context.school_id, class_id=enrollment.class_id,
-            status="published").order_by(Lesson.sequence,Lesson.created_at.desc()).limit(30).all()
+            status="published").order_by(Lesson.sequence,Lesson.created_at.desc()).limit(None if learner else 30).all()
         assignments = db.query(Assignment).filter(
             Assignment.school_id == context.school_id,
             Assignment.class_id == enrollment.class_id,
             Assignment.status == "published",
-        ).order_by(Assignment.due_at.asc().nullslast()).limit(20).all()
+        ).order_by(Assignment.due_at.asc().nullslast()).limit(None if learner else 20).all()
     periods = db.query(AcademicTerm).join(Assessment, Assessment.term_id == AcademicTerm.id).join(
         AssessmentResult, AssessmentResult.assessment_id == Assessment.id
     ).filter(AcademicTerm.school_id == context.school_id, Assessment.school_id == context.school_id,
@@ -85,13 +86,7 @@ def _student_snapshot(db: Session, context: SchoolContext, student_id):
         "submissions": [] if not learning else db.query(AssignmentSubmission).filter(
             AssignmentSubmission.school_id == context.school_id,
             AssignmentSubmission.student_id == student_id,
-        ).order_by(AssignmentSubmission.created_at.desc()).limit(20).all(),
-        "results": db.query(AssessmentResult).join(Assessment, Assessment.id == AssessmentResult.assessment_id).filter(
-            Assessment.school_id == context.school_id,
-            Assessment.is_published.is_(True),
-            AssessmentResult.school_id == context.school_id,
-            AssessmentResult.student_id == student_id,
-        ).order_by(AssessmentResult.created_at.desc()).limit(20).all(),
+        ).order_by(AssignmentSubmission.created_at.desc()).limit(None if learner else 20).all(),
         "mastery": [] if not learning else db.query(MasteryRecord).filter(
             MasteryRecord.school_id == context.school_id,
             MasteryRecord.student_id == student_id,
@@ -128,11 +123,10 @@ def _statement(db, sid, student):
         balance=str(sum((i.balance or 0 for i in invoices), Decimal("0.00"))))
 
 
-def _family_snapshot(db, context, student):
+def _academic_snapshot(db, context, student):
     sid = context.school_id
     data = _student_snapshot(db, context, student)
     data.update(_profile(db, sid, data["enrollment"]))
-    data["statement"] = _statement(db, sid, student)
     data["attendance_days"] = [dict(date=day, status=status) for day, status in db.query(
         StudentAttendance.attendance_date, StudentAttendance.status).filter_by(
         school_id=sid, student_id=student).order_by(StudentAttendance.attendance_date.desc()).all()]
@@ -146,6 +140,21 @@ def _family_snapshot(db, context, student):
                             score=r.score, maximum=a.max_score, absent=r.is_absent, excused=r.is_excused)
                        for r, a, subject, term in results]
     return data
+
+
+def _family_snapshot(db, context, student):
+    data = _academic_snapshot(db, context, student)
+    data["statement"] = _statement(db, context.school_id, student)
+    return data
+
+
+def _learner_portal(db, context):
+    data = _academic_snapshot(db, context, context.user_id)
+    subject_ids = {item.subject_id for item in data["assignments"] + data["lessons"]}
+    subjects = {str(key): name for key, name in db.query(Subject.id, Subject.name).filter(
+        Subject.id.in_(subject_ids)).all()} if subject_ids else {}
+    return dict(data, portal="student", subjects=subjects,
+                learning=module_enabled(db, context.school_id, "learning"))
 
 
 @router.get("/family/{student_id}/statement.pdf")
@@ -231,7 +240,7 @@ def _teacher_portal(db, context, teacher):
 
 def _portal(db, context):
     if context.role in {"student", "prefect"}:
-        return {"portal": "student", **_student_snapshot(db, context, context.user_id)}
+        return _learner_portal(db, context)
 
     if context.role in {"parent", "guardian"}:
         links = db.query(ParentStudent).join(StudentEnrollment,

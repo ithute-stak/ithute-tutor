@@ -55,8 +55,8 @@ function StatementView({child}:{child:Active}){
   </>
 }
 
-function Records({child,tab}:{child:Active,tab:string}){
-  if(tab==="fees")return <StatementView child={child}/>
+export type AcademicRecords=Pick<Active,"student_id"|"attendance"|"attendance_days"|"results"|"reports"|"schedule">
+export function AcademicView({child,tab}:{child:AcademicRecords,tab:string}){
   if(tab==="attendance")return <>
     <div className="my-4 flex flex-wrap gap-3">{Object.entries(child.attendance).map(([key,n])=><span className="rounded-lg bg-secondary px-3 py-2 capitalize" key={key}>{key} · {n}</span>)}</div>
     {!child.attendance_days.length&&<p className={muted}>No attendance recorded yet.</p>}
@@ -77,6 +77,12 @@ function Records({child,tab}:{child:Active,tab:string}){
       {child.schedule.filter(s=>s.day===day).map((s,i)=><div className={row} key={i}><span>{s.time}</span><strong>{s.subject}</strong><span>{s.room}</span></div>)}
     </div>)}
   </>
+  return null
+}
+
+function Records({child,tab}:{child:Active,tab:string}){
+  if(tab==="fees")return <StatementView child={child}/>
+  if(tab!=="classwork")return <AcademicView child={child} tab={tab}/>
   return <div className="space-y-3">
     <Plans plans={child.study_plans}/>
     {!child.assignments.length&&!child.lessons.length&&<p className={muted}>No published classwork yet.</p>}

@@ -1,5 +1,6 @@
 "use client"
 
+import {StudentPortal} from "./student-portal"
 import {TeacherPortal} from "./teacher-portal"
 import {ParentPortal} from "./parent-portal"
 import {useAppSelector} from "@/store/hooks"
@@ -53,6 +54,12 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
         </div>
       </div>
     )
+  }
+
+  if (workspace && ["student","prefect"].includes(workspace.role)) {
+    return <React.Suspense fallback={<p>Opening student portal…</p>}>
+      <StudentPortal key={workspace.school.id} id={workspace.school.id} school={workspace.school.name}/>
+    </React.Suspense>
   }
 
   if (workspace && ["teacher","class_teacher"].includes(workspace.role)) {

@@ -123,7 +123,7 @@ def list_lessons(
         enrollment = db.query(StudentEnrollment).filter(
             StudentEnrollment.school_id == context.school_id,
             StudentEnrollment.student_id == context.user_id,
-            StudentEnrollment.is_current.is_(True),
+            StudentEnrollment.is_current.is_(True), StudentEnrollment.status == "active",
         ).first()
         if not enrollment or enrollment.class_id is None:
             return []
@@ -186,7 +186,7 @@ def list_assignments(
         enrollment = db.query(StudentEnrollment).filter(
             StudentEnrollment.school_id == context.school_id,
             StudentEnrollment.student_id == context.user_id,
-            StudentEnrollment.is_current.is_(True),
+            StudentEnrollment.is_current.is_(True), StudentEnrollment.status == "active",
         ).first()
         if not enrollment:
             return []
@@ -238,7 +238,7 @@ def publish_assignment(
     student_ids = [row.student_id for row in db.query(StudentEnrollment).filter(
         StudentEnrollment.school_id == context.school_id,
         StudentEnrollment.class_id == assignment.class_id,
-        StudentEnrollment.is_current.is_(True),
+        StudentEnrollment.is_current.is_(True), StudentEnrollment.status == "active",
     ).all()]
     for student_id in student_ids:
         notify_user(
@@ -277,7 +277,7 @@ def submit_assignment(
         StudentEnrollment.school_id == context.school_id,
         StudentEnrollment.student_id == context.user_id,
         StudentEnrollment.class_id == assignment.class_id,
-        StudentEnrollment.is_current.is_(True),
+        StudentEnrollment.is_current.is_(True), StudentEnrollment.status == "active",
     ).first()
     if not enrollment:
         raise HTTPException(status_code=403, detail="assignment does not belong to your active class")
