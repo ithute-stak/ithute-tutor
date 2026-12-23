@@ -1,5 +1,6 @@
 "use client"
 
+import {ParentPortal} from "./parent-portal"
 import {useAppSelector} from "@/store/hooks"
 import React, { useState } from "react"
 import { AlertTriangle, Building2, Loader2, School } from "lucide-react"
@@ -51,6 +52,12 @@ export function SchoolWorkspaceGate({ children }: { children: React.ReactNode })
         </div>
       </div>
     )
+  }
+
+  if (workspace && ["parent","guardian"].includes(workspace.role)) {
+    return <React.Suspense fallback={<p>Opening parent portal…</p>}>
+      <ParentPortal key={workspace.school.id} id={workspace.school.id} school={workspace.school.name}/>
+    </React.Suspense>
   }
 
   if (workspace) return <><SchoolCollections key={workspace.school.id} role={workspace.is_platform_admin ? "super_admin" : workspace.role}/>{children}</>

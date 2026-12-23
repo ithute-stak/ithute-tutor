@@ -1,4 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from decimal import Decimal
+from uuid import UUID
+from database.multi_tenant_school_management.models import Grade, Class, Student, FeePayment
+from utils.school_pdf import document
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import ParentStudent, Person, SchoolClass, StudentEnrollment, Teacher
@@ -100,8 +104,81 @@ def _student_snapshot(db: Session, context: SchoolContext, student_id):
     }
 
 
+def _profile(db, sid, enrollment):
+    room = db.query(Class.name, Grade.name).join(Grade, Grade.id == Class.grade_id).join(
+        SchoolClass, SchoolClass.class_id == Class.id).filter(
+        SchoolClass.school_id == sid, Class.id == enrollment.class_id).first()
+    year = db.query(AcademicYear.name).filter_by(school_id=sid, id=enrollment.academic_year_id).scalar()
+    return dict(admission_number=db.query(Student.admission_number).filter_by(id=enrollment.student_id).scalar(),
+                grade=room[1] if room else None, classroom=room[0] if room else None,
+                year=year or enrollment.academic_year, start=enrollment.start_date)
+
+
+def _statement(db, sid, student):
+    invoices = db.query(FeeInvoice).filter_by(school_id=sid, student_id=student).order_by(
+        FeeInvoice.created_at.desc(), FeeInvoice.id).all()
+    payments = db.query(FeePayment).filter_by(school_id=sid, student_id=student).order_by(
+        FeePayment.created_at.desc(), FeePayment.id).all()
+    return dict(
+        invoices=[dict(number=i.invoice_number, description=i.description, year=i.academic_year,
+                       due=i.due_date, billed=str(i.amount_due or 0), paid=str(i.amount_paid or 0),
+                       balance=str(i.balance or 0), status=i.status) for i in invoices],
+        payments=[dict(number=p.payment_number, date=p.created_at.date(), amount=str(p.amount_paid))
+                  for p in payments],
+        balance=str(sum((i.balance or 0 for i in invoices), Decimal("0.00"))))
+
+
+def _family_snapshot(db, context, student):
+    sid = context.school_id
+    data = _student_snapshot(db, context, student)
+    data.update(_profile(db, sid, data["enrollment"]))
+    data["statement"] = _statement(db, sid, student)
+    data["attendance_days"] = [dict(date=day, status=status) for day, status in db.query(
+        StudentAttendance.attendance_date, StudentAttendance.status).filter_by(
+        school_id=sid, student_id=student).order_by(StudentAttendance.attendance_date.desc()).all()]
+    results = db.query(AssessmentResult, Assessment, Subject.name, AcademicTerm.name).join(
+        Assessment, Assessment.id == AssessmentResult.assessment_id).join(
+        Subject, Subject.id == Assessment.subject_id).join(AcademicTerm, AcademicTerm.id == Assessment.term_id).filter(
+        Assessment.school_id == sid, AcademicTerm.school_id == sid, AssessmentResult.school_id == sid,
+        AssessmentResult.student_id == student, Assessment.is_published.is_(True)
+    ).order_by(Assessment.assessment_date.desc(), Assessment.id).all()
+    data["results"] = [dict(id=r.id, title=a.title, subject=subject, term=term, date=a.assessment_date,
+                            score=r.score, maximum=a.max_score, absent=r.is_absent, excused=r.is_excused)
+                       for r, a, subject, term in results]
+    return data
+
+
+@router.get("/family/{student_id}/statement.pdf")
+def family_statement(student_id: UUID, db: Session = Depends(get_db),
+                     context: SchoolContext = Depends(get_school_context)):
+    sid = context.school_id
+    if context.role not in ("parent", "guardian") or not db.query(ParentStudent).filter_by(
+            school_id=sid, student_id=student_id, parent_id=context.user_id).first():
+        raise HTTPException(403, "Family access required")
+    enrollment = db.query(StudentEnrollment).filter_by(
+        school_id=sid, student_id=student_id, status="active", is_current=True).first()
+    if not enrollment:
+        raise HTTPException(404, "No active enrolment")
+    school = db.get(School, sid)
+    person = db.get(Person, student_id)
+    statement = _statement(db, sid, student_id)
+    profile = _profile(db, sid, enrollment)
+    lines = [("Admission number", profile["admission_number"] or "Pending"),
+             ("Total outstanding", f"{school.currency} {statement['balance']}")]
+    for i in statement["invoices"]:
+        lines.append((f"Invoice {i['number']}   |   Due {i['due'] or 'unspecified'}", f"Balance {i['balance']}"))
+        lines.append((f"Billed {i['billed']}   |   Paid {i['paid']}", i['status']))
+    for payment in statement["payments"]:
+        lines.append((f"Payment {payment['number']}   |   {payment['date']}", payment["amount"]))
+    name = f"{person.first_name} {person.last_name}" if person else "Learner"
+    return document(school, "Fee statement", name, lines, "fee-statement")
+
+
 @router.get("/me")
-def my_portal(db: Session = Depends(get_db), context: SchoolContext = Depends(get_school_context)):
+def my_portal(db: Session = Depends(get_db), context: SchoolContext = Depends(get_school_context),
+              response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     result = _portal(db, context)
     notices = db.query(Notification).filter_by(school_id=context.school_id, user_id=context.user_id
         ).order_by(Notification.created_at.desc()).limit(30).all()
@@ -127,9 +204,9 @@ def _portal(db, context):
             StudentEnrollment.school_id == context.school_id, StudentEnrollment.status == "scheduled").all()
         return {
             "portal": "parent",
-            "scheduled": [dict(name=f"{person.first_name} {person.last_name}", year=e.academic_year,
-                               start=e.start_date, student_id=e.student_id) for e,person in upcoming],
-            "children": [_student_snapshot(db, context, link.student_id) for link in links],
+            "scheduled": [dict(name=f"{person.first_name} {person.last_name}", student_id=e.student_id,
+                               **_profile(db, context.school_id, e)) for e,person in upcoming],
+            "children": [_family_snapshot(db, context, link.student_id) for link in links],
         }
 
     if context.role in {"teacher", "class_teacher"}:

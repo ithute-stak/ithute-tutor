@@ -1,0 +1,143 @@
+"use client"
+
+import {useEffect,useState} from "react"
+import Link from "next/link"
+import {ArrowUpRight, RefreshCw} from "lucide-react"
+import {Notices, Plans, type Notice, type Slot} from "./family-hub"
+import type {StudyPlan} from "@/api/tutor"
+import {SchoolDownload} from "./school-download"
+import {sections,useSection} from "./parent-navigation"
+import api from "@/lib/axios-setup"
+
+type Profile={student_id:string,name:string,admission_number:string,grade:string,classroom:string,year:string,start:string}
+type Statement={
+  invoices:{number:string,year:string,description:string,due:string,billed:string,paid:string,balance:string,status:string}[]
+  payments:{number:string,date:string,amount:string}[]
+  balance:string
+}
+type Active=Profile & {
+  currency:string, statement:Statement, schedule:Slot[], attendance:Record<string,number>
+  attendance_days:{date:string,status:string}[]
+  reports:{id:string,name:string,start:string}[]
+  results:{id:string,subject:string,term:string,title:string,date:string,score:number|null,maximum:number,absent:boolean,excused:boolean}[]
+  lessons:{id:string,title:string,summary:string,body:string}[]
+  assignments:{id:string,title:string,instructions:string,due_at:string}[]
+  submissions:{assignment_id:string,status:string,score?:number,feedback?:string}[]
+  study_plans:StudyPlan[]
+}
+type Family={portal:"parent",children:Active[],scheduled:Profile[],notices?:Notice[]}
+const panel="min-w-0 rounded-2xl border bg-card p-5 shadow-xs"
+const muted="text-sm text-muted-foreground"
+const row="flex flex-wrap items-center justify-between gap-2 border-b py-4 last:border-0"
+const date=(value:string)=>value?new Date(value.slice(0,10)+"T12:00:00").toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"}):"Not set"
+const count=(n:number,label:string)=>n+" "+label+(n===1?"":"s")
+const money=(currency:string,value:string)=>currency+" "+Number(value).toLocaleString("en-GB",{minimumFractionDigits:2,maximumFractionDigits:2})
+
+function StatementView({child}:{child:Active}){
+  const {statement,currency}=child
+  return <>
+    <div className="my-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-secondary p-4 text-secondary-foreground">
+      <div>Outstanding balance<p className="text-xl font-bold">{money(currency,statement.balance)}</p></div>
+      <SchoolDownload url={"/portal/family/"+child.student_id+"/statement.pdf"} filename="fee-statement" label="Download statement (PDF)"/>
+    </div>
+    <h3 className="font-semibold">Invoices</h3>
+    {!statement.invoices.length&&<p className={muted}>No invoices issued.</p>}
+    {statement.invoices.map(i=><article className="my-3 rounded-xl border p-4" key={i.number}>
+      <strong>{i.number} · {i.description||"School fees"}</strong>
+      <p className={muted}>{i.year} · Due {date(i.due)} · {i.status}</p>
+      <div className="mt-3 grid gap-2 text-sm sm:grid-cols-3">
+        {([["Billed",i.billed],["Paid",i.paid],["Balance",i.balance]]).map(([key,value])=><p key={key}>{key} <b>{money(currency,value)}</b></p>)}
+      </div>
+    </article>)}
+    <h3 className="mt-5 font-semibold">Payments received</h3>
+    {!statement.payments.length&&<p className={muted}>No payments recorded.</p>}
+    {statement.payments.map(p=><div key={p.number} className={row}><span>{p.number} · {date(p.date)}</span><strong>{money(currency,p.amount)}</strong></div>)}
+  </>
+}
+
+function Records({child,tab}:{child:Active,tab:string}){
+  if(tab==="fees")return <StatementView child={child}/>
+  if(tab==="attendance")return <>
+    <div className="my-4 flex flex-wrap gap-3">{Object.entries(child.attendance).map(([key,n])=><span className="rounded-lg bg-secondary px-3 py-2 capitalize" key={key}>{key} · {n}</span>)}</div>
+    {!child.attendance_days.length&&<p className={muted}>No attendance recorded yet.</p>}
+    {child.attendance_days.map(d=><div key={d.date} className={row}>{date(d.date)}<strong className="capitalize">{d.status}</strong></div>)}
+  </>
+  if(tab==="results")return <>
+    <div className="my-4 flex flex-wrap gap-2">{child.reports.map(t=><SchoolDownload key={t.id}
+      url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id}
+      label={t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>)}</div>
+    {!child.results.length&&<p className={muted}>No published results yet.</p>}
+    {child.results.map(r=><div className={row} key={r.id}><div><strong>{r.subject} · {r.title}</strong><p className={muted}>{r.term} · {date(r.date)}</p></div>
+      <b>{r.excused?"Excused":r.absent?"Absent":r.score==null?"Pending":r.score+" / "+r.maximum}</b></div>)}
+  </>
+  if(tab==="timetable")return <>
+    {!child.schedule.length&&<p className={muted}>No timetable available for the current term.</p>}
+    {Array.from(new Set(child.schedule.map(s=>s.day))).map(day=><div key={day}>
+      <h3 className="mt-5 rounded-lg bg-secondary px-3 py-2 font-semibold">{day}</h3>
+      {child.schedule.filter(s=>s.day===day).map((s,i)=><div className={row} key={i}><span>{s.time}</span><strong>{s.subject}</strong><span>{s.room}</span></div>)}
+    </div>)}
+  </>
+  return <div className="space-y-3">
+    <Plans plans={child.study_plans}/>
+    {!child.assignments.length&&!child.lessons.length&&<p className={muted}>No published classwork yet.</p>}
+    {child.lessons.map(l=><details key={l.id}><summary className="cursor-pointer font-semibold">{l.title}</summary><p>{l.summary}</p><p className="whitespace-pre-line">{l.body}</p></details>)}
+    {child.assignments.map(a=><article key={a.id} className="border-t pt-3"><strong>{a.title}</strong>{a.due_at&&<p className={muted}>Due {date(a.due_at)}</p>}<p>{a.instructions}</p>
+      {child.submissions.filter(s=>s.assignment_id===a.id).slice(0,1).map(s=><p key={s.assignment_id}>{s.status} {s.score} {s.feedback}</p>)}</article>)}
+  </div>
+}
+
+export function ParentPortal({id,school}:{id:string,school:string}){
+  const [tab,title]=useSection()
+  const [family,setFamily]=useState<Family>()
+  const [choice,select]=useState("")
+  const [revision,refresh]=useState(0)
+  const [failed,setFailed]=useState(false)
+  useEffect(()=>{
+    const controller=new AbortController()
+    api.get<Family>("/api/portal/me",{headers:{"X-School-ID":id},signal:controller.signal}).then(({data})=>{
+      if(data.portal!=="parent")throw new Error()
+      if(!controller.signal.aborted){setFamily(data);setFailed(false)}
+    }).catch(()=>{if(!controller.signal.aborted){setFailed(true);setFamily(undefined)}})
+    return ()=>controller.abort()
+  },[id,revision])
+  const children:Profile[]=family?[...family.children,...family.scheduled]:[]
+  const profile=children.find(c=>c.student_id===choice)??children[0]
+  const active=family?.children.find(c=>c.student_id===profile?.student_id)
+  const unread=family?.notices?.filter(n=>!n.is_read).length??0
+  return <main className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
+    <header className="ithute-cover flex flex-wrap items-center justify-between gap-4 rounded-2xl p-6 text-white">
+      <div><p className="text-xs font-semibold uppercase tracking-widest text-ithute-mint">Parent portal</p>
+        <h1 className="mt-1 text-2xl font-bold">{school}</h1></div>
+      <button className="flex items-center gap-2 rounded-xl border border-white/40 px-4 py-2 text-sm" onClick={()=>refresh(n=>n+1)}><RefreshCw size={16}/>Refresh</button>
+    </header>
+    {failed?<p role="alert">Unable to load school records. Please refresh.</p>:!family?<p role="status">Loading family records…</p>:<>
+      {tab!=="notices"&&profile&&<section className={panel}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><p className="text-xs font-semibold uppercase tracking-wider text-primary">{active?"Enrolled":"Place reserved"}</p>
+            <h2 className="mt-1 text-2xl font-semibold">{profile.name}</h2></div>
+          {children.length>1&&<select aria-label="Choose learner" value={profile.student_id} onChange={e=>select(e.target.value)}
+            className="max-w-full rounded-lg border bg-background p-3">{children.map(c=><option key={c.student_id} value={c.student_id}>{c.name} · {c.year}</option>)}</select>}
+        </div>
+        <dl className="mt-5 grid grid-cols-2 gap-4 border-t pt-4 lg:grid-cols-4">
+          {[["Admission number",profile.admission_number],["Grade",profile.grade?.replace(/^Grade-/,"Grade ")],["Class",profile.classroom],["Academic year",profile.year]].map(([key,value])=>
+            <div key={key}><dt className={muted}>{key}</dt><dd className="font-semibold">{value||"Not assigned"}</dd></div>)}
+        </dl>
+        {!active&&<p className="mt-4 rounded-xl bg-secondary p-3">Enrolment starts on {date(profile.start)}. Academic records will appear once the place becomes active.</p>}
+      </section>}
+      {tab!=="notices"&&!profile&&<p>No learners linked to this school account. Contact the school office.</p>}
+      {tab==="profile"?<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {sections.slice(1).filter(([key])=>active||key==="notices").map(([key,label,Icon])=>
+          <Link key={key} href={"/dashboard?family="+key} className={panel+" transition-colors hover:border-primary"}>
+            <div className="mb-4 flex items-center justify-between"><span className="rounded-xl bg-secondary p-3 text-primary"><Icon size={22}/></span><ArrowUpRight size={18}/></div>
+            <h3 className="font-semibold">{label}</h3>
+            <p className={muted}>{key==="notices"?unread+" unread":active&&({
+              fees:money(active.currency,active.statement.balance)+" outstanding",attendance:count(active.attendance_days.length,"day")+" recorded",
+              timetable:count(active.schedule.length,"weekly period"),results:count(active.results.length,"published result"),classwork:count(active.assignments.length,"assignment"),profile:""
+            })[key]}</p>
+          </Link>)}
+      </div>:tab==="notices"?<><h2 className="text-xl font-bold">Announcements</h2>
+        {family.notices?.length?<Notices id={id} manage={false} items={family.notices} refresh={()=>refresh(n=>n+1)}/>:<p className={panel}>No school announcements yet.</p>}
+      </>:active&&<section className={panel}><h2 className="mb-3 text-xl font-bold">{title}</h2><Records child={active} tab={tab}/></section>}
+    </>}
+  </main>
+}

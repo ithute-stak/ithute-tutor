@@ -87,7 +87,9 @@ def announce(payload: Notice, db: Session = Depends(get_db),
     family = SchoolMembership.role.in_(["parent","guardian"])
     learner = SchoolMembership.role.in_(["student","prefect"])
     audience = audience.filter(
-        ~family | SchoolMembership.user_id.in_(db.query(ParentStudent.parent_id).filter_by(school_id=sid)),
+        ~family | SchoolMembership.user_id.in_(db.query(ParentStudent.parent_id).filter_by(school_id=sid))
+        | SchoolMembership.user_id.in_(db.query(StudentEnrollment.scheduled_guardian_id).filter_by(
+            school_id=sid, status="scheduled").filter(StudentEnrollment.scheduled_guardian_id.isnot(None))),
         ~learner | SchoolMembership.user_id.in_(db.query(StudentEnrollment.student_id).filter_by(
             school_id=sid, is_current=True, status="active")))
     if payload.audience == "families":
