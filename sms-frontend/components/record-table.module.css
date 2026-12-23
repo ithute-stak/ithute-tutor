@@ -20,7 +20,7 @@
 .search {position:relative; margin-left:auto; flex:0 1 17rem;min-width:0}
 .search svg {position:absolute;left:.75rem;top:50%;transform:translateY(-50%);color:var(--muted-foreground)}
 .search input {width:100%;padding-left:2.1rem}
-.table {width:100%;border-collapse:collapse;text-align:left}
+.table {scroll-margin-top:calc(var(--header-height,4rem) + .5rem);width:100%;border-collapse:collapse;text-align:left}
 .table th {background:var(--muted);font-size:.8125rem}
 .table th,.table td {border-bottom:1px solid var(--border);padding:.7rem .75rem;overflow-wrap:anywhere;vertical-align:middle}
 .table th button {display:flex;align-items:center;gap:.35rem;text-align:left;width:100%;min-height:1.7rem}
@@ -46,5 +46,13 @@
   .table td[data-label] {display:grid;grid-template-columns:minmax(0,35%) minmax(0,1fr);gap:.625rem}
   .table td[data-label]::before {content:attr(data-label);font-weight:500;color:var(--muted-foreground)}
   .footer {justify-content:center;padding-block:.5rem}
-  .footer button {min-width:2rem;min-height:2.75rem}
+  .footer button {min-width:2.75rem;min-height:2.75rem}
+  .tools select,.search input {height:2.75rem}
+}
+@container (max-width: 20rem) {
+  .footer .extraPage {display:none}
+}
+@media (pointer:coarse) {
+  .footer button {min-width:2.75rem;min-height:2.75rem}
+  .tools select,.search input,.table th button {min-height:2.75rem}
 }
