@@ -2281,6 +2281,24 @@ def exercise_report_review(db, ctx, learner, staff, assignment, term, other):
         bulk.publish(room,term.id,bulk.Batch(reports=[bulk.Item(student=uid,preview=preview["preview"])]),db,ctx)
     assert bulk.publish(room,term.id,batch,db,ctx)=={"published":1,"queued":0}
     assert bulk.preview(room,term.id,uid,db,ctx)["unchanged"]
+    from routes import class_exports as exports
+    from zipfile import ZipFile
+    from pypdf import PdfReader
+    from fastapi import Response
+    assert exports.summary(room,term.id,Response(),db,ctx)["count"] == 1
+    rr.edit(uid,term.id,rr.Edit(revision=5,teacher=rr.Sign(comment="Unpublished note")),db,staff)
+    archive = exports.export(room,term.id,"zip",db,ctx)
+    with ZipFile(BytesIO(archive.body)) as z:
+        name, = z.namelist()
+        assert "/" not in name and z.read(name)==b64decode(pending["pdf"])
+    result = exports.export(room,term.id,"pdf",db,ctx)
+    assert result.headers["Cache-Control"] == "private, no-store"
+    content = PdfReader(BytesIO(result.body)).pages[0].extract_text()
+    assert "Private correction" in content and "Unpublished note" not in content
+    with pytest.raises(HTTPException,match="Delivery"):
+        exports.retry(room,term.id,exports.Retry(keys=["stale"]),db,ctx)
+    with pytest.raises(HTTPException):
+        exports.export(room,term.id,"zip",db,SchoolContext(other.id,"school_admin",ctx.user_id))
     assert rr.ac.report_pdf(uid,term.id,db,learner).body == b64decode(pending["pdf"])
     with pytest.raises(HTTPException,match="changed"):
         bulk.publish(room,term.id,batch,db,ctx)
