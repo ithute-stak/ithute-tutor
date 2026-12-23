@@ -311,3 +311,21 @@
   border-radius: 0;
   & > :is([data-slot=card-content],[data-slot=card-header]) { padding-inline: 0; }
 }
+
+[data-branded=true][data-keyboard] {
+  top: var(--visible-center);
+  max-height: calc(var(--visible-height) - 1rem);
+  & > [data-slot=dialog-close] { top: .25rem; }
+  & [data-slot=dialog-brand] {
+    & > div:last-child { padding-block: .625rem; padding-inline-end: 3.75rem; }
+    & img { width: 2rem; height: 2rem; }
+    & p, & [data-slot=dialog-description] { display: none; }
+    & [data-slot=dialog-title] {
+      margin: 0;
+      font-size: 1rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+}
