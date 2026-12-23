@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import type { Assessment, AcademicTerm, ReportCard } from "@/api/academic"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { ClassReports } from "@/components/class-reports"
 import { ReportReview } from "@/components/report-review"
 import { failure } from "@/components/school-services"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
@@ -79,6 +80,7 @@ function Results({school,manager}:{school:string,manager:boolean}){
         {exams.map(a=><option value={a.id} key={a.id}>{a.title} · {a.assessment_date}</option>)}</select></label>
       {selected?<Sheet key={selected.id} exam={selected} school={school}/>:<p>No available assessments.</p>}
     </section>
+    {manager&&<ClassReports school={school} terms={terms}/>}
     <section className="space-y-4 rounded-xl border p-5">
       <h2 className="text-lg font-semibold">Published term results</h2>
       <form className="grid items-end gap-3 sm:grid-cols-3" onChange={()=>show(undefined)} onSubmit={async e=>{

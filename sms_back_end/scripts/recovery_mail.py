@@ -4,6 +4,7 @@ from database.session import SessionLocal
 from utils.auth.recovery import deliver_one
 from utils.auth.invitations import deliver_invitation
 from utils.admission_mail import deliver_pending
+from utils.report_mail import deliver_reports
 
 
 def relay(message):
@@ -27,3 +28,4 @@ if __name__ == "__main__":
             if not deliver_invitation(db, relay):
                 break
     deliver_pending(relay)
+    deliver_reports(relay)

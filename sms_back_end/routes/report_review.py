@@ -241,14 +241,20 @@ def publish(student: UUID, term: UUID, payload: Approval, db: Session = Depends(
     pdf, token = generate(db, context, student, term)
     if token != payload.preview:
         raise HTTPException(409, "Report changed. Preview the latest version before publishing.")
-    db.execute(text("""INSERT INTO tutor_report_review(school_id,student_id,term_id,published,published_at,published_by,revision)
-        VALUES (:sid,:student,:term,:pdf,now(),:actor,1)
-        ON CONFLICT (school_id,student_id,term_id) DO UPDATE SET published=excluded.published,
-        published_by=excluded.published_by,published_at=now(),revision=tutor_report_review.revision+1"""),
-        dict(**keys(sid, student, term), pdf=pdf, actor=context.user_id))
-    record(db, sid, context.user_id, "reports.publish", dict(student=str(student), term=str(term), version=token))
+    save_pdf(db, context, student, term, pdf, token)
     db.commit()
     return {"published": True}
+
+
+def save_pdf(db, context, student, term, pdf, token):
+    sid = context.school_id
+    stamp = db.scalar(text("""INSERT INTO tutor_report_review(school_id,student_id,term_id,published,published_at,published_by,revision)
+        VALUES (:sid,:student,:term,:pdf,now(),:actor,1)
+        ON CONFLICT (school_id,student_id,term_id) DO UPDATE SET published=excluded.published,
+        published_by=excluded.published_by,published_at=now(),revision=tutor_report_review.revision+1 RETURNING published_at"""),
+        dict(**keys(sid, student, term), pdf=pdf, actor=context.user_id))
+    record(db, sid, context.user_id, "reports.publish", dict(student=str(student), term=str(term), version=token))
+    return stamp
 
 
 def download(db, ctx, student, term):
