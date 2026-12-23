@@ -11,11 +11,11 @@ import { toast } from "sonner"
 
 import {
     Dialog,
-    DialogContent,
     DialogFooter,
     DialogTrigger,
 } from "@/components/ui/dialog"
 
+import { RegistrationDialog } from "./registration-dialog"
 import { Input } from "@/components/ui/input"
 
 import { Label } from "@/components/ui/label"
@@ -39,7 +39,7 @@ import {
 
 import { Calendar } from "@/components/ui/calendar"
 
-import {Plus, UsersIcon} from "lucide-react"
+import {Plus} from "lucide-react"
 
 import { StudentCreate } from "@/types/student"
 
@@ -51,7 +51,7 @@ import {
 } from "@/types/shared.primitive"
 
 import { reserveAdmissionNumber } from "@/lib/admition_number"
-import {DialogHeroHeader} from "@/components/customUI/dialogHeader";
+
 
 import {ClassSelectPopover} from "@/components/customUI/classSelectPopover";
 
@@ -326,20 +326,12 @@ export function StudentRegisterDialog({button}:props) {
             </DialogTrigger>
 
             {/* DIALOG */}
-            <DialogContent className=" overflow-hidden rounded-4xl border-0 p-0 sm:max-w-3xl">
-                <DialogHeroHeader
-                    title="Student Registration"
-                    description="Fill in the student
-                        details below."
-                    icon={<UsersIcon className="h-8 w-8" />}
-                />
-
-                <div className="space-y-8 px-8 pb-8">
+            <RegistrationDialog title="Student registration">
                     <form
                         onSubmit={
                             handleSubmit
                         }
-                        className="mt-6 space-y-8"
+                        className="space-y-5"
                     >
                         {/* SCHOOL + CLASS */}
                         <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
@@ -364,59 +356,65 @@ export function StudentRegisterDialog({button}:props) {
                             </div>
 
                             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                <Input
-                                    placeholder="Username"
-                                    value={
-                                        form.user
-                                            .username
-                                    }
-                                    onChange={(
-                                        e
-                                    ) =>
-                                        setUserField(
-                                            "username",
-                                            e.target
-                                                .value
-                                        )
-                                    }
-                                />
+                                <label className="grid gap-1 text-sm font-medium">
+                                    Username
+                                    <Input
+                                        value={
+                                            form.user
+                                                .username
+                                        }
+                                        onChange={(
+                                            e
+                                        ) =>
+                                            setUserField(
+                                                "username",
+                                                e.target
+                                                    .value
+                                            )
+                                        }
+                                    />
+                                </label>
 
-                                <Input
-                                    placeholder="Email"
-                                    type="email"
-                                    value={
-                                        form.user
-                                            .email
-                                    }
-                                    onChange={(
-                                        e
-                                    ) =>
-                                        setUserField(
-                                            "email",
-                                            e.target
-                                                .value
-                                        )
-                                    }
-                                />
+                                <label className="grid gap-1 text-sm font-medium">
+                                    Email
+                                    <Input
+                                        type="email"
+                                        value={
+                                            form.user
+                                                .email
+                                        }
+                                        onChange={(
+                                            e
+                                        ) =>
+                                            setUserField(
+                                                "email",
+                                                e.target
+                                                    .value
+                                            )
+                                        }
+                                    />
+                                </label>
                             </div>
 
-                            <Input
-                                type="password"
-                                placeholder="Password"
-                                value={
-                                    form.user
-                                        .password
-                                }
-                                onChange={(
-                                    e
-                                ) =>
-                                    setUserField(
-                                        "password",
-                                        e.target
-                                            .value
-                                    )
-                                }
-                            />
+                            <label className="grid gap-1 text-sm font-medium">
+                                Password
+                                <Input
+                                    type="password"
+                                    value={
+                                        form.user
+                                            .password
+                                    }
+                                    onChange={(
+                                        e
+                                    ) =>
+                                        setUserField(
+                                            "password",
+                                            e.target
+                                                .value
+                                        )
+                                    }
+                                />
+                            </label>
                         </div>
 
                         {/* PERSONAL */}
@@ -427,41 +425,45 @@ export function StudentRegisterDialog({button}:props) {
                             </div>
 
                             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                <Input
-                                    placeholder="First Name"
-                                    value={
-                                        form.user
-                                            .person
-                                            .first_name
-                                    }
-                                    onChange={(
-                                        e
-                                    ) =>
-                                        setPersonField(
-                                            "first_name",
-                                            e.target
-                                                .value
-                                        )
-                                    }
-                                />
+                                <label className="grid gap-1 text-sm font-medium">
+                                    First Name
+                                    <Input
+                                        value={
+                                            form.user
+                                                .person
+                                                .first_name
+                                        }
+                                        onChange={(
+                                            e
+                                        ) =>
+                                            setPersonField(
+                                                "first_name",
+                                                e.target
+                                                    .value
+                                            )
+                                        }
+                                    />
+                                </label>
 
-                                <Input
-                                    placeholder="Last Name"
-                                    value={
-                                        form.user
-                                            .person
-                                            .last_name
-                                    }
-                                    onChange={(
-                                        e
-                                    ) =>
-                                        setPersonField(
-                                            "last_name",
-                                            e.target
-                                                .value
-                                        )
-                                    }
-                                />
+                                <label className="grid gap-1 text-sm font-medium">
+                                    Last Name
+                                    <Input
+                                        value={
+                                            form.user
+                                                .person
+                                                .last_name
+                                        }
+                                        onChange={(
+                                            e
+                                        ) =>
+                                            setPersonField(
+                                                "last_name",
+                                                e.target
+                                                    .value
+                                            )
+                                        }
+                                    />
+                                </label>
                             </div>
 
                             {/* GENDER */}
@@ -480,7 +482,7 @@ export function StudentRegisterDialog({button}:props) {
                                     )
                                 }
                             >
-                                <SelectTrigger>
+                                <SelectTrigger aria-label="Gender" className="w-full">
                                     <SelectValue placeholder="Select gender" />
                                 </SelectTrigger>
 
@@ -512,6 +514,7 @@ export function StudentRegisterDialog({button}:props) {
                             >
                                 <PopoverTrigger asChild>
                                     <Button
+                                        type="button"
                                         variant="outline"
                                         className="w-full justify-start"
                                     >
@@ -529,7 +532,7 @@ export function StudentRegisterDialog({button}:props) {
                                     </Button>
                                 </PopoverTrigger>
 
-                                <PopoverContent>
+                                <PopoverContent collisionPadding={8} className="max-h-[var(--radix-popover-content-available-height)] overflow-y-auto">
                                     <Calendar
                                         mode="single"
                                         selected={
@@ -568,43 +571,47 @@ export function StudentRegisterDialog({button}:props) {
                             </Popover>
 
                             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                <Input
-                                    placeholder="Nationality"
-                                    value={
-                                        form.user
-                                            .person
-                                            .nationality ??
-                                        ""
-                                    }
-                                    onChange={(
-                                        e
-                                    ) =>
-                                        setPersonField(
-                                            "nationality",
-                                            e.target
-                                                .value
-                                        )
-                                    }
-                                />
+                                <label className="grid gap-1 text-sm font-medium">
+                                    Nationality
+                                    <Input
+                                        value={
+                                            form.user
+                                                .person
+                                                .nationality ??
+                                            ""
+                                        }
+                                        onChange={(
+                                            e
+                                        ) =>
+                                            setPersonField(
+                                                "nationality",
+                                                e.target
+                                                    .value
+                                            )
+                                        }
+                                    />
+                                </label>
 
-                                <Input
-                                    placeholder="National ID"
-                                    value={
-                                        form.user
-                                            .person
-                                            .national_id ??
-                                        ""
-                                    }
-                                    onChange={(
-                                        e
-                                    ) =>
-                                        setPersonField(
-                                            "national_id",
-                                            e.target
-                                                .value
-                                        )
-                                    }
-                                />
+                                <label className="grid gap-1 text-sm font-medium">
+                                    National ID
+                                    <Input
+                                        value={
+                                            form.user
+                                                .person
+                                                .national_id ??
+                                            ""
+                                        }
+                                        onChange={(
+                                            e
+                                        ) =>
+                                            setPersonField(
+                                                "national_id",
+                                                e.target
+                                                    .value
+                                            )
+                                        }
+                                    />
+                                </label>
                             </div>
                         </div>
 
@@ -618,9 +625,9 @@ export function StudentRegisterDialog({button}:props) {
                             <div className="mt-1 text-lg font-semibold tracking-wide">
                                 {reserving?"Reserving…":form.admission_number||"Number unavailable"}
                             </div>
-                            <p className="text-xs">Reserved for 30 minutes.</p>
+                            {!reserving && form.admission_number && <p className="text-xs">Reserved for 30 minutes.</p>}
                             <Button type="button" variant="link" disabled={reserving||loading}
-                                onClick={()=>{setReserving(true);setField("admission_number","");retry(v=>v+1)}}>Reserve another number</Button>
+                                onClick={()=>{setReserving(true);setField("admission_number","");retry(v=>v+1)}}>{form.admission_number ? "Reserve another number" : "Retry reservation"}</Button>
                         </div>
 
                         {/* SUBMIT */}
@@ -636,8 +643,7 @@ export function StudentRegisterDialog({button}:props) {
                             </Button>
                         </DialogFooter>
                     </form>
-                </div>
-            </DialogContent>
+            </RegistrationDialog>
         </Dialog>
     )
 }
