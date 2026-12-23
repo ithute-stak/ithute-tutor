@@ -7,6 +7,10 @@ branch_labels = depends_on = None
 
 
 def upgrade():
+    op.execute("""ALTER TABLE admission_applications
+        DROP CONSTRAINT ck_admission_application_status,
+        ADD CONSTRAINT ck_admission_application_status CHECK (
+          status IN ('draft','submitted','under_review','accepted','waitlisted','rejected','enrolled','declined'))""")
     op.execute("""ALTER TABLE admission_mail
         ADD COLUMN verified_by uuid REFERENCES users(id),
         ADD COLUMN code_requested timestamptz,
@@ -22,6 +26,10 @@ def upgrade():
 
 
 def downgrade():
+    op.execute("""ALTER TABLE admission_applications
+        DROP CONSTRAINT ck_admission_application_status,
+        ADD CONSTRAINT ck_admission_application_status CHECK (
+          status IN ('draft','submitted','under_review','accepted','waitlisted','rejected','enrolled'))""")
     op.execute("""ALTER TABLE admission_mail DROP COLUMN verified_by, DROP COLUMN code_requested,
         DROP COLUMN code_pending, DROP COLUMN code_digest, DROP COLUMN code_expires,
         DROP COLUMN decision, DROP COLUMN decided_at, DROP COLUMN guardian_id,
