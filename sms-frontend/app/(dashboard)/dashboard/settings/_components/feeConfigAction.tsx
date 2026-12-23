@@ -15,12 +15,13 @@ interface Props {
 
 export function FeeConfigActions({item, onEdit, onDelete, onAddPlan}: Props) {
     return (
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap gap-2">
             {/* ADD PLAN */}
             <Button
                 size="icon"
                 variant="outline"
                 className="rounded-2xl"
+                aria-label="Add fee plan"
                 onClick={() => onAddPlan(item)}
             >
                 <BookPlus className="h-4 w-4" />
@@ -31,6 +32,7 @@ export function FeeConfigActions({item, onEdit, onDelete, onAddPlan}: Props) {
                 size="icon"
                 variant="outline"
                 className="rounded-2xl"
+                aria-label="Edit fee configuration"
                 onClick={() => onEdit(item)}
             >
                 <Pencil className="h-4 w-4" />
@@ -41,6 +43,7 @@ export function FeeConfigActions({item, onEdit, onDelete, onAddPlan}: Props) {
                 size="icon"
                 variant="destructive"
                 className="rounded-2xl"
+                aria-label="Delete fee configuration"
                 onClick={() => onDelete(item)}
             >
                 <Trash2 className="h-4 w-4" />

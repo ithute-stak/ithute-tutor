@@ -1,7 +1,8 @@
 "use client"
 
 import {useEffect,useState,type FormEvent} from "react"
-import {ArrowLeft,GraduationCap,Users,RefreshCw} from "lucide-react"
+import {ArrowLeft,RefreshCw} from "lucide-react"
+import {RecordTable} from "./record-table"
 import api from "@/lib/axios-setup"
 import {AccessDirectory} from "./access-directory"
 import {FamilyAccess} from "./family-hub"
@@ -139,8 +140,6 @@ export function UserManagement({id,school}:{id:string,school:string}){
   const [busy,working]=useState(false)
   const [tab,change]=useState("Directory")
   const [selected,select]=useState("")
-  const [query,search]=useState("")
-  const [filter,filterBy]=useState("")
   const refresh=()=>set(n=>n+1)
   useEffect(()=>{
     const controller=new AbortController()
@@ -166,8 +165,6 @@ export function UserManagement({id,school}:{id:string,school:string}){
   }
   const people=data?.people??[]
   const user=people.find(u=>u.id===selected)
-  const visible=people.filter(u=>(!filter||u.role.includes(filter)||(filter==="student"&&u.role==="prefect"))&&
-    [u.name,u.email,u.number].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
   return <div className="mx-auto w-full min-w-0 max-w-7xl space-y-5 wrap-anywhere">
     <header className="ithute-cover flex flex-wrap items-center justify-between gap-3 rounded-2xl p-5 text-white sm:p-7">
       <div><p className="text-sm text-ithute-mint">{school}</p><h1 className="text-2xl font-bold sm:text-3xl">User management</h1></div>
@@ -189,20 +186,18 @@ export function UserManagement({id,school}:{id:string,school:string}){
           <h2 className="text-xl font-semibold">Teachers and students</h2>
           <span className={muted}>{people.filter(u=>u.active).length} enabled · {people.filter(u=>!u.active).length} suspended</span>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <input type="search" className={field+" min-w-40 flex-1"} value={query} aria-label="Search users" placeholder="Search by name, email or admission number" onChange={e=>search(e.target.value)}/>
-          <select aria-label="Filter users" className={field+" max-w-48"} value={filter} onChange={e=>filterBy(e.target.value)}>
-            <option value="">All users</option><option value="teacher">Teachers</option><option value="student">Students</option>
-          </select>
-        </div>
-        {!visible.length&&<p>No matching users.</p>}
-        {visible.map(u=><div key={u.id} className="flex flex-wrap items-center gap-3 border-t pt-4">
-          <span className="rounded-xl bg-secondary p-3 text-primary">{u.teacher?<Users/>:<GraduationCap/>}</span>
-          <div className="min-w-36 flex-1"><b>{u.name}</b><p className={muted}>{u.role.replaceAll("_"," ")} {u.number&&" · "+u.number} {u.placement&&" · "+name(data.rooms,u.placement.room)}</p>
-            <p className={muted}>{u.email}</p></div>
-          <span className={"rounded-full px-3 py-1 text-sm font-medium capitalize "+(u.active?"bg-secondary text-secondary-foreground":"bg-destructive/10 text-destructive")}>{u.active?u.state:"Suspended"}</span>
-          <Button variant="outline" onClick={()=>navigate("Directory",u.id)}>Manage</Button>
-        </div>)}
+        <RecordTable name="Users" rows={people} rowKey={u=>u.id} columns={[
+          {label:"Name",value:u=>u.name},
+          {label:"Role",value:u=>u.role.replaceAll("_"," "),filter:true},
+          {label:"Email",value:u=>u.email},
+          {label:"Admission no.",value:u=>u.number},
+          {label:"Class",value:u=>u.placement?name(data.rooms,u.placement.room):null},
+          {label:"Access",filter:true,value:u=>u.active?u.state:"Suspended",render:u=>
+            <span className={"inline-block rounded-lg px-2 py-1 text-xs font-medium capitalize "+(u.active?"bg-secondary text-secondary-foreground":"bg-destructive/10 text-destructive")}>
+              {u.active?u.state:"Suspended"}
+            </span>},
+          {label:"Actions",render:u=><Button variant="outline" aria-label={"Manage "+u.name} onClick={()=>navigate("Directory",u.id)}>Manage</Button>},
+        ]}/>
       </section>}
     </fieldset>
   </div>

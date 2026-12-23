@@ -1,0 +1,50 @@
+.root {
+  container-type:inline-size;
+  min-width:0;
+  font-size:.875rem;
+  line-height:1.45;
+  color:var(--card-foreground);
+  background:var(--card);
+}
+.tools,.footer {display:flex; align-items:center; flex-wrap:wrap; gap:.625rem; padding-block:.875rem}
+.tools select,.search input {
+  min-width:0;
+  max-width:100%;
+  height:2.625rem;
+  padding-inline:.7rem;
+  background:var(--background);
+  border:1px solid var(--input);
+  border-radius:.55rem;
+}
+.tools select {max-width:min(100%,14rem);text-overflow:ellipsis}
+.search {position:relative; margin-left:auto; flex:0 1 17rem;min-width:0}
+.search svg {position:absolute;left:.75rem;top:50%;transform:translateY(-50%);color:var(--muted-foreground)}
+.search input {width:100%;padding-left:2.1rem}
+.table {width:100%;border-collapse:collapse;text-align:left}
+.table th {background:var(--muted);font-size:.8125rem}
+.table th,.table td {border-bottom:1px solid var(--border);padding:.7rem .75rem;overflow-wrap:anywhere;vertical-align:middle}
+.table th button {display:flex;align-items:center;gap:.35rem;text-align:left;width:100%;min-height:1.7rem}
+.table th svg {flex-shrink:0;color:var(--muted-foreground)}
+.table th[aria-sort] button {color:var(--primary)}
+.table tbody tr:nth-child(even) {background:color-mix(in srgb,var(--muted) 35%,transparent)}
+.table tbody tr:hover {background:color-mix(in srgb,var(--secondary) 55%,transparent)}
+.footer {justify-content:space-between;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+.footer nav {display:flex;flex-wrap:wrap;border:1px solid var(--border);border-radius:.5rem}
+.footer button {display:grid;place-items:center;min-width:2.25rem;min-height:2.35rem;border-radius:.35rem}
+.footer button:disabled {opacity:.45}
+.footer button:enabled:hover {background:var(--accent)}
+.footer button[aria-current=page] {background:var(--primary);color:var(--primary-foreground)}
+.tools .mobileSort {display:none}
+@container (max-width: 48rem) {
+  .tools .mobileSort {display:inline-flex}
+  .tools > select {flex:1 1 8rem;max-width:100%}
+  .search {flex:1 1 100%}
+  .table,.table tbody,.table tr {display:block}
+  .table thead {display:none}
+  .table tr {border:1px solid var(--border);border-radius:.75rem;padding:.6rem .8rem;margin-bottom:.55rem}
+  .table td {display:block;border:0;padding:.3rem 0}
+  .table td[data-label] {display:grid;grid-template-columns:minmax(0,35%) minmax(0,1fr);gap:.625rem}
+  .table td[data-label]::before {content:attr(data-label);font-weight:500;color:var(--muted-foreground)}
+  .footer {justify-content:center;padding-block:.5rem}
+  .footer button {min-width:2rem;min-height:2.75rem}
+}

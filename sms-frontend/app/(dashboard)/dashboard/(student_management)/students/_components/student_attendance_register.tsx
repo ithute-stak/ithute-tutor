@@ -180,14 +180,14 @@ export default function StudentAttendanceDialog() {
                     size="lg"
                     className="rounded-2xl shadow-sm"
                 >
-                    <Plus className="size-4" />
+                    <Plus className="size-4" />Mark attendance
                 </Button>
             </DialogTrigger>
 
             <DialogContent className="overflow-hidden rounded-4xl border-0 p-0 shadow-2xl sm:max-w-3xl">
                 {/* HEADER */}
                 <div className="relative overflow-hidden bg-linear-to-br from-primary via-primary to-primary/80 px-8 py-8 text-primary-foreground">
-                    <div className="absolute inset-0 opacity-10">
+                    <div className="absolute inset-0 overflow-hidden opacity-10">
                         <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white" />
 
                         <div className="absolute bottom-0 left-0 h-24 w-24 rounded-full bg-white" />
