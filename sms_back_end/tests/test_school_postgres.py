@@ -619,8 +619,13 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     period = create_timetable_entry(slot,db,ctx)
     with pytest.raises(HTTPException,match="already"):
         create_timetable_entry(slot,db,ctx)
+    from routes.portal import _family_snapshot
+    snapshot = _family_snapshot(db, ctx, student.id)
+    assert snapshot["attendance_days"] == [{"date":today, "status":"late"}]
+    assert snapshot["results"] == []
     remove_period(period.id,db,ctx)
     publish_assessment(exam.id, True, db, ctx)
+    assert _family_snapshot(db,ctx,student.id)["results"][0]["score"] == 45
     card = report_card(student.id, term.id, db, ctx)
     assert card["overall_percentage"] == 90
     assert card["overall_grade"] == card["subjects"][0]["grade"] == "Excellent"
@@ -862,7 +867,13 @@ def test_family_access_and_adaptive_practice(workspace, monkeypatch):
     payload=families.FamilyLink(student_id=student.id,auth_user_id=parent.auth_user_id,email=parent.email,
                                 role="parent",verified=True)
     link=families.link_family(payload,db,ctx)
-    assert len(my_portal(db,family)["children"])==1
+    from routes.portal import family_statement
+    child = my_portal(db,family)["children"][0]
+    assert child["grade"] == grade.name and child["classroom"] == room.name
+    assert child["admission_number"] == db.get(Student,student.id).admission_number
+    assert family_statement(student.id,db,family).body.startswith(b"%PDF")
+    with pytest.raises(HTTPException,match="Family access"):
+        family_statement(student.id,db,SchoolContext(b.id,"guardian",user.id))
     with pytest.raises(HTTPException,match="already"):
         families.link_family(payload,db,ctx)
     notice=families.Notice(audience="families",title="School day",message="Open at seven")
@@ -904,6 +915,8 @@ def test_family_access_and_adaptive_practice(workspace, monkeypatch):
     lms.grade_submission(submission.id,lms.GradeSubmission(score=90,feedback="Good"),db,ctx)
     assert my_portal(db,family)["children"][0]["submissions"][0].feedback=="Good"
     families.unlink(link["id"],db,ctx)
+    with pytest.raises(HTTPException,match="Family access"):
+        family_statement(student.id,db,family)
     assert not my_portal(db,family)["children"]
     with pytest.raises(HTTPException):
         lms.learner_mastery(student.id,db,family)
@@ -1737,6 +1750,12 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
         assert "Not accepted" in messages[-1]["Subject"]
         assert "Staff only" not in messages[-1].get_content()
         if future:
+            from routes.portal import my_portal
+            from utils.school_context import SchoolContext
+            scheduled = my_portal(db,SchoolContext(sid,"guardian",entry.scheduled_guardian_id))
+            assert len(scheduled["scheduled"])==2 and not scheduled["children"]
+            assert all(item["classroom"]=="North" and item["admission_number"].startswith("2027")
+                       for item in scheduled["scheduled"])
             assert intake_calendar.activate_due(db,sid)==0
             assert db.query(StudentEnrollment).filter_by(status="scheduled").count()==2
             clock[0]=date(2027,1,1)

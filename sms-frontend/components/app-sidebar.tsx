@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import {ParentNavigation} from "./parent-navigation"
 import { NavMain } from "@/components/nav-main"
 import { ShieldCheck } from "lucide-react"
 import { NavSecondary } from "@/components/nav-secondary"
@@ -22,7 +23,8 @@ import {useSchoolWorkspace} from "@/provider/school_workspace_provider";
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { user } = useAppSelector((state) => state.auth);
-  const { workspace } = useSchoolWorkspace();
+  const { workspace, loading } = useSchoolWorkspace();
+  const family = workspace?.role==="parent" || workspace?.role==="guardian"
   const data = sidebarData(user)
   if (workspace?.role === "school_admin" || workspace?.is_platform_admin) {
     data.navMain.unshift({title: "Staff access", url: "/dashboard/access", icon: <ShieldCheck />})
@@ -64,11 +66,14 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
+        {!loading && workspace && (family ?
+          <React.Suspense><ParentNavigation/></React.Suspense> : <>
         <NavMain items={data.navMain} />
         <NavSecondary items={data.navSecondary} className="mt-auto" />
+        </>)}
       </SidebarContent>
       <SidebarFooter className="border-t border-sidebar-border">
-        <NavUser user={data.user} />
+        {family ? <span className="truncate px-2 text-sm">{data.user.email}</span> : <NavUser user={data.user} />}
       </SidebarFooter>
     </Sidebar>
   )
