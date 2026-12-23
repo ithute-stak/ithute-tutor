@@ -21,6 +21,7 @@ from database.multi_tenant_school_management.models import (
 )
 from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication as Application
 from routes.admissions import MANAGERS
+from routes.service.admission_register import Register, registers
 from routes.service.student_number import StudentAdmissionNumberService as Numbers
 from routes.service.intake_calendar import years, target_year, period
 from routes.workspace_access import record
@@ -55,6 +56,8 @@ class Settings(Fields):
 
 
 class ApplicationForm(Fields):
+    register_id: UUID | None = None
+    answers: list[str] = Field(default_factory=list, max_length=30)
     academic_year_id: UUID | None = None
     applicant_first_name: str = Field(min_length=1,max_length=100)
     applicant_last_name: str = Field(min_length=1,max_length=100)
@@ -96,8 +99,62 @@ def _options(db,school,public=False):
     config = _settings(db,school.id)
     choices = [dict(id=y.id,name=y.name,start=y.start_date,end=y.end_date) for y in years(db,school.id)]
     selected = next((y for y in choices if y["id"]==config["academic_year_id"]),None)
-    return dict(school=school.name,year=selected,years=[] if public else choices,grades=[dict(id=k,name=v) for k,v in grades.items()],
-                **config)
+    today = school_today(db, school.id)
+    available = {year["id"]: year for year in choices}
+    entries = []
+    for register, received in registers(db, school.id):
+        active = (school.is_registered and school.is_active and register.academic_year_id in available
+                  and register.open_on(today, received) and bool(set(register.grade_ids) & grades.keys()))
+        if public and not active:
+            continue
+        item = register.model_dump()
+        if public:
+            item.pop("capacity")
+        else:
+            item.update(received=received)
+        entries.append(dict(**item, active=active, year=available.get(register.academic_year_id)))
+    if public and not (selected and config["enabled"]):
+        if not entries:
+            raise HTTPException(404, "Applications are closed or the school link is unavailable.")
+        config = dict(enabled=False, checklist=[], revision=0, academic_year_id=None)
+        selected = None
+    if public:
+        allowed = set(grades) if selected else {g for item in entries for g in item["grade_ids"]}
+        grades = {k:v for k,v in grades.items() if k in allowed}
+    return dict(school=school.name,year=selected,years=[] if public else choices,
+                grades=[dict(id=k,name=v) for k,v in grades.items()], registers=entries, **config)
+
+
+@router.put("/registers")
+def save_register(payload:Register, db:Session=Depends(get_db), context:SchoolContext=Depends(admin)):
+    sid = context.school_id
+    if payload.school_id != sid:
+        raise HTTPException(409, "School changed. Reload admissions.")
+    school = _lock(db, sid)
+    existing = registers(db, sid)
+    current = next((r for r, _ in existing if r.id == payload.id), None)
+    if (payload.id and not current) or payload.revision != (current.revision if current else 0):
+        raise HTTPException(409, "Register changed. Reload admissions.")
+    if any(r.name.casefold() == payload.name.casefold() and r.id != payload.id for r, _ in existing):
+        raise HTTPException(409, "Use a different register name.")
+    if payload.enabled and not (school.is_registered and school.is_active):
+        raise HTTPException(409, "Verify this school before opening a register.")
+    target_year(db, sid, payload.academic_year_id)
+    if not set(payload.grade_ids) <= {g.id for _, g in _rooms(db, sid)}:
+        raise HTTPException(422, "Select grades with classes at this school.")
+    definition = payload.model_dump_json(exclude={"id","school_id","revision"})
+    params = dict(s=sid, key=payload.id or uuid4(), rev=payload.revision+1, data=definition)
+    if current:
+        db.execute(text("""UPDATE admission_registers SET revision=:rev, definition=CAST(:data AS jsonb)
+            WHERE school_id=:s AND id=:key"""), params)
+    else:
+        db.execute(text("""INSERT INTO admission_registers (school_id,id,revision,definition)
+            VALUES (:s,:key,:rev,CAST(:data AS jsonb))"""), params)
+    record(db,sid,context.user_id,"admissions.register",
+           {"register_id":str(params["key"]),"revision":params["rev"],"enabled":payload.enabled})
+    result = _options(db,school)
+    db.commit()
+    return result
 
 
 def _lock(db,sid):
@@ -135,9 +192,7 @@ def _public(db,sid,lock=False):
     item=(school.with_for_update() if lock else school).first()
     if item:
         bind_school(db,sid)
-        config = _settings(db,sid)
-        if config["enabled"] and config["academic_year_id"] and years(db,sid).filter_by(id=config["academic_year_id"]).first():
-            return item
+        return item
     raise HTTPException(404,"Applications are closed or the school link is unavailable.")
 
 
@@ -161,7 +216,18 @@ def _store(db,app,label,kind,data):
 
 
 def _submit(db,sid,form,files,actor=None):
-    config=_settings(db,sid)
+    snapshot = {}
+    register = None
+    if form.register_id:
+        register = next((r for r, count in registers(db, sid) if r.id == form.register_id
+                         and r.open_on(school_today(db, sid), count)), None)
+        if not register:
+            raise HTTPException(409, "Register unavailable or full. Reload admissions.")
+        config = register.model_dump()
+    else:
+        config = _settings(db,sid)
+        if form.answers or (not actor and not (config["enabled"] and config["academic_year_id"])):
+            raise HTTPException(404, "Applications are closed or the school link is unavailable.")
     if form.revision!=config["revision"] or len(files)!=len(config["checklist"]):
         raise HTTPException(409,"Reload the checklist and supply every required document.")
     if form.date_of_birth>school_today(db,sid) or not _rooms(db,sid).filter(Grade.id==form.desired_grade_id).first():
@@ -169,6 +235,10 @@ def _submit(db,sid,form,files,actor=None):
     year=target_year(db,sid,config["academic_year_id"])
     if form.academic_year_id != year.id:
         raise HTTPException(409,"The intake year has changed. Reload the application.")
+    if register:
+        register.validate_answers(form, year.start_date)
+        snapshot = dict(register_id=str(register.id), register_name=register.name, revision=register.revision,
+                        definition=register.model_dump(mode="json"), answers=form.answers)
     duplicate=db.query(Application).filter(
         Application.school_id==sid, Application.status!="rejected",
         func.lower(Application.applicant_first_name)==form.applicant_first_name.lower(),
@@ -177,9 +247,9 @@ def _submit(db,sid,form,files,actor=None):
         func.lower(Application.guardian_email)==form.guardian_email.lower()).first()
     if duplicate:
         raise HTTPException(409,"Unable to submit another matching application. Contact the school.")
-    fields=form.model_dump(exclude={"gender","nationality","revision","consent","academic_year_id"})
+    fields=form.model_dump(exclude={"register_id","answers","gender","nationality","revision","consent","academic_year_id"})
     fields["guardian_email"]=form.guardian_email.lower()
-    app=Application(school_id=sid,**fields,intake=dict(academic_year_id=str(year.id),academic_year=year.name,gender=form.gender,nationality=form.nationality,
+    app=Application(school_id=sid,**fields,intake=dict(**snapshot,academic_year_id=str(year.id),academic_year=year.name,gender=form.gender,nationality=form.nationality,
         checklist=config["checklist"],source="staff" if actor else "online",consent=True))
     db.add(app)
     db.flush()

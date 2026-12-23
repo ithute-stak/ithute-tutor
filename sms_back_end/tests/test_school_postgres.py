@@ -1598,21 +1598,16 @@ def test_year_end_permissions_and_override():
         end._review(data,plan)
 
 
-@pytest.mark.parametrize("future", [False, True])
-@pytest.mark.parametrize("reply", ["staff","accept","decline","full"])
-def test_school_intake_journey(workspace, monkeypatch, future, reply):
+def intake_workspace(workspace, monkeypatch, future):
     from datetime import date
     from routes.service import intake_calendar
     from database.multi_tenant_school_management.models.academic_core import AcademicYear, AcademicTerm
-    import json
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from database.session import get_db
     from database.multi_tenant_school_management.models import (
-        Class, Grade, SchoolClass, StudentEnrollment, ParentStudent)
+        Class, Grade, SchoolClass)
     from routes import school_intake as intake, admissions
     from utils.auth.tokens import get_current_user
-    from utils.auth.local_school import activate
     db, user, (a,b), links = workspace
     select_school(db,user,b)
     b.is_registered=True
@@ -1647,6 +1642,23 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
     app.dependency_overrides[get_db]=session
     app.dependency_overrides[get_current_user]=lambda:user
     admin={"X-School-ID":str(sid)}
+    return app, admin, clock, year, term, grade_id, room_id, connection
+
+
+@pytest.mark.parametrize("future", [False, True])
+@pytest.mark.parametrize("reply", ["staff","accept","decline","full"])
+def test_school_intake_journey(workspace, monkeypatch, future, reply):
+    import json
+    from datetime import date
+    from fastapi.testclient import TestClient
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear
+    from database.multi_tenant_school_management.models import SchoolClass, StudentEnrollment, ParentStudent
+    from routes.service import intake_calendar
+    from utils.auth.local_school import activate
+
+    db, _, (a, b), _ = workspace
+    app, admin, clock, year, term, grade_id, room_id, connection = intake_workspace(workspace, monkeypatch, future)
+    sid, other = b.id, a.id
     with TestClient(app, client=(f"192.0.2.{50+int(future)+2*["staff","accept","decline","full"].index(reply)}", 5050)) as client:
         public=f"/admissions/public/{sid}"
         assert client.get(public).status_code==404
@@ -2530,3 +2542,61 @@ def test_policy_versions_per_school(workspace, monkeypatch):
         assert ac.get_configuration(second, other).revision == 0
         with pytest.raises(HTTPException):
             require_school_roles(*ac.ACADEMIC_MANAGERS)(other)
+
+
+def test_separate_admission_registers(workspace, monkeypatch):
+    import json
+    from datetime import date
+    from fastapi.testclient import TestClient
+
+    db, _, (a, b), _ = workspace
+    app, admin, clock, year, _, grade_id, _, connection = intake_workspace(workspace, monkeypatch, True)
+    sid, other = b.id, a.id
+    with TestClient(app, client=(f"192.0.2.{85}", 5050)) as client:
+        public=f"/admissions/public/{sid}"
+        assert client.get(public).status_code==404
+        path="/admissions/registers"
+        cfg=dict(school_id=str(sid), academic_year_id=str(year.id), grade_ids=[str(grade_id)],
+                 name="Main intake",opens="2026-12-22",closes="2026-12-23", enabled=True,
+                 checklist=["Record"], revision=0, capacity=1, min_age=6, max_age=7,
+                 questions=[dict(label="Language", kind="choice", required=True, choices=["A","B"])])
+        def save(**kwargs):
+            return client.put(path, headers=admin, json=dict(cfg, **kwargs))
+        assert client.put(path, headers={"X-School-ID":str(other)}, json=cfg).status_code == 403
+        assert save(school_id=str(other)).status_code == 409
+        assert save(grade_ids=[str(uuid4())]).status_code == 422
+        assert save(academic_year_id=str(uuid4())).status_code == 409
+        assert save(name="Draft",enabled=False).status_code == 200
+        assert client.get(public).status_code == 404
+        response=save()
+        assert response.status_code == 200, response.text
+        reg=client.get(public).json()["registers"][0]
+        assert reg["name"]=="Main intake"
+        assert save(name="Other",questions=[]).status_code==200
+        assert len(client.get(public).json()["registers"])==2
+        assert save(id=reg["id"]).status_code==409
+        form=dict(applicant_first_name="Sample",applicant_last_name="Learner",date_of_birth="2021-01-01",
+                  gender="female",nationality="Mosotho",guardian_name="Test Guardian",
+                  guardian_email=f"{uuid4().hex}@example.org",guardian_phone="50123456",
+                  desired_grade_id=str(grade_id), revision=1,consent=True,
+                  academic_year_id=str(year.id),register_id=reg["id"],answers=["B"])
+        def submit(**kwargs):
+            return client.post(public,data={"details":json.dumps(dict(form,**kwargs))},
+                               files={"documents":("record.pdf",b"%PDF-1.4 test")})
+        assert submit(answers=["wrong"]).status_code==422
+        assert submit(date_of_birth="2021-01-02").status_code==422
+        assert submit(revision=0).status_code==409
+        assert submit(register_id=str(uuid4())).status_code==409
+        assert submit().status_code==201
+        assert submit(applicant_first_name="Second").status_code==409
+        assert len(client.get(public).json()["registers"])==1
+        assert save(id=reg["id"],revision=1,questions=[],capacity=3).status_code==200
+        snapshot=client.get("/admissions/applications",headers=admin).json()[0]["intake"]
+        assert snapshot["definition"]["questions"][0]["label"]=="Language"
+        assert snapshot["answers"]==["B"]
+        clock[0]=date(2026,12,24)
+        assert client.get(public).status_code==404
+    from database.session import bind_school
+    with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as alternate:
+        bind_school(alternate, other)
+        assert alternate.scalar(text("SELECT count(*) FROM admission_registers")) == 0

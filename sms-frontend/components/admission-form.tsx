@@ -8,7 +8,14 @@ import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
 
 type Year={id:string,name:string,start:string,end:string}
-export type Intake={year:Year|null,years:Year[],academic_year_id:string|null,school:string,enabled:boolean,revision:number,grades:{id:string,name:string}[],checklist:string[]}
+export type Question={label:string,help:string,kind:"text"|"date"|"choice",choices:string[],required:boolean}
+export type Register={
+  id:string|null,revision:number,school_id:string,name:string,description:string,enabled:boolean,
+  grade_ids:string[],academic_year_id:string,opens:string|null,closes:string|null,
+  capacity:number|null,min_age:number|null,max_age:number|null,checklist:string[],questions:Question[]
+}
+export type SavedRegister=Register & {id:string,year:Year|null,active:boolean,received:number}
+export type Intake={registers?:SavedRegister[],year:Year|null,years:Year[],academic_year_id:string|null,school:string,enabled:boolean,revision:number,grades:{id:string,name:string}[],checklist:string[]}
 export const control="block w-full min-w-0 rounded-lg border bg-background p-2 text-sm"
 export const panel="min-w-0 space-y-4 rounded-2xl border bg-card p-5 text-sm shadow-sm"
 export const root="/api/admissions"
@@ -33,7 +40,46 @@ function fileProblem(file?:File){
   return ""
 }
 
-export function AdmissionForm({options,school,received}:{options:Intake,school:string,received?:(ref:string)=>void}){
+type FormProps={options:Intake,school:string,received?:(ref:string)=>void,initial?:string}
+export function AdmissionForm({options,school,received,initial}:FormProps){
+  const registers=options.registers?.filter(r=>r.active)??[]
+  const standard=Boolean(options.year&&(received||options.enabled))
+  const [id,choose]=useState(initial||(!standard&&registers.length===1?registers[0].id:""))
+  const selected=registers.find(r=>r.id===id)
+  if(id&&!selected)return <p role="alert">This register is closed or unavailable. Please contact the school.</p>
+  const current=selected?{...options,...selected,grades:options.grades.filter(g=>selected.grade_ids.includes(g.id))}:options
+  return <div className="min-w-0 space-y-4">
+    {!initial&&registers.length>0&&(standard||registers.length>1)&&
+      <label className="block font-medium">Admission register
+        <select className={control} value={id} onChange={e=>choose(e.target.value)}>
+          <option value="" disabled={!standard}>{standard?"General intake · "+options.year?.name:"Choose a register"}</option>
+          {registers.map(r=><option key={r.id} value={r.id}>{r.name} · {r.year?.name}</option>)}
+        </select>
+        <small>Changing the register starts a new form.</small>
+      </label>}
+    {selected&&<section className={panel+" [overflow-wrap:anywhere]"}>
+      <h2 className="text-lg font-semibold">{selected.name} · {selected.year?.name}</h2>
+      {selected.description&&<p>{selected.description}</p>}
+      {selected.closes&&<p>Applications close {selected.closes}</p>}
+      {(selected.min_age!=null||selected.max_age!=null)&&<p>Age on {selected.year?.start} · {selected.min_age!=null&&"Minimum "+selected.min_age} {selected.max_age!=null&&"Maximum "+selected.max_age}</p>}
+    </section>}
+    {(selected||standard||!registers.length)&&<Steps key={id} options={current} school={school} received={received} register={selected}/>}
+  </div>
+}
+
+export function Questions({questions}:{questions:Question[]}){
+  return <div className={styles.grid}>{questions.map((q,i)=><label className="[overflow-wrap:anywhere]" key={i}>
+    {q.label}{!q.required&&" (optional)"}
+    {q.help&&<small>{q.help}</small>}
+    {q.kind==="choice"?<select required={q.required} name={"extra"+i} defaultValue="">
+      <option value="">Select an option</option>
+      {q.choices.map((v,j)=><option key={j} value={v}>{v}</option>)}
+    </select>:<input type={q.kind} maxLength={500} name={"extra"+i} required={q.required}/>}
+  </label>)}</div>
+}
+
+function Steps({options,school,received,register}:FormProps & {register?:SavedRegister}){
+  const questions=register?.questions??[]
   const [step,setStep]=useState(0)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState("")
@@ -66,7 +112,7 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
         if(field.type==="file")field.setCustomValidity(fileProblem(field.files?.[0]))
         else if(field.type==="text"){
           field.value=field.value.trim()
-          field.setCustomValidity(field.value.length<Math.max(1,field.minLength)?"Enter a valid "+(field.name==="guardian_name"?"full name.":"value."):"")
+          field.setCustomValidity((field.required||field.value!=="")&&field.value.length<Math.max(1,field.minLength)?"Enter a valid "+(field.name==="guardian_name"?"full name.":"value."):"")
         }
       }
       if(!field.reportValidity())return
@@ -80,7 +126,9 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
       return
     }
     const body=new FormData()
-    body.append("details",JSON.stringify({...Object.fromEntries(data),academic_year_id:options.year?.id,consent:data.has("consent"),revision:options.revision}))
+    const answers=questions.map((_,i)=>String(data.get("extra"+i)??""))
+    questions.forEach((_,i)=>data.delete("extra"+i))
+    body.append("details",JSON.stringify({...Object.fromEntries(data),register_id:register?.id,answers,academic_year_id:options.year?.id,consent:data.has("consent"),revision:options.revision}))
     docs.forEach(f=>body.append("documents",f))
     setBusy(true)
     setError("")
@@ -103,7 +151,7 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
   if(!options.year)return <p role="status">The school needs to select an academic year before taking applications.</p>
   const summary=[
     [["Learner",review.applicant_first_name+" "+review.applicant_last_name],["Date of birth",review.date_of_birth],["Gender",review.gender],["Nationality",review.nationality],["Grade",gradeName(grades.find(g=>g.id===review.desired_grade_id)?.name??"")]],
-    [["Full name",review.guardian_name],["Email address",review.guardian_email],["Phone number",review.guardian_phone]],
+    [["Full name",review.guardian_name],["Email address",review.guardian_email],["Phone number",review.guardian_phone],...questions.map((q,i)=>[q.label,review["extra"+i]||"—"])],
     options.checklist.map((label,i)=>[label,files[i]?.name])
   ]
   return <div className={styles.shell}>
@@ -142,6 +190,7 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
           <label>Email address<input type="email" required name="guardian_email" autoComplete="email" maxLength={254} placeholder="name@example.com"/></label>
           <label>Phone number<input type="tel" required name="guardian_phone" autoComplete="tel" pattern="[+]?[0-9]{8,15}" title="Enter 8 to 15 digits, optionally starting with +" placeholder="+266…"/></label>
         </div>
+        {questions.length>0&&<><h3 className="my-4 font-semibold">School questions</h3><Questions questions={questions}/></>}
       </fieldset>
       <fieldset hidden={step!==2} disabled={busy} aria-label={steps[2]}>
         {options.checklist.map((item,i)=>{
@@ -163,7 +212,7 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
       <fieldset hidden={step!==3} disabled={busy} aria-label={steps[3]}>
         {step===3&&summary.map((items,i)=><section key={i} className={styles.summary}>
           <h3>{steps[i]}<button type="button" aria-label={"Edit "+steps[i]} onClick={()=>go(i)}><Pencil size={14}/> Edit</button></h3>
-          <dl>{items.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+          <dl>{items.map(([label,value],index)=><div key={index}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         </section>)}
         <label className={styles.consent}><input required type="checkbox" name="consent"/>
           I confirm that the guardian authorises this application and the use of these records by {options.school} for admission and enrolment. Status updates will go to the guardian email above.</label>
