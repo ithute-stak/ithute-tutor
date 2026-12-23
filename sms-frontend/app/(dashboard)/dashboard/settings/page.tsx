@@ -11,6 +11,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import Link from "next/link"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 import { ReportDesign } from "@/components/report-review"
+import {SchoolRecords} from "@/components/school-records"
 import { SchoolRules } from "@/components/school-rules"
 import { GraduationCap, ArrowUpRight, School, Users, BookOpen, CalendarDays, ClipboardList, FileText, Shield, Briefcase } from "lucide-react"
 import { Plus } from 'lucide-react'
@@ -45,10 +46,10 @@ export default function SchoolConfigurations() {
     if(!workspace) return <p className="p-6">{loading?"Loading school…":"Select a school to view its configuration."}</p>
     const manage=workspace.is_platform_admin || ["school_admin","principal","vice_principal"].includes(workspace.role)
     const finance=workspace.is_platform_admin || ["school_admin","principal","bursar","accountant"].includes(workspace.role)
-    return <Workspace key={workspace.school.id} id={workspace.school.id} name={workspace.school.name} manage={manage} finance={finance}/>
+    return <Workspace records={workspace.is_platform_admin||workspace.role==="school_admin"} key={workspace.school.id} id={workspace.school.id} name={workspace.school.name} manage={manage} finance={finance}/>
 }
 
-function Workspace({id,name,manage,finance}:{id:string,name:string,manage:boolean,finance:boolean}){
+function Workspace({id,name,manage,finance,records}:{records:boolean,id:string,name:string,manage:boolean,finance:boolean}){
     const [hash,setHash]=React.useState("")
     React.useEffect(()=>{
         const sync=()=>setHash(location.hash.slice(1))
@@ -57,7 +58,7 @@ function Workspace({id,name,manage,finance}:{id:string,name:string,manage:boolea
         return ()=>window.removeEventListener("hashchange",sync)
     },[])
     const sections=[...(manage?[["overview","Overview"]]:[]),["calendar","Calendar"],
-        ...(manage?[["rules","School rules"],["reports","Report cards"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
+        ...(manage?[["rules","School rules"],["reports","Report cards"]]:[]),...(records?[["records","School records"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
     const active=sections.some(([key])=>key===hash)?hash:sections[0][0]
     return <main className="mx-auto w-full max-w-7xl space-y-5 p-3 sm:p-6">
         <header className="ithute-cover rounded-2xl p-5 sm:p-7 text-white">
@@ -81,6 +82,7 @@ function Workspace({id,name,manage,finance}:{id:string,name:string,manage:boolea
         <div hidden={active!=="calendar"}><CalendarSettings/></div>
         {manage && <div hidden={active!=="rules"}><SchoolRules school={id} name={name}/></div>}
         {manage && <div hidden={active!=="reports"}><ReportDesign school={id} name={name}/></div>}
+        {records&&active==="records"&&<SchoolRecords school={id}/>}
         {active==="fees" && <FeeSettings school={id}/>}
     </main>
 }

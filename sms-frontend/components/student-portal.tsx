@@ -1,5 +1,7 @@
 "use client"
 
+import {SharedRecord} from "./school-records"
+
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 import Link from "next/link"
@@ -52,7 +54,7 @@ function Overview({data}:{data:Student}){
 }
 
 function Contents({id,tab,data,refresh}:{id:string,tab:string,data:Student,refresh:()=>void}){
-  if(tab==="home")return <Overview data={data}/>
+  if(tab==="home")return <><Overview data={data}/><SharedRecord key={id+data.student_id} school={id} student={data.student_id}/></>
   if(!data.learning&&learningTabs.includes(tab))return <p className={panel}>Online learning is disabled for this school.</p>
   if(tab==="notices")return data.notices?.length?<Notices id={id} manage={false} items={data.notices} refresh={refresh}/>:<p>No school announcements yet.</p>
   if(tab==="practice")return <StudentPractice key={data.student_id} id={id} student={data.student_id} subjects={data.subjects}/>
