@@ -48,7 +48,7 @@ export function SiteHeader() {
             const href = "/" + segments.slice(0, index + 1).join("/")
 
             const label = segment
-                .replace("-", " ")
+                .replaceAll("-", " ")
                 .replace(/\b\w/g, (c) => c.toUpperCase())
 
             return {
@@ -93,13 +93,13 @@ export function SiteHeader() {
     )
 
     return (
-        <header className="flex h-(--header-height) shrink-0 items-center justify-between border-b bg-card px-3 lg:px-6">
+        <header className="sticky top-0 z-20 flex h-(--header-height) shrink-0 items-center justify-between border-b bg-card px-3 lg:px-6">
             <div className="flex min-w-0 items-center gap-2">
                 <SidebarTrigger className="-ml-1 shrink-0" />
 
                 <Separator orientation="vertical" className="mx-2 hidden h-4 lg:block" />
 
-                <div className="hidden items-center gap-1 text-sm font-medium lg:flex">
+                <div className="hidden min-w-0 items-center gap-2 overflow-hidden text-sm font-medium xl:flex">
                     {pathname === "/" ? (
                         <span>Home</span>
                     ) : (
@@ -113,7 +113,7 @@ export function SiteHeader() {
                                         {item.label}
                                     </Link>
                                 ) : (
-                                    <span className="text-foreground">
+                                    <span className="text-foreground truncate">
                                         {item.label}
                                     </span>
                                 )}

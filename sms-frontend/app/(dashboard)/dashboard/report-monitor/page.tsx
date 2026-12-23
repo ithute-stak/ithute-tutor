@@ -3,7 +3,7 @@
 import {useEffect,useState} from "react"
 import {toast} from "sonner"
 import Link from "next/link"
-import {AlarmClock,CheckCheck,Download,Eye,MailCheck,RefreshCw,TriangleAlert} from "lucide-react"
+import {ChevronDown,SlidersHorizontal,AlarmClock,CheckCheck,Download,Eye,MailCheck,RefreshCw,TriangleAlert} from "lucide-react"
 import {Button} from "@/components/ui/button"
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {failure} from "@/components/school-services"
@@ -36,23 +36,23 @@ const filters:Record<string,[string,(r:Row)=>boolean]>={
 const metrics=[["accepted",MailCheck],["opened",Eye],["downloaded",Download],["confirmed",CheckCheck],["scheduled",AlarmClock],["exhausted",TriangleAlert]] as const
 
 function Details({r,limit}:{r:Row;limit:number}){
-  return <details className="group border-b last:border-0">
-    <summary className="grid cursor-pointer gap-3 p-4 hover:bg-muted/50 sm:grid-cols-2 lg:grid-cols-[1.5fr_1fr_1fr_1.1fr]">
-      <div className="min-w-0 break-words"><strong>{r.learner}</strong> · {r.number}
+  return <details className="group border-b last:border-0 open:bg-muted/40">
+    <summary className="grid cursor-pointer grid-cols-2 gap-3 p-4 hover:bg-muted/50 xl:grid-cols-[1.5fr_1fr_1fr_1.1fr]">
+      <div className="col-span-2 min-w-0 break-words xl:col-span-1"><strong>{r.learner}</strong> · {r.number}
         <p className="text-muted-foreground">{r.room||"Unassigned"} · {termName(r)}</p>
         <p className="mt-2">{r.parent||"No linked guardian"}</p><p className="break-all text-xs text-muted-foreground">{r.email}</p>
       </div>
       <div><p className="text-xs font-medium text-muted-foreground">Email delivery</p>
-        <b className={r.delivery==="failed"?"text-destructive":""}>{labels[r.delivery||""]||"No email recorded"}</b>
+        <b className={r.delivery==="failed"?"text-destructive":accepted(r)?"text-primary":""}>{labels[r.delivery||""]||"No email recorded"}</b>
         {r.accepted_at&&<p className="text-xs">{date(r.accepted_at)}</p>}</div>
       <div><p className="text-xs font-medium text-muted-foreground">Parent activity</p>
         {r.opened&&<p>Opened</p>}{r.downloaded&&<p>Downloaded</p>}{r.confirmed&&<p>Confirmed</p>}
         {!done(r)&&<p>{r.guardian?"Awaiting activity":"—"}</p>}</div>
-      <div><p className="text-xs font-medium text-muted-foreground">Next reminder</p>
-        <b className={r.status==="exhausted"?"text-destructive":""}>{labels[r.status]}</b>
+      <div className="col-span-2 xl:col-span-1"><p className="text-xs font-medium text-muted-foreground">Next reminder</p>
+        <b className={r.status==="exhausted"?"inline-block rounded-md bg-destructive/10 px-2 py-0.5 text-destructive":""}>{labels[r.status]}</b>
         {r.next_at&&<p>{date(r.next_at)}</p>}
         <p className="text-xs">{r.auto_count||0} automatic attempts · limit {limit}</p>
-        <span className="mt-2 inline-block text-xs font-semibold text-primary underline group-open:hidden">View history</span>
+        <span className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-primary group-open:hidden">View history<ChevronDown size={14}/></span>
         <span className="hidden text-xs text-primary group-open:inline">Hide history</span>
       </div>
     </summary>
@@ -95,6 +95,7 @@ function Monitor({school,name}:{school:string;name:string}){
       toast.error("Could not export these reports. Refresh activity and try again.")
     } finally {setExporting("")}
   }
+  const [mobileFilters,toggleFilters]=useState(false)
   const [page,go]=useState(0)
   useEffect(()=>{
     const controller=new AbortController()
@@ -112,30 +113,36 @@ function Monitor({school,name}:{school:string;name:string}){
   const count=new Set(scope.map(r=>r.term_id+r.student_id)).size
   return <main className="mx-auto w-full min-w-0 max-w-7xl space-y-5 p-4 text-sm md:p-7">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <div><p className="font-medium text-primary">{name}</p><h1 className="text-2xl font-bold">Report card monitoring</h1>
+      <div><p className="font-medium text-primary">{name}</p><h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Report card monitoring</h1>
         <p className="text-xs text-muted-foreground">{updated?"Updated "+date(updated)+" · "+times.resolvedOptions().timeZone:""}</p></div>
       <div className="flex flex-wrap gap-2"><Button variant="outline" asChild><Link href="/dashboard/results">Results</Link></Button>
         <Button onClick={()=>{refresh(tick+1);fail("");stamp("");set(undefined);go(0)}}><RefreshCw/>Refresh activity</Button></div>
     </header>
     {error?<p role="alert">{error}</p>:!data?<p role="status">Loading published reports…</p>:<>
-      <div className="flex flex-wrap justify-between gap-3 rounded-xl bg-secondary p-4">
-        <p>Automatic reminders {data.automatic?"on":"off"} · {data.limit} attempts per parent and report</p>
-        <Link className="font-semibold underline" href="/dashboard/settings#reports">Report settings</Link>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-3 gap-2 xl:grid-cols-6">{metrics.map(([key,Icon])=>
+        <button key={key} aria-pressed={status===key} className="tutor-panel rounded-xl border p-2.5 text-left text-xs font-medium hover:border-primary aria-pressed:border-primary aria-pressed:bg-secondary aria-pressed:ring-1 aria-pressed:ring-primary sm:p-4 sm:text-sm" onClick={()=>{filter(status===key?"all":key);go(0)}}>
+          <Icon className={key==="exhausted"?"float-right text-destructive":"float-right text-primary"} size={18}/>
+          <strong className="mb-1 block text-xl tabular-nums sm:text-2xl">{scope.filter(filters[key][1]).length}</strong>{filters[key][0]}</button>)}</div>
+      <div className="tutor-panel rounded-2xl border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button variant="outline" className="sm:hidden" aria-expanded={mobileFilters} aria-controls="monitor-filters" onClick={()=>toggleFilters(!mobileFilters)}>
+            <SlidersHorizontal/>Filters {room||term||query||status!=="all"?"· Active":""}</Button>
+          <h2 className="hidden items-center gap-2 font-semibold sm:flex"><SlidersHorizontal size={16}/>Filter activity</h2>
+          {(room||term||query||status!=="all")&&<Button variant="ghost" size="sm" onClick={()=>{chooseRoom("");chooseTerm("");search("");filter("all");go(0)}}>Clear filters</Button>}
+          <Link aria-label="Report reminder settings" className="text-xs font-medium text-primary hover:underline sm:ml-auto" href="/dashboard/settings#reports">Reminders {data.automatic?"on":"off"} · Limit {data.limit} →</Link>
+        </div>
+      <div id="monitor-filters" className={(mobileFilters?"grid":"hidden")+" mt-3 gap-3 sm:grid sm:grid-cols-2 xl:grid-cols-4"}>
         <label>Term<select className={field} value={term} onChange={e=>{chooseTerm(e.target.value);go(0)}}><option value="">All terms</option>
           {Array.from(terms,([id,n])=><option key={id} value={id}>{n}</option>)}</select></label>
         <label>Class<select className={field} value={room} onChange={e=>{chooseRoom(e.target.value);go(0)}}><option value="">All classes</option>
           {Array.from(rooms,([id,n])=><option key={id} value={id}>{n}</option>)}</select></label>
-        <label>Search<input className={field} value={query} maxLength={512} placeholder="Learner, admission no. or parent" onChange={e=>{search(e.target.value);go(0)}}/></label>
+        <label>Search<input className={field} value={query} maxLength={512} placeholder="Learner, no. or parent" onChange={e=>{search(e.target.value);go(0)}}/></label>
         <label>Status<select className={field} value={status} onChange={e=>{filter(e.target.value);go(0)}}>{Object.entries(filters).map(([k,[n]])=><option key={k} value={k}>{n}</option>)}</select></label>
       </div>
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">{metrics.map(([key,Icon])=>
-        <button key={key} aria-pressed={status===key} className="rounded-xl border bg-card p-3 text-left hover:bg-muted aria-pressed:ring-2 aria-pressed:ring-primary" onClick={()=>{filter(status===key?"all":key);go(0)}}>
-          <Icon className={key==="exhausted"?"text-destructive":"text-primary"} size={18}/>
-          <strong className="block text-2xl">{scope.filter(filters[key][1]).length}</strong>{filters[key][0]}</button>)}</div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm">Export all {shown.length} matching rows across pages, including reminder history.</p>
+      </div>
+      <section className="tutor-panel overflow-hidden rounded-2xl border">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-4">
+        <p className="text-sm"><strong>{shown.length} matching {shown.length===1?"record":"records"}</strong> · {count} {count===1?"report":"reports"} in scope</p>
         <div className="flex flex-wrap gap-2">
           {(["xlsx","pdf"] as const).map(kind=><Button key={kind} variant="outline" size="sm"
             disabled={!!exporting||!shown.length} onClick={()=>download(kind)}>
@@ -143,12 +150,14 @@ function Monitor({school,name}:{school:string;name:string}){
           </Button>)}
         </div>
       </div>
-      <p>{count} published reports · {scope.filter(r=>r.guardian).length} parent-report pairs · {shown.length} rows shown by filter</p>
-      <p className="text-xs text-muted-foreground">Counts use the latest published copy for each learner and term. Email acceptance does not confirm inbox delivery. Views and downloads cover Tutor only. Earlier copies may have totals without a detailed history.</p>
-      <section className="overflow-hidden rounded-xl border bg-card">
         {!shown.length&&<p className="p-6">{!rows.length?"No published report cards yet. Publish a reviewed report in Results to begin tracking.":"No reports match these filters."}</p>}
         {shown.slice(page*20,page*20+20).map(r=><Details key={r.student_id+r.term_id+r.guardian} r={r} limit={data.limit}/>)}
       </section>
+      <details className="text-xs leading-relaxed text-muted-foreground">
+        <summary className="font-medium text-primary">About activity counts and exports</summary>
+        <p>Exports include every matching row across pages and its reminder history. Each linked parent is counted separately.</p>
+      <p className="text-xs text-muted-foreground">Counts use the latest published copy for each learner and term. Email acceptance does not confirm inbox delivery. Views and downloads cover Tutor only. Earlier copies may have totals without a detailed history.</p>
+      </details>
       {shown.length>20&&<div className="flex items-center justify-between"><Button disabled={!page} onClick={()=>go(page-1)}>Previous</Button> Page {page+1} of {Math.ceil(shown.length/20)}<Button disabled={(page+1)*20>=shown.length} onClick={()=>go(page+1)}>Next</Button></div>}
     </>}
   </main>

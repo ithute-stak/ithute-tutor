@@ -59,21 +59,21 @@ function Workspace({id,name,manage,finance}:{id:string,name:string,manage:boolea
     const sections=[...(manage?[["overview","Overview"]]:[]),["calendar","Calendar"],
         ...(manage?[["rules","School rules"],["reports","Report cards"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
     const active=sections.some(([key])=>key===hash)?hash:sections[0][0]
-    return <main className="mx-auto max-w-7xl space-y-5 p-3 sm:p-6">
-        <header className="rounded-2xl bg-gradient-to-br from-[#10263e] to-[#126c75] p-6 text-white">
+    return <main className="mx-auto w-full max-w-7xl space-y-5 p-3 sm:p-6">
+        <header className="ithute-cover rounded-2xl p-5 sm:p-7 text-white">
             <p className="break-words text-sm font-medium text-teal-100">{name}</p>
             <h1 className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">School Configurations</h1>
             <p className="mt-2 text-sm">Changes apply only to this school.</p>
         </header>
-        <nav aria-label="School configuration sections" className="flex flex-wrap gap-2">
-            {sections.map(([key,label])=><Button key={key} asChild variant={key===active?"default":"outline"}>
+        <nav aria-label="School configuration sections" className="flex flex-wrap gap-1 rounded-xl border bg-card p-1.5">
+            {sections.map(([key,label])=><Button key={key} asChild variant={key===active?"default":"ghost"}>
                 <a href={"#"+key} aria-current={key===active?"page":undefined}>{label}</a>
             </Button>)}
         </nav>
         {active==="overview" && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {tools.map(([label,detail,path,Icon])=><Link key={path} href={"/dashboard/"+path}
-                className="group rounded-2xl border bg-card p-5 transition hover:border-primary hover:shadow-sm">
-                <div className="mb-4 flex items-center justify-between text-primary"><Icon/><ArrowUpRight size={18}/></div>
+                className="tutor-panel group rounded-2xl border p-4 transition hover:border-primary/60 hover:shadow-md sm:p-5">
+                <div className="mb-4 flex items-center justify-between text-primary"><span className="rounded-xl bg-secondary p-2.5"><Icon size={22}/></span><ArrowUpRight className="text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" size={18}/></div>
                 <h2 className="font-semibold">{label}</h2>
                 <p className="mt-1 text-sm text-muted-foreground">{detail}</p>
             </Link>)}

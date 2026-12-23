@@ -54,13 +54,19 @@ function Desk({school,admin}:{school:string,admin:boolean}){
     refresh(v=>v+1)
   }
   return <main className="mx-auto max-w-7xl space-y-5 p-3 sm:p-6">
-    <header className="space-y-2 rounded-2xl bg-gradient-to-br from-[#10263e] to-[#126c75] p-6 text-white">
+    <header className="space-y-2 rounded-2xl ithute-cover p-5 text-white sm:p-7">
       <p className="flex items-center gap-2 text-sm text-teal-100"><GraduationCap/>{options?.school}</p>
-      <h1 className="text-2xl font-bold">Student admissions</h1>
-      <p className="text-sm">{options?.enabled&&options.year?"Online applications open":"Online applications closed"} · {rows.length} applications · {rows.filter(r=>r.status==="waitlisted").length} waiting</p>
+      <h1 className="text-2xl font-bold sm:text-3xl">Student admissions</h1>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        {options&&<span className="inline-flex items-center gap-2 rounded-full bg-black/20 px-3 py-1">
+          <span className={"size-2 rounded-full "+(options.enabled&&options.year?"bg-ithute-mint":"bg-ithute-gold")}/>
+          {options.enabled&&options.year?"Online applications open":"Online applications closed"}
+        </span>}
+        {options&&<span>{rows.length} applications · {rows.filter(r=>r.status==="waitlisted").length} waiting</span>}
+      </div>
     </header>
-    <nav className="flex flex-wrap gap-2">{["Register","New application","Online intake"].map(t=>
-      <Button key={t} variant={tab===t?"default":"outline"} onClick={()=>{setTab(t);setNotice("")}}>{t}</Button>)}
+    <nav aria-label="Student admissions" className="flex flex-wrap gap-1 rounded-xl border bg-card p-1.5">{["Register","New application","Online intake"].map(t=>
+      <Button key={t} variant={tab===t?"default":"ghost"} aria-pressed={tab===t} onClick={()=>{setTab(t);setNotice("")}}>{t}</Button>)}
       <Button asChild variant="outline"><Link href="/dashboard/students/admissions">Transfers</Link></Button>
     </nav>
     {error&&<p role="alert">{error} <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p>}
@@ -76,11 +82,11 @@ function Desk({school,admin}:{school:string,admin:boolean}){
           <option value="">All statuses</option>{statuses.map(s=><option key={s} value={s}>{s==="waitlisted"?"Waiting list · oldest application first":title(s)}</option>)}
         </select>
         <div className="max-h-[55vh] space-y-2 overflow-y-auto">
-          {!visible.length&&<p>No matching applications.</p>}
+          {!visible.length&&<p className="rounded-xl border border-dashed p-5 text-center text-muted-foreground">{rows.length?"No matching applications.":"No applications received yet."}</p>}
           {visible.map((r,i)=><button type="button" key={r.id} onClick={()=>{select(r.id);setNotice("")}}
             className={"block w-full break-words rounded-xl border p-3 text-left "+(selected===r.id?"border-primary bg-muted":"hover:bg-muted")}>
             <strong>{filter==="waitlisted"&&!search?"#"+(i+1)+" · ":""}{r.applicant_first_name} {r.applicant_last_name}</strong>
-            <p className="text-muted-foreground">{r.created_at?.slice(0,10)} · {title(r.status)} {r.intake?.academic_year}</p>
+            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span className="rounded-md bg-secondary px-2 py-1 font-medium text-secondary-foreground capitalize">{title(r.status)}</span>{r.created_at?.slice(0,10)} · {r.intake?.academic_year}</p>
           </button>)}
         </div>
       </section>

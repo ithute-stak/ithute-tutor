@@ -168,15 +168,15 @@ export function UserManagement({id,school}:{id:string,school:string}){
   const user=people.find(u=>u.id===selected)
   const visible=people.filter(u=>(!filter||u.role.includes(filter)||(filter==="student"&&u.role==="prefect"))&&
     [u.name,u.email,u.number].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
-  return <div className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
-    <header className="ithute-cover flex flex-wrap items-center justify-between gap-3 rounded-2xl p-6 text-white">
-      <div><p className="text-sm text-ithute-mint">{school}</p><h1 className="text-2xl font-bold">User management</h1></div>
+  return <div className="mx-auto w-full min-w-0 max-w-7xl space-y-5 wrap-anywhere">
+    <header className="ithute-cover flex flex-wrap items-center justify-between gap-3 rounded-2xl p-5 text-white sm:p-7">
+      <div><p className="text-sm text-ithute-mint">{school}</p><h1 className="text-2xl font-bold sm:text-3xl">User management</h1></div>
       <button className="flex items-center gap-2 rounded-lg border border-white/40 p-2" onClick={refresh}><RefreshCw size={16}/>Refresh</button>
     </header>
     <fieldset disabled={busy} className="min-w-0 space-y-4">
-      <nav aria-label="User management" className="flex flex-wrap gap-2">
+      <nav aria-label="User management" className="flex flex-wrap gap-1 rounded-xl border bg-card p-1.5">
         {["Directory","Register teacher","Register student","Staff roles","Guardian links"].map(t=>
-          <Button key={t} variant={tab===t?"default":"outline"} aria-pressed={tab===t} onClick={()=>navigate(t)}>{t}</Button>)}
+          <Button key={t} variant={tab===t?"default":"ghost"} aria-pressed={tab===t} onClick={()=>navigate(t)}>{t}</Button>)}
       </nav>
       {message&&<p role="status" className="rounded-xl bg-secondary p-4">{message}</p>}
       {tab==="Staff roles"?<AccessDirectory schoolId={id} key={revision}/>:tab==="Guardian links"?<FamilyAccess id={id} key={revision}/>:
@@ -200,7 +200,7 @@ export function UserManagement({id,school}:{id:string,school:string}){
           <span className="rounded-xl bg-secondary p-3 text-primary">{u.teacher?<Users/>:<GraduationCap/>}</span>
           <div className="min-w-36 flex-1"><b>{u.name}</b><p className={muted}>{u.role.replaceAll("_"," ")} {u.number&&" · "+u.number} {u.placement&&" · "+name(data.rooms,u.placement.room)}</p>
             <p className={muted}>{u.email}</p></div>
-          <span className="rounded-lg bg-secondary px-3 py-2 text-sm capitalize">{u.active?u.state:"Suspended"}</span>
+          <span className={"rounded-full px-3 py-1 text-sm font-medium capitalize "+(u.active?"bg-secondary text-secondary-foreground":"bg-destructive/10 text-destructive")}>{u.active?u.state:"Suspended"}</span>
           <Button variant="outline" onClick={()=>navigate("Directory",u.id)}>Manage</Button>
         </div>)}
       </section>}

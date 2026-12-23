@@ -6,7 +6,6 @@ import {TeacherNavigation} from "./teacher-navigation"
 import {ParentNavigation} from "./parent-navigation"
 import { NavMain } from "@/components/nav-main"
 import { ChartNoAxesCombined, ShieldCheck } from "lucide-react"
-import { NavSecondary } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
 import {
   Sidebar,
@@ -34,7 +33,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     data.navMain.find(item=>item.title==="Assessments & Results")?.items?.push({title:"Report monitoring",url:"/dashboard/report-monitor",icon:<ChartNoAxesCombined/>})
   }
   if (workspace?.role === "school_admin" || workspace?.is_platform_admin) {
-    data.navMain.unshift({title: "User management", url: "/dashboard/access", icon: <ShieldCheck />})
+    data.navMain.splice(1,0,{title: "User management", url: "/dashboard/access", icon: <ShieldCheck />})
   }
   if (user?.role === "super_admin") {
     data.navMain.unshift({title: "School directory", url: "/platform", icon: <ShieldCheck />})
@@ -64,7 +63,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 <div className="min-w-0 flex-1 leading-tight">
                   <div className="truncate text-sm font-semibold">{schoolName}</div>
                   <div className="truncate mt-1 text-xs text-sidebar-primary">
-                    Powered by Ithute Tutor
+                    Ithute Tutor
                   </div>
                 </div>
               </Link>
@@ -75,8 +74,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
       <SidebarContent>
         {!loading && workspace && ((family || teacher || learner) ?
           <React.Suspense>{learner?<StudentNavigation/>:teacher?<TeacherNavigation/>:<ParentNavigation/>}</React.Suspense> : <>
-        <NavMain items={data.navMain} />
-        <NavSecondary items={data.navSecondary} className="mt-auto" />
+        <NavMain items={[...data.navMain,...data.navSecondary]} />
         </>)}
       </SidebarContent>
       <SidebarFooter className="border-t border-sidebar-border">
