@@ -534,6 +534,13 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     with pytest.raises(HTTPException, match="already"):
         create_teaching_assignment(assignment, db, ctx)
     staff = SchoolContext(b.id, "teacher", teacher.user_id)
+    from routes.portal import my_portal
+    for role in ("teacher","class_teacher"):
+        home = my_portal(db, SchoolContext(b.id, role, teacher.user_id))
+        assert home["portal"] == "teacher"
+        course, = home["teaching_assignments"]
+        assert course["class_id"] == dest and course["subject_id"] == assignment.subject_id
+        assert course["terms"][0]["name"] == "First"
     assert [r["id"] for r in classes(db, staff)["rooms"]] == [dest]
     with pytest.raises(HTTPException, match="assigned"):
         roster(src, today, db, staff)
@@ -632,6 +639,23 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     assert card["report_title"] == "Progress"
     from routes.portal import my_portal
     learner = SchoolContext(b.id, "student", student.id)
+    from routes import lms
+    monkeypatch.setattr(lms, "notify_user", lambda *args, **kwargs: None)
+    task = lms.create_assignment(lms.AssignmentCreate(
+        class_id=dest, subject_id=assignment.subject_id, title="Practice", instructions="Show working"), db, staff)
+    lms.publish_assignment(task.id, db, staff)
+    lms.submit_assignment(task.id, lms.SubmissionCreate(answer_text="Step one"), db, learner)
+    assert lms.list_assignments(dest, db, staff) == [task]
+    assert lms.list_submissions(task.id, db, staff)[0]["learner"] == "Test student"
+    assert len(my_portal(db, staff)["pending_marking"]) == 1
+    classes_assignment.is_active = False
+    db.flush()
+    assert not lms.list_assignments(dest, db, staff)
+    assert not my_portal(db, staff)["pending_marking"]
+    with pytest.raises(HTTPException, match="not assigned"):
+        lms.list_submissions(task.id, db, staff)
+    classes_assignment.is_active = True
+    db.flush()
     assert report_pdf(student.id, term.id, db, learner).body.startswith(b"%PDF")
     with pytest.raises(HTTPException,match="denied"):
         report_pdf(student.id, term.id, db, SchoolContext(b.id,"parent",user.id))

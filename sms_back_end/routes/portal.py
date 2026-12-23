@@ -37,7 +37,7 @@ def _schedule(db, sid, *, room=None, teacher=None):
         return []
     days = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
     return [dict(day=days[t.day_of_week-1], time=f"{t.start_time:%H:%M}–{t.end_time:%H:%M}",
-                 subject=name, room=t.room) for t,name in query.order_by(
+                 subject=name, room=t.room, assignment_id=t.teaching_assignment_id) for t,name in query.order_by(
                     TimetableEntry.day_of_week, TimetableEntry.start_time)]
 
 
@@ -188,6 +188,47 @@ def my_portal(db: Session = Depends(get_db), context: SchoolContext = Depends(ge
     return result
 
 
+def _teacher_portal(db, context, teacher):
+    from utils.learning_access import assignment_query
+    from utils.school_date import school_today
+
+    sid = context.school_id
+    courses = db.query(TeachingAssignment, Class.name, Grade.name, Subject.name, AcademicYear).join(
+        Class, Class.id == TeachingAssignment.class_id
+    ).join(SchoolClass, SchoolClass.class_id == Class.id).join(Grade, Grade.id == Class.grade_id).join(
+        Subject, Subject.id == TeachingAssignment.subject_id
+    ).join(AcademicYear, AcademicYear.id == TeachingAssignment.academic_year_id).filter(
+        TeachingAssignment.school_id == sid, SchoolClass.school_id == sid, AcademicYear.school_id == sid,
+        TeachingAssignment.teacher_id == teacher.id, TeachingAssignment.is_active.is_(True),
+        AcademicYear.is_closed.is_(False)
+    ).order_by(AcademicYear.is_current.desc(), AcademicYear.start_date.desc(), Grade.name, Class.name, Subject.name).all()
+    terms = db.query(AcademicTerm).filter_by(school_id=sid, is_closed=False).order_by(AcademicTerm.start_date).all()
+    current = assignment_query(db, context)
+    active = {link.id for link in current}
+    learning = module_enabled(db, sid, "learning")
+    assignments = []
+    for link, classroom, grade, subject, year in courses:
+        choices = [dict(id=t.id, name=t.name, start=t.start_date, end=t.end_date, current=t.is_current)
+                   for t in terms if t.academic_year_id == year.id and link.term_id in (None, t.id)]
+        if link.term_id and not choices:
+            continue
+        assignments.append(dict(id=link.id, class_id=link.class_id, subject_id=link.subject_id,
+            academic_year_id=year.id, teacher_id=teacher.id, term_id=link.term_id,
+            grade=grade, classroom=classroom, subject=subject, year=year.name, terms=choices,
+            is_class_teacher=link.is_class_teacher, current=link.id in active))
+    pending = []
+    if learning:
+        pending = db.query(AssignmentSubmission.id, Assignment.class_id, Assignment.subject_id).join(
+            Assignment, Assignment.id == AssignmentSubmission.assignment_id
+        ).filter(AssignmentSubmission.school_id == sid, Assignment.school_id == sid,
+                 Assignment.teacher_id == teacher.id, AssignmentSubmission.status == "submitted",
+                 current.filter(TeachingAssignment.class_id == Assignment.class_id,
+                                TeachingAssignment.subject_id == Assignment.subject_id).exists()).all()
+    return dict(portal="teacher", today=school_today(db, sid), learning=learning,
+                schedule=_schedule(db, sid, teacher=teacher.id), teaching_assignments=assignments,
+                pending_marking=[dict(id=i, class_id=c, subject_id=s) for i,c,s in pending])
+
+
 def _portal(db, context):
     if context.role in {"student", "prefect"}:
         return {"portal": "student", **_student_snapshot(db, context, context.user_id)}
@@ -216,23 +257,7 @@ def _portal(db, context):
         ).first()
         if not teacher:
             raise HTTPException(status_code=403, detail="teacher profile is not linked to this school workspace")
-        assignments = db.query(TeachingAssignment).filter(
-            TeachingAssignment.school_id == context.school_id,
-            TeachingAssignment.teacher_id == teacher.id,
-            TeachingAssignment.is_active.is_(True),
-        ).all()
-        return {
-            "portal": "teacher",
-            "schedule": _schedule(db,context.school_id,teacher=teacher.id),
-            "teaching_assignments": assignments,
-            "pending_marking": [] if not module_enabled(db,context.school_id,"learning") else db.query(AssignmentSubmission).join(
-                Assignment, Assignment.id == AssignmentSubmission.assignment_id
-            ).filter(
-                AssignmentSubmission.school_id == context.school_id,
-                Assignment.teacher_id == teacher.id,
-                AssignmentSubmission.status == "submitted",
-            ).order_by(AssignmentSubmission.submitted_at.asc()).limit(50).all(),
-        }
+        return _teacher_portal(db, context, teacher)
 
     if not context.is_platform_admin and context.role not in {
         "school_admin", "principal", "vice_principal", "registrar", "head_of_department"

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import {TeacherNavigation} from "./teacher-navigation"
 import {ParentNavigation} from "./parent-navigation"
 import { NavMain } from "@/components/nav-main"
 import { ShieldCheck } from "lucide-react"
@@ -24,6 +25,7 @@ import {useSchoolWorkspace} from "@/provider/school_workspace_provider";
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { user } = useAppSelector((state) => state.auth);
   const { workspace, loading } = useSchoolWorkspace();
+  const teacher = workspace?.role==="teacher" || workspace?.role==="class_teacher"
   const family = workspace?.role==="parent" || workspace?.role==="guardian"
   const data = sidebarData(user)
   if (workspace?.role === "school_admin" || workspace?.is_platform_admin) {
@@ -66,14 +68,14 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        {!loading && workspace && (family ?
-          <React.Suspense><ParentNavigation/></React.Suspense> : <>
+        {!loading && workspace && ((family || teacher) ?
+          <React.Suspense>{teacher?<TeacherNavigation/>:<ParentNavigation/>}</React.Suspense> : <>
         <NavMain items={data.navMain} />
         <NavSecondary items={data.navSecondary} className="mt-auto" />
         </>)}
       </SidebarContent>
       <SidebarFooter className="border-t border-sidebar-border">
-        {family ? <span className="truncate px-2 text-sm">{data.user.email}</span> : <NavUser user={data.user} />}
+        {family || teacher ? <span className="truncate px-2 text-sm">{data.user.email}</span> : <NavUser user={data.user} />}
       </SidebarFooter>
     </Sidebar>
   )

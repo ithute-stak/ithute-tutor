@@ -18,7 +18,8 @@ from database.multi_tenant_school_management.models.tutor_completion import (
 )
 from database.session import get_db
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
-from utils.learning_access import LEARNERS, learner_access, require_course
+from utils.learning_access import LEARNERS, learner_access, require_course, assignment_query
+from database.multi_tenant_school_management.models.academic_core import TeachingAssignment
 from utils.tutor_notifications import notify_user
 
 router = APIRouter(prefix="/lms", tags=["Learning & Tutor"])
@@ -191,7 +192,9 @@ def list_assignments(
             return []
         query = query.filter(Assignment.class_id == enrollment.class_id, Assignment.status == "published")
     elif context.role in TEACHER_ROLES:
-        query = query.filter(Assignment.teacher_id == _teacher_profile_id(db, context))
+        query = query.filter(Assignment.teacher_id == _teacher_profile_id(db, context),
+            assignment_query(db, context).filter(TeachingAssignment.class_id == Assignment.class_id,
+                TeachingAssignment.subject_id == Assignment.subject_id).exists())
         if class_id:
             query = query.filter(Assignment.class_id == class_id)
     elif class_id:
@@ -313,10 +316,15 @@ def list_submissions(
         raise HTTPException(status_code=404, detail="assignment not found")
     _require_assignment_owner(db, context, assignment)
     require_course(db,context,assignment.class_id,assignment.subject_id)
-    return db.query(AssignmentSubmission).filter(
+    from database.multi_tenant_school_management.models import Person
+    from fastapi.encoders import jsonable_encoder
+    rows = db.query(AssignmentSubmission, Person.first_name, Person.last_name).outerjoin(
+        Person, Person.id == AssignmentSubmission.student_id).filter(
         AssignmentSubmission.school_id == context.school_id,
         AssignmentSubmission.assignment_id == assignment_id,
     ).order_by(AssignmentSubmission.submitted_at.desc()).all()
+    return [dict(jsonable_encoder(item), learner=f"{first} {last}" if first else None)
+            for item, first, last in rows]
 
 
 @router.put("/submissions/{submission_id}/grade")
