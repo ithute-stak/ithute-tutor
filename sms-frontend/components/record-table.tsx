@@ -1,6 +1,6 @@
 "use client"
 
-import { Fragment, useState, type ReactNode } from "react"
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Search } from "lucide-react"
 import { Button } from "./ui/button"
 import styles from "./record-table.module.css"
@@ -49,6 +49,25 @@ export function RecordTable<T>({name,rows,rowKey,columns,expanded,empty}:Props<T
     order({key,desc:key===sort.key&&!sort.desc})
     go(0)
   }
+  const table=useRef<HTMLTableElement>(null)
+  const returnToRows=useRef(false)
+  function changePage(next:number){
+    if(next===current)return
+    returnToRows.current=true
+    go(next)
+  }
+  useLayoutEffect(()=>{
+    if(!returnToRows.current)return
+    returnToRows.current=false
+    const element=table.current
+    if(!element)return
+    const margin=parseFloat(getComputedStyle(element).scrollMarginTop)
+    if(element.getBoundingClientRect().top<margin){
+      element.focus({preventScroll:true})
+      element.scrollIntoView({block:"start",inline:"nearest"})
+    }
+  },[page])
+  const compactFirst=Math.max(0,Math.min(current-1,pages-3))
   const first=Math.max(0,Math.min(current-2,pages-5))
   return <div className={styles.root}>
     <div className={styles.tools}>
@@ -74,7 +93,7 @@ export function RecordTable<T>({name,rows,rowKey,columns,expanded,empty}:Props<T
       <label className={styles.search}><Search size={16}/><input type="search" aria-label={"Search "+name} placeholder={"Search "+name.toLowerCase()} value={query} onChange={e=>{search(e.target.value);go(0)}}/></label>
       {active&&<Button type="button" variant="ghost" onClick={()=>{search("");filter({});go(0)}}>Clear</Button>}
     </div>
-    <table className={styles.table} aria-label={name}>
+    <table ref={table} tabIndex={-1} className={styles.table} aria-label={name}>
       <thead><tr>{columns.map(c=>{
         const selected=sort.key===c.label
         const Icon=selected?(sort.desc?ArrowDown:ArrowUp):ArrowUpDown
@@ -94,9 +113,9 @@ export function RecordTable<T>({name,rows,rowKey,columns,expanded,empty}:Props<T
     {!!filtered.length&&<div className={styles.footer}>
       <span role="status">Showing {start+1}–{Math.min(start+size,filtered.length)} of {filtered.length}{active?" (filtered from "+rows.length+")":""}</span>
       {pages>1&&<nav aria-label={name+" pages"}>
-        <button type="button" aria-label="Previous page" disabled={!current} onClick={()=>go(current-1)}><ChevronLeft size={16}/></button>
-        {Array.from({length:Math.min(pages,5)},(_,i)=>first+i).map(n=><button type="button" key={n} aria-current={current===n?"page":undefined} onClick={()=>go(n)}>{n+1}</button>)}
-        <button type="button" aria-label="Next page" disabled={current===pages-1} onClick={()=>go(current+1)}><ChevronRight size={16}/></button>
+        <button type="button" aria-label="Previous page" disabled={!current} onClick={()=>changePage(current-1)}><ChevronLeft size={16}/></button>
+        {Array.from({length:Math.min(pages,5)},(_,i)=>first+i).map(n=><button type="button" key={n} className={n<compactFirst||n>=compactFirst+3?styles.extraPage:undefined} aria-current={current===n?"page":undefined} onClick={()=>changePage(n)}>{n+1}</button>)}
+        <button type="button" aria-label="Next page" disabled={current===pages-1} onClick={()=>changePage(current+1)}><ChevronRight size={16}/></button>
       </nav>}
     </div>}
   </div>
