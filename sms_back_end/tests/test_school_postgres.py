@@ -530,6 +530,14 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     teacher = asyncio.run(create_teacher(TeacherCreate(school_id=b.id, user=profile("teacher")), db, ctx))
     assignment = TeachingAssignmentCreate(teacher_id=teacher.id, class_id=dest,
         subject_id=data["subjects"][0]["id"], academic_year_id=data["year"])
+    from routes import records
+    faculty = records.Settings(school_id=b.id,revision=0,restrict_teaching=True,
+                                departments={"Sciences":[assignment.subject_id]})
+    records.configure(faculty,db,ctx)
+    with pytest.raises(HTTPException,match="department"):
+        create_teaching_assignment(assignment,db,ctx)
+    records.save("teacher",teacher.id,records.Profile(school_id=b.id,revision=0,settings_revision=1,
+                 values={},departments=["Sciences"],subjects=[assignment.subject_id]),db,ctx)
     classes_assignment = create_teaching_assignment(assignment, db, ctx)
     with pytest.raises(HTTPException, match="already"):
         create_teaching_assignment(assignment, db, ctx)
@@ -955,6 +963,40 @@ def test_family_access_and_adaptive_practice(workspace, monkeypatch):
     payload=families.FamilyLink(student_id=student.id,auth_user_id=parent.auth_user_id,email=parent.email,
                                 role="parent",verified=True)
     link=families.link_family(payload,db,ctx)
+    from routes import records
+    from fastapi import Response
+    house,pickup,secret=uuid4(),uuid4(),uuid4()
+    config=records.Settings(school_id=b.id,revision=0,journal=True,siblings=True,fields=[
+        dict(kind="student",id=house,label="House",format="choice",choices=["North","South"],visible=True,required=True),
+        dict(kind="student",id=secret,label="Office notes",format="text"),
+        dict(kind="guardian",id=pickup,label="Collection",format="authorization",visible=True,export=True)])
+    assert records.configure(config,db,ctx).revision==1
+    with pytest.raises(HTTPException):
+        records.configure(config,db,ctx)
+    directory=records.directory(Response(),db,ctx)
+    assert directory["people"]["guardian"][0]["id"]==link["id"]
+    def info(values):
+        return records.Profile(school_id=b.id,revision=0,values=values,settings_revision=1)
+    with pytest.raises(HTTPException):
+        records.save("student",student.id,info({house:"West"}),db,ctx)
+    with pytest.raises(HTTPException):
+        records.save("student",student.id,info({house:"North",pickup:"approved"}),db,ctx)
+    records.save("student",student.id,info({house:"North",secret:"staff only"}),db,ctx)
+    with pytest.raises(HTTPException,match="Reload"):
+        records.save("student",student.id,info({house:"South"}),db,ctx)
+    records.save("guardian",link["id"],info({pickup:"approved"}),db,ctx)
+    assert b"approved" in records.export("guardian",db,ctx).body
+    assert [r["value"] for r in records.family(student.id,Response(),db,learner)]==["North"]
+    assert [r["value"] for r in records.family(student.id,Response(),db,family)]==["North","approved"]
+    records.journal(student.id,records.Note(school_id=b.id,day=date.today(),entry="Private"),db,ctx)
+    assert records.history(student.id,Response(),db,ctx)["notes"][0]["entry"]=="Private"
+    with pytest.raises(HTTPException):
+        records.sibling(student.id,records.Sibling(school_id=b.id,sibling=uuid4(),confirmed=True),db,ctx)
+    from database.session import bind_school
+    with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
+        bind_school(separate,a.id)
+        for table in ("learner_journal","record_settings","school_records"):
+            assert separate.scalar(text(f"SELECT count(*) FROM {table}"))==0
     from routes.portal import family_statement
     child = my_portal(db,family)["children"][0]
     assert child["grade"] == grade.name and child["classroom"] == room.name
@@ -1003,6 +1045,9 @@ def test_family_access_and_adaptive_practice(workspace, monkeypatch):
     lms.grade_submission(submission.id,lms.GradeSubmission(score=90,feedback="Good"),db,ctx)
     assert my_portal(db,family)["children"][0]["submissions"][0].feedback=="Good"
     families.unlink(link["id"],db,ctx)
+    with pytest.raises(HTTPException):
+        records.family(student.id,Response(),db,family)
+    assert b"approved" not in records.export("guardian",db,ctx).body
     with pytest.raises(HTTPException,match="Family access"):
         family_statement(student.id,db,family)
     assert not my_portal(db,family)["children"]

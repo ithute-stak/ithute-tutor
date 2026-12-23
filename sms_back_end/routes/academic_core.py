@@ -363,6 +363,8 @@ def create_teaching_assignment(
     classroom = _school_class(db, context.school_id, payload.class_id)
     _school_subject(db, context.school_id, classroom, payload.subject_id)
     _teacher(db, context.school_id, payload.teacher_id)
+    from routes.records import check_assignment
+    check_assignment(db,context.school_id,payload.teacher_id,payload.subject_id)
     if payload.term_id and term.is_closed:
         raise HTTPException(409, "Academic term is closed")
     db.query(AcademicYear).filter_by(id=year.id).with_for_update().one()

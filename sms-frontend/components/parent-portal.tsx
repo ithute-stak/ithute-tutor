@@ -1,5 +1,7 @@
 "use client"
 
+import {SharedRecord} from "./school-records"
+
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
@@ -162,6 +164,7 @@ export function ParentPortal({id,school}:{id:string,school:string}){
         {!active&&<p className="mt-4 rounded-xl bg-secondary p-3">Enrolment starts on {date(profile.start)}. Academic records will appear once the place becomes active.</p>}
       </section>}
       {tab!=="notices"&&!profile&&<p>No learners linked to this school account. Contact the school office.</p>}
+      {tab==="profile"&&active&&<SharedRecord key={id+active.student_id} school={id} student={active.student_id}/>}
       {tab==="profile"?<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {sections.slice(1).filter(([key])=>active||key==="notices").map(([key,label,Icon])=>
           <Link key={key} href={"/dashboard?family="+key} className={panel+" transition-colors hover:border-primary"}>
