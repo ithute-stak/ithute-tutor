@@ -2302,6 +2302,7 @@ def exercise_report_review(db, ctx, learner, staff, assignment, term, other):
     assert rr.ac.report_pdf(uid,term.id,db,learner).body == b64decode(pending["pdf"])
     with pytest.raises(HTTPException,match="changed"):
         bulk.publish(room,term.id,batch,db,ctx)
+    exercise_activity(db,ctx,room,term.id,uid,learner)
     rr.save_style(rr.Style(revision=style.revision), db, ctx)
     with pytest.raises(HTTPException,match="Enable"):
         bulk.roster(room,term.id,db,ctx)
@@ -2331,3 +2332,52 @@ def test_report_mail_private_attachment_and_relay_limit():
     alternate = message_for(row,"family@example.org")
     assert not list(alternate.iter_attachments()) and len(alternate.as_bytes()) < 524288
     assert "family=results" in alternate.get_body().get_content()
+
+
+def exercise_activity(db,ctx,room,term,uid,learner):
+    from types import SimpleNamespace
+    from fastapi import Response
+    from routes import class_exports,report_tracking as track,report_review as rr
+    from routes.school_intake import _guardian
+    from database.multi_tenant_school_management.models import ParentStudent
+    from utils.school_context import SchoolContext
+    from utils.report_mail import deliver_reminder
+
+    sid = ctx.school_id
+    email = f"{uuid4()}@example.org"
+    guardian,_ = _guardian(db,SimpleNamespace(school_id=sid,guardian_email=email,guardian_name="Parent"),ctx.user_id)
+    db.add(ParentStudent(school_id=sid,parent_id=guardian,student_id=uid))
+    db.execute(text("UPDATE tutor_local_accounts SET password_hash='test' WHERE user_id=:g"),dict(g=guardian))
+    db.get(School,sid).is_registered=True
+    db.commit()
+    parent = SchoolContext(sid,"guardian",guardian)
+    def activity():
+        return class_exports.summary(room,term,Response(),db,ctx)["activity"][0]
+    initial = activity()
+    assert initial["eligible"] and not initial["downloaded"]
+    selection = track.Selection(keys=[initial["key"]])
+    assert track.remind(room,term,selection,db,ctx)["queued"]==1
+    assert track.remind(room,term,selection,db,ctx)["queued"]==0
+    box = []
+    assert deliver_reminder(db,sid,box.append)
+    assert box[0]["To"]==email and not list(box[0].iter_attachments())
+    assert activity()["cooldown"] and not activity()["eligible"]
+    rr.ac.report_pdf(uid,term,db,parent,inline=True)
+    assert activity()["opened"] and not activity()["downloaded"]
+    rr.ac.report_pdf(uid,term,db,parent)
+    assert activity()["downloaded"]
+    receipt=track.Receipt(publication=initial["stamp"])
+    with pytest.raises(HTTPException):
+        track.confirm(uid,term,receipt,db,learner)
+    track.confirm(uid,term,receipt,db,parent)
+    assert activity()["confirmed"]
+    db.execute(text("UPDATE tutor_report_review SET published_at=clock_timestamp()+interval '1 second' WHERE student_id=:uid AND term_id=:term"),dict(uid=uid,term=term))
+    db.commit()
+    with pytest.raises(HTTPException,match="changed"):
+        track.confirm(uid,term,receipt,db,parent)
+    latest = activity()
+    assert latest["eligible"] and not latest["confirmed"]
+    assert track.remind(room,term,selection,db,ctx)["queued"]==0
+    assert track.remind(room,term,track.Selection(keys=[latest["key"]]),db,ctx)["queued"]==1
+    rr.ac.report_pdf(uid,term,db,parent)
+    assert not deliver_reminder(db,sid,box.append) and len(box)==1

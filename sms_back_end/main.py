@@ -20,6 +20,7 @@ from routes import (
     report_review,
     class_reports,
     class_exports,
+    report_tracking,
     year_end,
     administration,
     admissions,
@@ -198,6 +199,7 @@ app.include_router(academic_core.router)
 app.include_router(report_review.router)
 app.include_router(class_reports.router)
 app.include_router(class_exports.router)
+app.include_router(report_tracking.router)
 app.include_router(year_end.router)
 app.include_router(curriculum.router)
 app.include_router(learning_exchange.router)

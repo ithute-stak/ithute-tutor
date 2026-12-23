@@ -146,8 +146,19 @@ def _academic_snapshot(db, context, student):
     published = set(db.scalars(text("""SELECT term_id FROM tutor_report_review
         WHERE school_id=:sid AND student_id=:student AND published IS NOT NULL"""),
         {"sid": sid, "student": student})) if reviewed else set()
+    activity = {}
+    if reviewed and context.role in ("parent","guardian"):
+        activity = {r.term_id:r for r in db.execute(text("""SELECT r.term_id,r.published_at,a.confirmed_at
+            FROM tutor_report_review r LEFT JOIN tutor_report_activity a
+            ON a.school_id=r.school_id AND a.student_id=r.student_id AND a.term_id=r.term_id
+            AND a.published_at=r.published_at AND a.guardian_id=:guardian
+            WHERE r.school_id=:sid AND r.student_id=:student AND r.published IS NOT NULL"""),
+            dict(sid=sid,student=student,guardian=context.user_id))}
     defaults = rules_for(db, sid)
     for report in data["reports"]:
+        if report["id"] in activity:
+            entry = activity[report["id"]]
+            report.update(publication=entry.published_at, confirmed=bool(entry.confirmed_at))
         report["available"] = not reviewed or report["id"] in published
         policy = defaults
         if defaults.grade_rules:

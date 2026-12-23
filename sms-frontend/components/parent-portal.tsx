@@ -5,6 +5,8 @@ import Link from "next/link"
 import {ArrowUpRight, RefreshCw} from "lucide-react"
 import {Notices, Plans, type Notice, type Slot} from "./family-hub"
 import type {StudyPlan} from "@/api/tutor"
+import {Button} from "./ui/button"
+import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {SchoolDownload} from "./school-download"
 import {sections,useSection} from "./parent-navigation"
 import api from "@/lib/axios-setup"
@@ -18,7 +20,7 @@ type Statement={
 type Active=Profile & {
   currency:string, statement:Statement, schedule:Slot[], attendance:Record<string,number>
   attendance_days:{date:string,status:string}[]
-  reports:{available?:boolean,id:string,name:string,start:string,average:number|null,grade?:string,
+  reports:{available?:boolean,publication?:string,confirmed?:boolean,id:string,name:string,start:string,average:number|null,grade?:string,
     subjects:{subject_id:string,subject:string,percentage:number|null,grade?:string}[]}[]
   results:{id:string,subject:string,term:string,title:string,date:string,score:number|null,maximum:number,absent:boolean,excused:boolean}[]
   lessons:{id:string,title:string,summary:string,body:string}[]
@@ -74,7 +76,8 @@ export function AcademicView({child,tab}:{child:AcademicRecords,tab:string}){
       </div>)}
       {t.available===false?<p className={muted}>Report awaiting publication</p>:<SchoolDownload
       url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id}
-      label={t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>}
+      label={(t.publication?"Download ":"")+t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>}
+      {t.publication&&<ParentReport key={child.student_id+t.publication} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
     </section>)}
     {!child.results.length&&<p className={muted}>No published results yet.</p>}
     {child.results.map(r=><div className={row} key={r.id}><div><strong>{r.subject} · {r.title}</strong><p className={muted}>{r.term} · {date(r.date)}</p></div>
@@ -156,4 +159,40 @@ export function ParentPortal({id,school}:{id:string,school:string}){
       </>:active&&<section className={panel}><h2 className="mb-3 text-xl font-bold">{title}</h2><Records child={active} tab={tab}/></section>}
     </>}
   </main>
+}
+
+function ParentReport({student,term,stamp,confirmed}:{student:string;term:string;stamp:string;confirmed:boolean}){
+  const {workspace}=useSchoolWorkspace()
+  const [url,setUrl]=useState("")
+  const [received,ack]=useState(confirmed)
+  const [busy,block]=useState(false)
+  const [error,notify]=useState("")
+  useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url])
+  async function act(open:boolean){
+    if(!workspace)return
+    const headers={"X-School-ID":workspace.school.id}
+    const path="/api/academic/report-cards/"+student
+    block(true);notify("")
+    try{
+      if(open){
+        const {data}=await api.get<Blob>(path+"/pdf",{headers,responseType:"blob",params:{term_id:term,inline:true}})
+        if(data.type!=="application/pdf")throw Error()
+        setUrl(URL.createObjectURL(data))
+      }else{
+        await api.post(path+"/"+term+"/confirm",{publication:stamp},{headers})
+        ack(true)
+      }
+    }catch{notify("Refresh the report list and try again.")}
+    finally{block(false)}
+  }
+  return <div className="space-y-3">
+    <p className={muted}>The school records report opens, downloads and receipt confirmations. Any of these stops reminders for this copy.</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button disabled={busy} onClick={()=>url?setUrl(""):act(true)}>{url?"Close report":"Open report"}</Button>
+      {received?<span role="status">Receipt confirmed</span>:<Button variant="outline" disabled={busy} onClick={()=>act(false)}>Confirm receipt</Button>}
+    </div>
+    {error&&<p role="alert">{error}</p>}
+    {url&&<><a className="underline" href={url} target="_blank" rel="noreferrer">View PDF in browser</a>
+      <iframe className="h-[60vh] w-full rounded border" src={url} title="Published term report"/></>}
+  </div>
 }

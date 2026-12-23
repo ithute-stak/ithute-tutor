@@ -64,6 +64,7 @@ def deliver(db, sid, send):
             state = "failed" if row.attempts >= 4 else "queued"
             error = exc
     db.execute(text("""UPDATE tutor_report_mail SET state=:state,attempts=attempts+1,
+        accepted_at=CASE WHEN :state IN ('sent','link') THEN clock_timestamp() END,
         due=clock_timestamp()+interval '5 minutes'*(attempts+1)
         WHERE school_id=:sid AND student_id=:student AND term_id=:term
         AND published_at=:stamp AND guardian_id=:guardian"""),
@@ -83,3 +84,50 @@ def deliver_reports(send):
             for _ in range(25):
                 if not deliver(db, sid, send):
                     break
+            for _ in range(25):
+                if not deliver_reminder(db,sid,send):
+                    break
+
+
+def deliver_reminder(db,sid,send):
+    bind_school(db,sid)
+    item = db.execute(text("""SELECT a.*,s.name,r.published_at AS current_stamp,
+        (d.style->>'reviewed')::boolean AS reviewed FROM tutor_report_activity a
+        JOIN tutor_report_review r USING(school_id,student_id,term_id)
+        JOIN tutor_report_style d USING(school_id) JOIN schools s ON s.id=a.school_id
+        WHERE a.school_id=:sid AND a.state='queued' AND a.due<=clock_timestamp()
+        ORDER BY a.due LIMIT 1 FOR UPDATE OF a SKIP LOCKED"""),dict(sid=sid)).first()
+    if not item:
+        return False
+    address = recipients(db,sid,item.student_id).get(item.guardian_id)
+    state = "cancelled"
+    error = None
+    if (address and digest(address)==item.address_digest and item.reviewed
+            and item.published_at==item.current_stamp
+            and not (item.opened_at or item.downloaded_at or item.confirmed_at)):
+        key = digest(f"{sid}:{item.student_id}:{item.term_id}:{item.guardian_id}:{item.requested_at}")
+        message = EmailMessage()
+        message["From"] = "Ithute Tutor <tutor@ithute.co.ls>"
+        message["To"] = address
+        message["Message-ID"] = f"<reminder-{key}@tutor.ithute.co.ls>"
+        message["Subject"] = "Reminder to review a school report"
+        link = settings.TUTOR_FRONTEND_URL.rstrip("/")+"/dashboard?family=results"
+        message.set_content(f"{item.name}\n\nPlease sign in and open Results to review your learner’s report. "
+                            f"If you already read the attachment, you can confirm receipt in Tutor.\n{link}")
+        try:
+            send(message)
+            state = "sent"
+        except Exception as exc:
+            error = exc
+            state = "failed" if item.attempts>=4 else "queued"
+    db.execute(text("""UPDATE tutor_report_activity SET state=:state,attempts=attempts+1,
+        reminded_at=CASE WHEN :state='sent' THEN clock_timestamp() ELSE reminded_at END,
+        due=clock_timestamp()+interval '5 minutes'*(attempts+1)
+        WHERE school_id=:sid AND student_id=:student AND term_id=:term
+        AND guardian_id=:guardian AND published_at=:stamp"""),
+        dict(state=state,sid=sid,student=item.student_id,term=item.term_id,
+             guardian=item.guardian_id,stamp=item.published_at))
+    db.commit()
+    if error:
+        raise error
+    return True
