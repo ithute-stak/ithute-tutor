@@ -1,12 +1,9 @@
 "use client"
 
+import { CustomDialogContent } from "@/components/ui/custom-dialog"
 import React, {useState} from "react"
 import {
     Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogHeader,
-    DialogTitle,
     DialogTrigger,
 } from "@/components/ui/dialog"
 
@@ -60,19 +57,13 @@ export function SchoolRegisterDialog() {
 
             {/* TRIGGER BUTTON */}
             <DialogTrigger asChild>
-                <Button className="gap-2">
+                <Button aria-label="Register new school" className="gap-2">
                     <Plus className="size-4"/>
                 </Button>
             </DialogTrigger>
 
             {/* DIALOG CONTENT */}
-            <DialogContent className="sm:max-w-130">
-                <DialogHeader>
-                    <DialogTitle>Register New School</DialogTitle>
-                    <DialogDescription>
-                        Add a new school to the management system.
-                    </DialogDescription>
-                </DialogHeader>
+            <CustomDialogContent title="Register New School" className="sm:max-w-130">
 
                 <form onSubmit={handleCreate} className="grid gap-4 mt-4">
 
@@ -153,7 +144,7 @@ export function SchoolRegisterDialog() {
                     </div>
 
                 </form>
-            </DialogContent>
+            </CustomDialogContent>
         </Dialog>
     )
 }

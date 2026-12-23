@@ -1,8 +1,6 @@
+import { CustomDialogContent } from "@/components/ui/custom-dialog"
 import {
     Dialog,
-    DialogContent,
-    DialogHeader,
-    DialogTitle,
     DialogTrigger,
 } from "@/components/ui/dialog"
 import {Input} from "@/components/ui/input"
@@ -42,10 +40,7 @@ export function AddEventDialog({open, setOpen, form, setForm, onSave}: {
                 </Button>
             </DialogTrigger>
 
-            <DialogContent className="sm:max-w-lg rounded-2xl">
-                <DialogHeader>
-                    <DialogTitle>Create School Event</DialogTitle>
-                </DialogHeader>
+            <CustomDialogContent title="Create School Event" className="sm:max-w-lg">
 
                 <div className="grid gap-4 py-2">
                     <div className="grid gap-2">
@@ -114,7 +109,7 @@ export function AddEventDialog({open, setOpen, form, setForm, onSave}: {
                         Save Event
                     </Button>
                 </div>
-            </DialogContent>
+            </CustomDialogContent>
         </Dialog>
     )
 }

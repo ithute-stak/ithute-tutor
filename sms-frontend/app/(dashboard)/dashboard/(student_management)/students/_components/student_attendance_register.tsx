@@ -1,5 +1,6 @@
 'use client'
 
+import { CustomDialogContent } from "@/components/ui/custom-dialog"
 import * as React from 'react'
 
 import { useMemo, useState } from 'react'
@@ -22,10 +23,6 @@ import { Button } from '@/components/ui/button'
 
 import {
     Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogHeader,
-    DialogTitle,
     DialogTrigger,
 } from '@/components/ui/dialog'
 
@@ -184,28 +181,11 @@ export default function StudentAttendanceDialog() {
                 </Button>
             </DialogTrigger>
 
-            <DialogContent className="overflow-hidden rounded-4xl border-0 p-0 shadow-2xl sm:max-w-3xl">
-                {/* HEADER */}
-                <div className="relative overflow-hidden bg-linear-to-br from-primary via-primary to-primary/80 px-8 py-8 text-primary-foreground">
-                    <div className="absolute inset-0 overflow-hidden opacity-10">
-                        <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white" />
-
-                        <div className="absolute bottom-0 left-0 h-24 w-24 rounded-full bg-white" />
-                    </div>
-
-                    <DialogHeader className="relative z-10">
-                        <DialogTitle className="text-3xl font-bold">
-                            Student Attendance
-                        </DialogTitle>
-
-                        <DialogDescription className="mt-2 text-primary-foreground/80">
-                            Register and manage
-                            daily student
-                            attendance records.
-                        </DialogDescription>
-                    </DialogHeader>
-                </div>
-
+            <CustomDialogContent
+                title="Student attendance"
+                description="Record daily attendance for a learner."
+                bodyClassName="p-0 sm:p-0"
+            >
                 {/* BODY */}
                 <div className="grid gap-0 lg:grid-cols-[1fr_320px]">
                     {/* FORM */}
@@ -335,7 +315,7 @@ export default function StudentAttendanceDialog() {
                                 Status
                             </Label>
 
-                            <div className="grid grid-cols-3 gap-3">
+                            <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
                                 {Object.entries(
                                     statusConfig
                                 ).map(
@@ -352,6 +332,7 @@ export default function StudentAttendanceDialog() {
 
                                         return (
                                             <motion.button
+                                                aria-pressed={active}
                                                 whileTap={{
                                                     scale: 0.97,
                                                 }}
@@ -371,7 +352,7 @@ export default function StudentAttendanceDialog() {
                                                     )
                                                 }
                                                 className={cn(
-                                                    'flex flex-col items-center justify-center gap-3 rounded-3xl border p-5 transition-all duration-200',
+                                                    'flex flex-col items-center justify-center gap-2 rounded-2xl border px-1 py-3 sm:gap-3 sm:p-3 transition-all duration-200',
                                                     active
                                                         ? value.className
                                                         : 'border-border bg-background hover:bg-muted/50'
@@ -388,7 +369,7 @@ export default function StudentAttendanceDialog() {
                                                     <Icon className="h-6 w-6" />
                                                 </div>
 
-                                                <span className="text-sm font-semibold">
+                                                <span className="text-xs font-semibold sm:text-sm">
                                                     {
                                                         value.label
                                                     }
@@ -597,7 +578,7 @@ export default function StudentAttendanceDialog() {
                         </AnimatePresence>
                     </div>
                 </div>
-            </DialogContent>
+            </CustomDialogContent>
         </Dialog>
     )
 }

@@ -1,3 +1,4 @@
+import { CustomDialogContent } from "@/components/ui/custom-dialog"
 import {useAppDispatch, useAppSelector} from "@/store/hooks";
 import {
     SchoolFeeConfigurationCreate,
@@ -11,11 +12,10 @@ import {
 } from "@/store/features/thunks/finance/schoolFeeConfiguration/schoolFeeConfigurationThunk";
 import {
     Dialog,
-    DialogContent,
     DialogFooter,
 } from "@/components/ui/dialog";
 import {Button} from "@/components/ui/button";
-import {AlertCircle, CalendarDays, CheckCircle2, Loader2, School, Wallet} from "lucide-react";
+import {AlertCircle, CalendarDays, CheckCircle2, Loader2} from "lucide-react";
 import {format, parseISO} from "date-fns";
 import {Label} from "@/components/ui/label";
 import {Select, SelectContent, SelectItem, SelectTrigger, SelectValue} from "@/components/ui/select";
@@ -23,7 +23,6 @@ import {Popover, PopoverContent, PopoverTrigger} from "@/components/ui/popover";
 import {Calendar} from "@/components/ui/calendar";
 import {cn} from "@/lib/utils";
 import {Switch} from "@/components/ui/switch";
-import {DialogHeroHeader} from "@/components/customUI/dialogHeader";
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider";
 import type {AcademicYear} from "@/api/academic";
 import api from "@/lib/axios-setup";
@@ -177,13 +176,11 @@ export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialDat
 
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
-            <DialogContent className="sm:max-w-3xl overflow-hidden rounded-4xl border-0 p-0">
-                <DialogHeroHeader
-                    title="Create Fee Configuration"
-                    description="Configure academic years, fee structures, and payment policies for your school system."
-                    icon={<Wallet className="h-8 w-8" />}
-                />
-
+            <CustomDialogContent
+                title={mode === 'create' ? 'Create fee configuration' : 'Edit fee configuration'}
+                description="Set the academic year, fee structure and payment policies."
+                bodyClassName="p-0 sm:p-0"
+            >
                 {/* BODY */}
                 <div className="space-y-8 p-8">
                     {/* SCHOOL + STRUCTURE */}
@@ -399,7 +396,7 @@ export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialDat
                 </div>
 
                 {/* FOOTER */}
-                <DialogFooter className="border-t bg-muted/20 px-8 py-5">
+                <DialogFooter className="m-0 border-t bg-muted/20 px-8 py-5">
                     <Button
                         onClick={handleSubmit}
                         disabled={loading}
@@ -417,7 +414,7 @@ export function SchoolFeeConfigurationForm({open, onOpenChange, mode, initialDat
                         )}
                     </Button>
                 </DialogFooter>
-            </DialogContent>
+            </CustomDialogContent>
         </Dialog>
     )
 }
