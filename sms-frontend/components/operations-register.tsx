@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import {useEffect, useState} from "react"
 import {toast} from "sonner"
 import api from "@/lib/axios-setup"
@@ -41,7 +42,7 @@ export function OperationsRegister({school,mode,options,refresh}:{
   }
   return <section className="space-y-4 rounded-xl border p-5">
     <h2 className="font-semibold">{inventory?"Stock count":library?"Loans and returns":"Passenger register"}</h2>
-    <form className="grid gap-3 md:grid-cols-2" onSubmit={e=>{
+    <FormDialog title={inventory?"Stock count":library?"Issue book":"Assign passenger"}><form className="grid gap-3 md:grid-cols-2" onSubmit={e=>{
       e.preventDefault()
       const data=new FormData(e.currentTarget)
       const item=options.find(o=>o.id===data.get("item"))
@@ -73,7 +74,7 @@ export function OperationsRegister({school,mode,options,refresh}:{
         </>}
       </>}
       <Button disabled={busy}>{inventory?"Save count":library?"Issue book":"Assign passenger"}</Button>
-    </form>
+    </form></FormDialog>
     {items.map(i=><article className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 text-sm" key={i.id}>
       <div><strong>{learners.find(l=>l.id===i.student_id)?.name??i.student_id}</strong>
         <p>{options.find(o=>o.id===(i.book_id??i.route_id))?.name} · {i.due_at ?

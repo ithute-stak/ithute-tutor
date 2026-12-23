@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 import {GraduationCap,Inbox,Plus,Search} from "lucide-react"
@@ -77,12 +78,12 @@ function Desk({school,admin}:{school:string,admin:boolean}){
     </nav>
     {error&&<p role="alert">{error} <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p>}
     {notice&&<p role="status" className="rounded-lg bg-muted p-3">{notice}</p>}
-    {options&&tab==="Online intake"&&<Settings school={school} options={options} admin={admin} save={o=>{setOptions(o);setNotice("Intake settings saved.")}}/>}
-    {options&&tab==="New application"&&<div className="min-w-0"><AdmissionForm options={options} school={school}
-      received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></div>}
+    {options&&tab==="Online intake"&&<FormDialog title="Online intake" onDismiss={()=>setTab("Register")} feedback={notice}><Settings school={school} options={options} admin={admin} save={o=>{setOptions(o);setNotice("Intake settings saved.")}}/></FormDialog>}
+    {options&&tab==="New application"&&<FormDialog title="New application" onDismiss={()=>setTab("Register")}><AdmissionForm options={options} school={school}
+      received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></FormDialog>}
     {options&&tab==="Register"&&<div className="space-y-4">
-      {app?<><Button variant="outline" onClick={()=>select("")}>← Back to register</Button>
-        <Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}/></>:
+      {app?<FormDialog title="Review application" onDismiss={()=>select("")} feedback={notice}>
+        <Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}/></FormDialog>:
       <section className={panel+" @container/register self-start"}>
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="mr-auto text-lg font-semibold">Application register</h2>

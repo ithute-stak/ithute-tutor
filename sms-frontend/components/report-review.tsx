@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 import {Button} from "./ui/button"
@@ -75,7 +76,7 @@ export function ReportDesign({school,name}:{school:string,name:string}){
       set(data);notify("Report settings saved.")
     }catch(e){notify(failure(e))}finally{pending(false)}
   }
-  return <fieldset disabled={busy} className={panel}>
+  return <FormDialog title="Report card settings"><fieldset disabled={busy} className={panel}>
     <h2 className="text-xl font-semibold">Report design and publication</h2>
     <TaskViews label="Report settings" tasks={[
       { label: "Branding", icon: "overview", content: <>
@@ -124,7 +125,7 @@ export function ReportDesign({school,name}:{school:string,name:string}){
     {invalid&&<p role="alert">Check the schedule under Reminders before saving.</p>}
     <Button disabled={invalid} onClick={save}>Save report settings</Button>
     <p role="status">{message}</p>
-  </fieldset>
+  </fieldset></FormDialog>
 }
 
 function Remarks({label,value,change}:{label:string,value:Sign,change:(fields:Partial<Sign>)=>void}){
@@ -171,7 +172,7 @@ export function ReportReview({school,student,term}:{school:string,student:string
       }
     }catch(e){show(undefined);notify(failure(e))}finally{pending(false)}
   }
-  return <fieldset className="min-w-0 space-y-4 border-t pt-4" disabled={busy}>
+  return <FormDialog title="Report comments and review"><fieldset className="min-w-0 space-y-4 border-t pt-4" disabled={busy}>
     <h3 className="font-semibold">Private report draft</h3>
     <p className={muted}>Only upload authorised signature images. Saved edits stay private until a manager previews and publishes the PDF.</p>
     <div className="grid gap-4 md:grid-cols-2">
@@ -193,5 +194,5 @@ export function ReportReview({school,student,term}:{school:string,student:string
         {draft.reviewed&&<Button type="button" onClick={()=>perform("publish")}>{draft.published?"Replace published report":"Publish report"}</Button>}
       </div>
     </>}
-  </fieldset>
+  </fieldset></FormDialog>
 }

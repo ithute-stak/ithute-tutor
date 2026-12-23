@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { useState, useEffect, type FormEvent } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -76,7 +77,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
           onClick={()=>change({[key]:selected?rules[key].filter(n=>n!==i+1):[...rules[key],i+1].sort()})}>{day}</Button>
       })}</div></fieldset>
   }
-  return <form onSubmit={save} className="space-y-4">
+  return <FormDialog title="Configure school rules"><form onSubmit={save} className="space-y-4">
     <fieldset disabled={busy} className="min-w-0 space-y-4">
       <AcademicOptions key={school} catalog={catalog} rules={rules} change={change}
         attendance={<section className={panel}>
@@ -100,5 +101,5 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
       <Button type="button" variant="outline" disabled={busy||draft===saved.rules} onClick={()=>{setDraft(saved.rules);setError("")}}>Discard changes</Button>
       <span role="status">{notice || (draft!==saved.rules?"Unsaved changes":"Revision "+saved.revision)}</span>
     </div>
-  </form>
+  </form></FormDialog>
 }

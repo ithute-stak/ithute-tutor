@@ -98,7 +98,7 @@ export function ClassReports({school,terms}:{school:string;terms:AcademicTerm[]}
         <option value="">Choose term</option>{terms.map(t=><option key={t.id} value={t.id}>{t.name} · {t.start_date}</option>)}</select></label>
     </fieldset>
     <TaskViews key={path} label="Class report tasks" tasks={[
-      { label: "Preview and publish", icon: "review", content: <>
+      { label: "Preview and publish", icon: "review", dialog: true, content: <>
         <Button disabled={!room||!term||busy} onClick={generate}>Generate class previews</Button>
         <p role="status">{status}</p>
         {!!rows.length&&<>

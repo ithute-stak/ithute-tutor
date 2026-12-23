@@ -1,8 +1,9 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState,type FormEvent} from "react"
-import {ArrowLeft,RefreshCw} from "lucide-react"
+import {RefreshCw} from "lucide-react"
 import {RecordTable} from "./record-table"
 import api from "@/lib/axios-setup"
 import {AccessDirectory} from "./access-directory"
@@ -39,8 +40,7 @@ function Register({id,data,role,run}:{role:"teacher"|"student"} & Props){
     return run(()=>api.post(base,{...v,school_id:id,role,send:v.send==="on"},config(id)),
       (learner?"Student":"Teacher")+" registered."+(v.send?" Activation email queued.":""))
   }
-  return <form onSubmit={save} className={panel}>
-    <h2 className="text-xl font-bold">Register {role}</h2>
+  return <form onSubmit={save} className="space-y-4">
     <div className="grid gap-4 sm:grid-cols-2">
       <label>First name<input className={field} name="first_name" required maxLength={80}/></label>
       <label>Last name<input className={field} name="last_name" required maxLength={80}/></label>
@@ -193,9 +193,9 @@ export function UserManagement({id,school}:{id:string,school:string}){
       {message&&<p role="status" className="rounded-xl bg-secondary p-4">{message}</p>}
       {tab==="Staff roles"?<AccessDirectory schoolId={id} key={revision}/>:tab==="Guardian links"?<FamilyAccess id={id} key={revision}/>:
       !data?<Load error={error} reload={refresh}/>:tab==="Register teacher"||tab==="Register student"?
-        <Register key={tab} id={id} role={tab==="Register teacher"?"teacher":"student"} data={data} run={run}/>:
-      user?<><Button variant="ghost" onClick={()=>navigate("Directory")}><ArrowLeft/>Back to directory</Button>
-        <Manage key={user.id+revision} user={user} id={id} data={data} run={run}/></>:
+        <FormDialog title={tab} onDismiss={()=>navigate("Directory")} busy={busy} feedback={message}><Register key={tab} id={id} role={tab==="Register teacher"?"teacher":"student"} data={data} run={run}/></FormDialog>:
+      user?<FormDialog title={user.name} onDismiss={()=>navigate("Directory")} busy={busy} feedback={message}>
+        <Manage key={user.id+revision} user={user} id={id} data={data} run={run}/></FormDialog>:
       <section className={panel}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold">Teachers and students</h2>

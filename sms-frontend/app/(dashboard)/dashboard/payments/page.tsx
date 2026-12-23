@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import { useSearchParams } from "next/navigation"
 import { Suspense, useEffect, useState, type FormEvent } from "react"
@@ -81,7 +82,7 @@ function LedgerView({id,role,pay,currency}:{id:string;role:string;pay:boolean;cu
     </div>
     {!pay&&role!=="cashier"&&<details className={panel} open={!config}>
       <summary className="cursor-pointer font-semibold">Billing period and grade fees</summary>
-      <form onSubmit={e=>{
+      <FormDialog title="Billing period" busy={busy} feedback={error}><form onSubmit={e=>{
         const v=values(e)
         void post("/school-fee-configurations/"+(config?.id??""),{...v,...(!config?{school_id:id}:{}),
           allow_partial_payments:!!v.allow_partial_payments,allow_late_payments:!!v.allow_late_payments},config?"put":"post")
@@ -93,20 +94,20 @@ function LedgerView({id,role,pay,currency}:{id:string;role:string;pay:boolean;cu
         <label><input name="allow_partial_payments" type="checkbox" defaultChecked={config?.allow_partial_payments??true}/> Allow partial payments</label>
         <label><input name="allow_late_payments" type="checkbox" defaultChecked={config?.allow_late_payments??true}/> Allow late payments</label>
         <Button>Save billing period</Button>
-      </form>
+      </form></FormDialog>
       {config&&<p>Annual billing combines all quarters. Monthly billing splits each quarter across three months. Existing invoices keep their original amounts.</p>}
       {data.plans?.map(p=><details key={p.id} className="space-y-3">
         <summary className="cursor-pointer">{data.grades?.find(g=>g.id===p.grade_id)?.name} · {p.name} · {money(quarters.reduce((sum,k)=>sum+Math.round(Number(p[k])*100),0)/100)}</summary>
-        <form className={fields} onSubmit={e=>void post("/fee-plans/"+p.id,values(e),"put")}>
+        <FormDialog title={"Edit "+p.name} busy={busy} feedback={error}><form className={fields} onSubmit={e=>void post("/fee-plans/"+p.id,values(e),"put")}>
           <label>Plan name<Input name="name" required defaultValue={p.name}/></label>
           {amounts(quarters,p)}<Button>Update future fees</Button>
-        </form>
+        </form></FormDialog>
       </details>)}
-      {config&&!!grades?.length&&<form className={fields} onSubmit={e=>void post("/fee-plans/",{...values(e),feeConfig_id:config.id})}>
+      {config&&!!grades?.length&&<FormDialog title="Create grade plan" busy={busy} feedback={error}><form className={fields} onSubmit={e=>void post("/fee-plans/",{...values(e),feeConfig_id:config.id})}>
         <label>Grade<select name="grade_id" required className={select}>{grades.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
         <label>Plan name<Input required name="name"/></label>
         {amounts(quarters)}<Button>Create grade plan</Button>
-      </form>}
+      </form></FormDialog>}
     </details>}
     <label className="block font-medium">{pay?"Employee":"Learner"}
       <select className={select} value={target} onChange={e=>{choose(e.target.value);setError("")}}>
@@ -119,10 +120,10 @@ function LedgerView({id,role,pay,currency}:{id:string;role:string;pay:boolean;cu
         { label: "Statements", icon: "document", content: <>
           <section className={panel}>
             <h2 className="text-lg font-semibold">{pay?"Payroll":"Invoices"} · {total(entries,"balance")} outstanding</h2>
-            {pay?<form className="flex flex-wrap items-end gap-3" onSubmit={e=>{
+            {pay?<FormDialog title="Pay period" busy={busy} feedback={error}><form className="flex flex-wrap items-end gap-3" onSubmit={e=>{
               const [payroll_year,payroll_month]=String(values(e).month).split("-")
               void post("/employee-payrolls/generate",{employee_id:target,payroll_year,payroll_month})
-            }}><label>Pay period<Input type="month" name="month" required/></label><Button disabled={!salary}>Generate payroll</Button></form>:
+            }}><label>Pay period<Input type="month" name="month" required/></label><Button disabled={!salary}>Generate payroll</Button></form></FormDialog>:
               role!=="cashier"&&<Button disabled={!config} onClick={()=>{if(window.confirm("Issue the configured fees for "+person.name+"?")) void post(base+"/"+target+"/bill",{})}}>Issue invoices</Button>}
             {entries.map(r=><div className="flex flex-wrap items-center gap-3 border-t pt-3" key={r.id}>
               <div className="min-w-40 flex-1"><p>{pay?r.payroll_year+" / "+r.payroll_month:r.invoice_number+" · "+(r.quarter||r.period_start)}</p>
@@ -132,7 +133,7 @@ function LedgerView({id,role,pay,currency}:{id:string;role:string;pay:boolean;cu
             <p>Credit · {total(data.credits.filter(matches),"amount")}</p>
           </section>
         </> },
-        { label: "Record payment", icon: "add", available: Boolean(role!=="hr_manager"), content: <>
+        { label: "Record payment", icon: "add", dialog: true, busy, feedback: error, available: Boolean(role!=="hr_manager"), content: <>
           {role!=="hr_manager"&&<section className={panel}>
             <h2 className="text-lg font-semibold">Record a completed payment</h2>
             <p>Applies to the oldest unpaid items first. Any excess becomes credit. No funds are sent.</p>
@@ -156,7 +157,7 @@ function LedgerView({id,role,pay,currency}:{id:string;role:string;pay:boolean;cu
             {!pay&&<SchoolDownload url={"/student-fee-payments/"+p.id+"/receipt"} label="Receipt" filename={p.payment_number}/>}
           </div>)}
         </> },
-        { label: "Salary and deductions", icon: "settings", available: Boolean(pay&&role!=="accountant"), content: <>
+        { label: "Salary and deductions", icon: "settings", dialog: true, busy, feedback: error, available: Boolean(pay&&role!=="accountant"), content: <>
           {pay&&role!=="accountant"&&<section className={panel}>
             <h2 className="font-semibold">Salary and deductions</h2>
             <p>Enter school-approved percentages of gross pay. These settings apply to future payroll records.</p>

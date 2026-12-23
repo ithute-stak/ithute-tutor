@@ -50,7 +50,7 @@ export function FamilyAccess({id}:{id:string}) {
           }}>Remove link</Button>
         </div>)}
       </> },
-      { label: "Link guardian", icon: "add", content: <>
+      { label: "Link guardian", icon: "add", dialog: true, content: <>
         <p className="text-sm text-muted-foreground">Use the adult’s existing Tutor account. Linking gives access to this learner’s reports, attendance, fees and classwork.</p>
         <form className="grid gap-3 sm:grid-cols-2" onSubmit={e=>{
           e.preventDefault()
@@ -87,7 +87,7 @@ export function Notices({id,manage,items,refresh}:{id:string;manage:boolean;item
           }}>Mark as read</Button>}
         </article>)}
       </> },
-      { label: "Post notice", icon: "add", available: Boolean(manage), content: <>
+      { label: "Post notice", icon: "add", dialog: true, available: Boolean(manage), content: <>
         <form className="mt-4 grid gap-3" onSubmit={async e=>{
           e.preventDefault()
           const form=e.currentTarget

@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import Link from "next/link"
 import { useEffect, useState } from "react"
@@ -44,7 +45,7 @@ function Sheet({exam,school}:{exam:Assessment;school:string}){
     }catch(e){toast.error(failure(e))}finally{setBusy(false)}
   }
   if(!rows)return <p>{error||"Loading marks…"}</p>
-  return <fieldset className="min-w-0 divide-y" disabled={busy||exam.is_locked}>
+  return <FormDialog title={exam.title+" · Marks"}><fieldset className="min-w-0 divide-y" disabled={busy||exam.is_locked}>
     <p className="py-3">{rows.filter(r=>r.saved).length} of {rows.length} saved · Maximum {exam.max_score} · {exam.is_locked?"Locked":exam.is_published?"Published":"Draft"}</p>
     {rows.map(r=><form key={r.id} onSubmit={e=>{e.preventDefault();void save(r)}} className="grid items-center gap-3 py-3 md:grid-cols-[1.4fr_1fr_1fr_1.5fr_auto]">
       <div>{r.name}<p className="text-xs text-muted-foreground">{r.number}</p></div>
@@ -55,7 +56,7 @@ function Sheet({exam,school}:{exam:Assessment;school:string}){
       <Input aria-label={"Remarks for "+r.name} maxLength={500} placeholder="Remarks" value={r.remarks} onChange={e=>change(r.id,{remarks:e.target.value})}/>
       <Button disabled={r.saved}>{r.saved?"Saved":"Save"}</Button>
     </form>)}
-  </fieldset>
+  </fieldset></FormDialog>
 }
 
 function Results({school,manager}:{school:string,manager:boolean}){
@@ -91,7 +92,7 @@ function Results({school,manager}:{school:string,manager:boolean}){
       { label: "Learner report", icon: "document", content: <>
         <section className="space-y-4 rounded-xl border p-5">
           <h2 className="text-lg font-semibold">Published term results</h2>
-          <form className="grid items-end gap-3 sm:grid-cols-3" onChange={()=>show(undefined)} onSubmit={async e=>{
+          <FormDialog title="Generate learner report" feedback={card?"Report ready. Close this dialog to view it.":error}><form className="grid items-end gap-3 sm:grid-cols-3" onChange={()=>show(undefined)} onSubmit={async e=>{
             e.preventDefault()
             const f=new FormData(e.currentTarget)
             try{show((await api.get(root+"report-cards/"+f.get("student"),{params:{term_id:f.get("term")},headers:{"X-School-ID":school}})).data)}
@@ -100,7 +101,7 @@ function Results({school,manager}:{school:string,manager:boolean}){
             <label>Learner<select name="student" required className={select}>{!students.length&&<option value="">No learners available</option>}{students.map(s=><option key={s.id} value={s.id}>{s.user.username} · {s.admission_number}</option>)}</select></label>
             <label>Term<select name="term" required className={select}>{!terms.length&&<option value="">No terms available</option>}{terms.map(t=><option key={t.id} value={t.id}>{t.name} · {t.start_date}</option>)}</select></label>
             <Button disabled={!students.length||!terms.length}>Generate report card</Button>
-          </form>
+          </form></FormDialog>
           {card&&<article className="space-y-3"><h3>{card.report_title} · {card.student} · {card.term} · {card.overall_percentage==null?"No scores":card.overall_percentage+"%"} {card.overall_grade}</h3>
             {card.template==="detailed" && <p>Subjects reported · {card.subjects.length}</p>}
             {card.template!=="summary" && card.subjects.map(s=><p key={s.subject_id}>{s.subject} {card.template==="detailed" && "("+s.assessments_count+" scored)"} · {s.percentage==null?"No score":s.percentage+"%"} {s.grade}</p>)}
