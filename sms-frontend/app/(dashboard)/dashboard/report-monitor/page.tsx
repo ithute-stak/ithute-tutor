@@ -1,6 +1,7 @@
 "use client"
 
 import {useEffect,useState} from "react"
+import {toast} from "sonner"
 import Link from "next/link"
 import {AlarmClock,CheckCheck,Download,Eye,MailCheck,RefreshCw,TriangleAlert} from "lucide-react"
 import {Button} from "@/components/ui/button"
@@ -77,6 +78,23 @@ function Monitor({school,name}:{school:string;name:string}){
   const [term,chooseTerm]=useState("")
   const [query,search]=useState("")
   const [status,filter]=useState("all")
+  const [exporting,setExporting]=useState("")
+  async function download(kind:"xlsx"|"pdf"){
+    setExporting(kind)
+    try {
+      const {data}=await api.post<Blob>("/api/academic/report-monitor/export/"+kind,
+        {room,term,query,status},{headers:{"X-School-ID":school},responseType:"blob"})
+      const mime=kind==="pdf"?"application/pdf":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      if(!data.size||data.type!==mime)throw Error()
+      const link=document.createElement("a")
+      link.href=URL.createObjectURL(data)
+      link.download="report-monitor-"+status+"."+kind
+      link.click()
+      setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+    } catch {
+      toast.error("Could not export these reports. Refresh activity and try again.")
+    } finally {setExporting("")}
+  }
   const [page,go]=useState(0)
   useEffect(()=>{
     const controller=new AbortController()
@@ -109,13 +127,22 @@ function Monitor({school,name}:{school:string;name:string}){
           {Array.from(terms,([id,n])=><option key={id} value={id}>{n}</option>)}</select></label>
         <label>Class<select className={field} value={room} onChange={e=>{chooseRoom(e.target.value);go(0)}}><option value="">All classes</option>
           {Array.from(rooms,([id,n])=><option key={id} value={id}>{n}</option>)}</select></label>
-        <label>Search<input className={field} value={query} placeholder="Learner, admission no. or parent" onChange={e=>{search(e.target.value);go(0)}}/></label>
+        <label>Search<input className={field} value={query} maxLength={512} placeholder="Learner, admission no. or parent" onChange={e=>{search(e.target.value);go(0)}}/></label>
         <label>Status<select className={field} value={status} onChange={e=>{filter(e.target.value);go(0)}}>{Object.entries(filters).map(([k,[n]])=><option key={k} value={k}>{n}</option>)}</select></label>
       </div>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">{metrics.map(([key,Icon])=>
         <button key={key} aria-pressed={status===key} className="rounded-xl border bg-card p-3 text-left hover:bg-muted aria-pressed:ring-2 aria-pressed:ring-primary" onClick={()=>{filter(status===key?"all":key);go(0)}}>
           <Icon className={key==="exhausted"?"text-destructive":"text-primary"} size={18}/>
           <strong className="block text-2xl">{scope.filter(filters[key][1]).length}</strong>{filters[key][0]}</button>)}</div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm">Export all {shown.length} matching rows across pages, including reminder history.</p>
+        <div className="flex flex-wrap gap-2">
+          {(["xlsx","pdf"] as const).map(kind=><Button key={kind} variant="outline" size="sm"
+            disabled={!!exporting||!shown.length} onClick={()=>download(kind)}>
+            <Download/>{exporting===kind?"Preparing…":kind==="xlsx"?"Export Excel":"Export PDF"}
+          </Button>)}
+        </div>
+      </div>
       <p>{count} published reports · {scope.filter(r=>r.guardian).length} parent-report pairs · {shown.length} rows shown by filter</p>
       <p className="text-xs text-muted-foreground">Counts use the latest published copy for each learner and term. Email acceptance does not confirm inbox delivery. Views and downloads cover Tutor only. Earlier copies may have totals without a detailed history.</p>
       <section className="overflow-hidden rounded-xl border bg-card">

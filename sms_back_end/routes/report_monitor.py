@@ -1,4 +1,11 @@
 """Read-only overview of published copies. No draft fields or report bytes."""
+from datetime import datetime
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from pydantic import BaseModel, Field
+from fastapi import HTTPException
+from database.multi_tenant_school_management.models import School
+from utils import monitor_export as exports
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -80,3 +87,47 @@ def monitor(response: Response, db: Session = Depends(get_db), context: SchoolCo
         item.update(status=status,next_at=due)
         items.append(item)
     return dict(rows=items,limit=style.max_reminders,automatic=style.automatic,reviewed=style.reviewed)
+
+
+class MonitorFilters(BaseModel):
+    term: str = Field("", max_length=36)
+    room: str = Field("", max_length=36)
+    query: str = Field("", max_length=512)
+    status: str = "all"
+
+
+@router.post("/report-monitor/export/{kind}")
+def export_monitor(kind: Literal["xlsx", "pdf"], selection: MonitorFilters,
+                   db: Session = Depends(get_db), context: SchoolContext = Depends(managers)):
+    if selection.status not in {"all", *exports.METRICS}:
+        raise HTTPException(422, "Unknown monitoring status.")
+    data = monitor(Response(), db, context)
+    school = db.get(School, context.school_id)
+    try:
+        zone = ZoneInfo(school.timezone or "Africa/Maseru")
+    except (ValueError, ZoneInfoNotFoundError):
+        raise HTTPException(409, "Review the time zone in school settings.") from None
+    query = selection.query.strip().lower()
+    rows = [r for r in data["rows"]
+            if (not selection.room or str(r["room_id"] or "none") == selection.room)
+            and (not selection.term or str(r["term_id"]) == selection.term)
+            and query in " ".join(str(r[k] or "") for k in ("number", "learner", "parent", "email")).lower()
+            and exports.flags(r)[selection.status]]
+    if not rows:
+        raise HTTPException(404, "No matching reports. Refresh activity and try again.")
+    rows.sort(key=lambda r: (r["next_at"] is None, r["next_at"]))
+    title = f"{school.name} · Report card monitoring"
+    scope = [exports.METRICS.get(selection.status, "All reports")]
+    if selection.term:
+        scope.append(f'{rows[0]["term"]} · {rows[0]["start_date"].year}')
+    if selection.room:
+        scope.append(rows[0]["room"] or "Unassigned")
+    if query:
+        scope.append("Search applied")
+    scope.append(f"{datetime.now(zone):%Y-%m-%d %H:%M} {zone}")
+    render = exports.pdf if kind == "pdf" else exports.excel
+    body = render(title, "  /  ".join(scope), *exports.prepare(rows, data["limit"], zone))
+    return Response(body, media_type="application/pdf" if kind == "pdf" else
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Cache-Control": "private, no-store",
+                             "Content-Disposition": f'attachment; filename="report-monitor.{kind}"'})

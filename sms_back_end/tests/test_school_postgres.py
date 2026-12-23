@@ -2428,6 +2428,26 @@ def exercise_activity(db,ctx,room,term,uid,learner):
     assert activity()["automatic_count"]==2
     assert dashboard()["status"]=="exhausted" and dashboard()["next_at"] is None
     assert [e["attempt"] for e in dashboard()["history"]]==[1,2]
+    from routes.report_monitor import MonitorFilters, export_monitor
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+    selected = MonitorFilters(room=str(room), term=str(term), query=email.upper(), status="exhausted")
+    workbook = export_monitor("xlsx", selected, db, ctx)
+    assert "no-store" in workbook.headers["Cache-Control"]
+    sheets = load_workbook(BytesIO(workbook.body))
+    assert sheets["Limit reached"]["F5"].value == email
+    assert sheets["Parent activity"]["N5"].value == 2
+    assert sheets["Parent activity"]["P5"].value is None
+    assert sheets["Reminder history"].max_row == 6
+    assert dict(list(sheets["Summary"].values)[4:])["Limit reached"] == 1
+    report = export_monitor("pdf", selected, db, ctx)
+    printed = " ".join(page.extract_text() for page in PdfReader(BytesIO(report.body)).pages)
+    assert "Limit reached" in printed and "Reminder history" in printed and "2/2" in printed
+    for change in (dict(room=str(uuid4())), dict(term=str(uuid4())), dict(status="scheduled")):
+        with pytest.raises(HTTPException) as missing:
+            export_monitor("xlsx", selected.model_copy(update=change), db, ctx)
+        assert missing.value.status_code == 404
     since(8)
     assert not deliver_automatic(db,sid,box.append)
     schedule = rr.save_style(schedule.model_copy(update={"max_reminders":3}),db,ctx)
