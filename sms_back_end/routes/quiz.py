@@ -8,12 +8,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from database.multi_tenant_school_management.models import StudentEnrollment, Teacher
-from database.multi_tenant_school_management.models.academic_core import Assessment, AssessmentResult
+from database.multi_tenant_school_management.models import StudentEnrollment
+from database.multi_tenant_school_management.models.academic_core import Assessment
 from database.multi_tenant_school_management.models.tutor_assessment import QuizAttempt, QuizResponse
 from database.multi_tenant_school_management.models.tutor_completion import MasteryRecord, QuestionBankItem
 from database.session import get_db
-from routes.academic_core import editable_assessment
+from routes.academic_core import assessment_teacher, editable_assessment, sync_grade
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 from utils.tutor_notifications import notify_user
 
@@ -52,20 +52,11 @@ def _student_can_take(db: Session, context: SchoolContext, assessment: Assessmen
     ).first() is not None
 
 
-def _teacher_profile_id(db: Session, context: SchoolContext) -> UUID | None:
-    if context.role not in {"teacher", "class_teacher"}:
-        return None
-    teacher = db.query(Teacher).filter(
-        Teacher.school_id == context.school_id,
-        Teacher.user_id == context.user_id,
-    ).first()
-    return teacher.id if teacher else None
-
 
 def _assert_can_manage_assessment(db: Session, context: SchoolContext, assessment: Assessment) -> None:
     if context.is_platform_admin or context.role in MANAGEMENT_ROLES:
         return
-    teacher_id = _teacher_profile_id(db, context)
+    teacher_id = assessment_teacher(db, context, assessment)
     if not teacher_id or assessment.teacher_id != teacher_id:
         raise HTTPException(status_code=403, detail="assessment is not assigned to this teacher")
 
@@ -137,24 +128,6 @@ def _record_mastery(
     db.flush()
 
 
-def _sync_assessment_result(db: Session, *, attempt: QuizAttempt) -> AssessmentResult:
-    result = db.query(AssessmentResult).filter(
-        AssessmentResult.assessment_id == attempt.assessment_id,
-        AssessmentResult.student_id == attempt.student_id,
-    ).first()
-    if not result:
-        result = AssessmentResult(
-            school_id=attempt.school_id,
-            assessment_id=attempt.assessment_id,
-            student_id=attempt.student_id,
-        )
-        db.add(result)
-    result.score = attempt.score
-    result.is_absent = False
-    result.is_excused = False
-    return result
-
-
 def _open_quiz(db, context, assessment_id):
     item = editable_assessment(db, context, assessment_id)
     if item.is_locked:
@@ -180,7 +153,7 @@ def available_quizzes(
     assessments = db.query(Assessment).filter(
         Assessment.school_id == context.school_id,
         Assessment.class_id == enrollment.class_id,
-        Assessment.is_published.is_(True),
+        (Assessment.quiz_open.is_(True) | Assessment.is_published.is_(True)),
         Assessment.is_locked.is_(False),
         Assessment.assessment_type.in_(["quiz", "test", "exam"]),
     ).order_by(Assessment.assessment_date.desc(), Assessment.created_at.desc()).all()
@@ -222,7 +195,7 @@ def get_quiz(
     if not assessment:
         raise HTTPException(status_code=404, detail="assessment not found")
     if context.role in {"student","prefect"}:
-        if not assessment.is_published or not _student_can_take(db, context, assessment):
+        if not (assessment.quiz_open or assessment.is_published) or not _student_can_take(db, context, assessment):
             raise HTTPException(status_code=403, detail="assessment is not available to this learner")
     elif context.is_platform_admin or context.role in ASSESSMENT_STAFF:
         if context.role in {"teacher", "class_teacher"}:
@@ -343,7 +316,7 @@ def start_attempt(
     assessment = db.query(Assessment).filter(
         Assessment.id == assessment_id,
         Assessment.school_id == context.school_id,
-        Assessment.is_published.is_(True),
+        (Assessment.quiz_open.is_(True) | Assessment.is_published.is_(True)),
     ).first()
     if not assessment or not _student_can_take(db, context, assessment):
         raise HTTPException(status_code=403, detail="assessment is not available to this learner")
@@ -395,7 +368,7 @@ def submit_attempt(
     if not attempt:
         raise HTTPException(status_code=404, detail="open quiz attempt not found")
     assessment = _open_quiz(db,context,attempt.assessment_id)
-    if not assessment or not assessment.is_published or not _student_can_take(db, context, assessment):
+    if not assessment or not (assessment.quiz_open or assessment.is_published) or not _student_can_take(db, context, assessment):
         raise HTTPException(status_code=403, detail="assessment is no longer available to this learner")
     questions = db.query(QuestionBankItem).filter(
         QuestionBankItem.school_id == context.school_id,
@@ -445,7 +418,7 @@ def submit_attempt(
     attempt.submitted_at = datetime.now(timezone.utc)
     attempt.status = "needs_review" if needs_review else "graded"
     if not needs_review:
-        _sync_assessment_result(db, attempt=attempt)
+        sync_grade(db, assessment, attempt.student_id, attempt.score, "quiz")
         notify_user(
             db,
             school_id=context.school_id,
@@ -512,7 +485,7 @@ def mark_response(
         attempt.score = sum((Decimal(str(row.awarded_points or 0)) for row in rows), Decimal("0"))
         attempt.status = "graded"
         attempt.submitted_at = attempt.submitted_at or datetime.now(timezone.utc)
-        _sync_assessment_result(db, attempt=attempt)
+        sync_grade(db, assessment, attempt.student_id, attempt.score, "quiz")
         notify_user(
             db,
             school_id=context.school_id,
@@ -536,6 +509,6 @@ def open_quiz(assessment_id: UUID, db: Session = Depends(get_db),
         raise HTTPException(422, "Select a quiz, test or exam")
     if _question_total(db, context.school_id, assessment.id) != Decimal(str(assessment.max_score)):
         raise HTTPException(409, "Add questions worth the full assessment score before opening")
-    assessment.is_published = True
+    assessment.quiz_open = True
     db.commit()
     return {"opened": True}

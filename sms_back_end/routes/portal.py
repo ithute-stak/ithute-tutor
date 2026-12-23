@@ -130,15 +130,23 @@ def _academic_snapshot(db, context, student):
     data["attendance_days"] = [dict(date=day, status=status) for day, status in db.query(
         StudentAttendance.attendance_date, StudentAttendance.status).filter_by(
         school_id=sid, student_id=student).order_by(StudentAttendance.attendance_date.desc()).all()]
-    results = db.query(AssessmentResult, Assessment, Subject.name, AcademicTerm.name).join(
+    results = db.query(AssessmentResult, Assessment, Subject, AcademicTerm.name).join(
         Assessment, Assessment.id == AssessmentResult.assessment_id).join(
         Subject, Subject.id == Assessment.subject_id).join(AcademicTerm, AcademicTerm.id == Assessment.term_id).filter(
         Assessment.school_id == sid, AcademicTerm.school_id == sid, AssessmentResult.school_id == sid,
         AssessmentResult.student_id == student, Assessment.is_published.is_(True)
     ).order_by(Assessment.assessment_date.desc(), Assessment.id).all()
-    data["results"] = [dict(id=r.id, title=a.title, subject=subject, term=term, date=a.assessment_date,
+    data["results"] = [dict(id=r.id, title=a.title, subject=subject.name, term=term, date=a.assessment_date,
                             score=r.score, maximum=a.max_score, absent=r.is_absent, excused=r.is_excused)
                        for r, a, subject, term in results]
+    from routes.academic_core import summarize_results
+    from utils.school_policy import rules_for
+    policy = rules_for(db, sid)
+    for report in data["reports"]:
+        rows = [(r, a, subject) for r, a, subject, _ in results if a.term_id == report["id"]]
+        subjects, average = summarize_results(rows, [], policy)
+        report.update(average=average, grade=policy.grade(average),
+                      subjects=[dict(item, grade=policy.grade(item["percentage"])) for item in subjects])
     return data
 
 

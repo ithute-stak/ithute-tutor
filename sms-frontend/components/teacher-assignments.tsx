@@ -7,7 +7,7 @@ import {failure} from "./school-services"
 import {type Scope} from "./teacher-records"
 import {config,field,muted,panel,Load,useList} from "./portal-controls"
 
-type Task={id:string,subject_id:string,title:string,instructions:string,status:string,due_at?:string,max_score:number}
+type Task={assessment_id?:string,weight:number,mark_date?:string,id:string,subject_id:string,title:string,instructions:string,status:string,due_at?:string,max_score:number}
 type Answer={id:string,learner:string,attempt_no:number,answer_text?:string,attachment_url?:string,status:string,score?:number,feedback?:string}
 const tasks="/api/lms/assignments"
 
@@ -41,7 +41,7 @@ function Answers({id,task,refresh}:{id:string,task:Task,refresh:()=>void}){
   </div>
 }
 
-export function Assignments({id,course,refresh}:Scope & {refresh:()=>void}){
+export function Assignments({id,course,refresh,today}:Scope & {refresh:()=>void}){
   const list=useList<Task>(id,tasks+"?class_id="+course.class_id)
   const [message,notify]=useState("")
   const [busy,setBusy]=useState(false)
@@ -69,6 +69,10 @@ export function Assignments({id,course,refresh}:Scope & {refresh:()=>void}){
         <label className="sm:col-span-2">Title<input name="title" className={field} required minLength={2} maxLength={200}/></label>
         <label className="sm:col-span-2">Instructions<textarea name="instructions" className={field} required minLength={2}/></label>
         <label>Due (optional, local time)<input className={field} type="datetime-local" name="due_at"/></label>
+        <label>Mark date<input name="mark_date" className={field} type="date" required defaultValue={today}/>
+          <span className={muted}>Choose a school day in the term that should receive this mark.</span></label>
+        <label>Relative weight<input className={field} name="weight" type="number" required min="0.0001" max="999.9999" step="0.0001" defaultValue="1"/>
+          <span className={muted}>Use 2 to count twice as much as 1 within the same category.</span></label>
         <label>Maximum score<input name="max_score" className={field} type="number" required min="0.01" step="0.01" defaultValue="100"/></label>
         <Button disabled={busy}>Save draft</Button>
       </form>
@@ -77,7 +81,7 @@ export function Assignments({id,course,refresh}:Scope & {refresh:()=>void}){
     {!rows.length&&<p>No assignments yet.</p>}
     {rows.map(t=><article key={t.id} className={panel}>
       <div><h3 className="text-lg font-semibold">{t.title}</h3>
-        <p className={muted}>{t.status} · {t.max_score} marks · {t.due_at?"Due "+new Date(t.due_at).toLocaleString():"No deadline"}</p></div>
+        <p className={muted}>{t.status} · {t.assessment_id?"Linked to mark book":t.mark_date?"Links on publication":"Unlinked"} · {t.mark_date} · Weight {Number(t.weight)} · {t.max_score} marks · {t.due_at?"Due "+new Date(t.due_at).toLocaleString():"No deadline"}</p></div>
       <p className="whitespace-pre-wrap">{t.instructions}</p>
       {t.status==="draft"?<Button disabled={busy} onClick={()=>save(undefined,t.id)}>Publish to class</Button>:
         <Button variant="outline" aria-expanded={open===t.id} onClick={()=>select(open===t.id?"":t.id)}>{open===t.id?"Hide":"View"} submissions</Button>}

@@ -18,7 +18,8 @@ type Statement={
 type Active=Profile & {
   currency:string, statement:Statement, schedule:Slot[], attendance:Record<string,number>
   attendance_days:{date:string,status:string}[]
-  reports:{id:string,name:string,start:string}[]
+  reports:{id:string,name:string,start:string,average:number|null,grade?:string,
+    subjects:{subject_id:string,subject:string,percentage:number|null,grade?:string}[]}[]
   results:{id:string,subject:string,term:string,title:string,date:string,score:number|null,maximum:number,absent:boolean,excused:boolean}[]
   lessons:{id:string,title:string,summary:string,body:string}[]
   assignments:{id:string,title:string,instructions:string,due_at:string}[]
@@ -63,9 +64,18 @@ export function AcademicView({child,tab}:{child:AcademicRecords,tab:string}){
     {child.attendance_days.map(d=><div key={d.date} className={row}>{date(d.date)}<strong className="capitalize">{d.status}</strong></div>)}
   </>
   if(tab==="results")return <>
-    <div className="my-4 flex flex-wrap gap-2">{child.reports.map(t=><SchoolDownload key={t.id}
+    {child.reports.map(t=><section key={t.id} className="my-4 space-y-3 rounded-xl border bg-muted/30 p-4">
+      <div className="flex flex-wrap justify-between gap-2">
+        <strong>{t.name} · {t.start.slice(0,4)}</strong>
+        <strong>Term average · {t.average==null?"Incomplete":t.average+"%"} {t.grade}</strong>
+      </div>
+      {t.subjects.map(s=><div className="flex justify-between gap-2" key={s.subject_id}>
+        <span>{s.subject}</span><b>{s.percentage==null?"Incomplete":s.percentage+"%"} {s.grade}</b>
+      </div>)}
+      <SchoolDownload
       url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id}
-      label={t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>)}</div>
+      label={t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>
+    </section>)}
     {!child.results.length&&<p className={muted}>No published results yet.</p>}
     {child.results.map(r=><div className={row} key={r.id}><div><strong>{r.subject} · {r.title}</strong><p className={muted}>{r.term} · {date(r.date)}</p></div>
       <b>{r.excused?"Excused":r.absent?"Absent":r.score==null?"Pending":r.score+" / "+r.maximum}</b></div>)}

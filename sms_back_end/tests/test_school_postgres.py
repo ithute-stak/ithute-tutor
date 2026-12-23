@@ -697,6 +697,9 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     assert report_card(student.id, term.id, db, ctx)["promotion"] == "Incomplete"
     submitted=quiz.submit_attempt(attempt.id,quiz.AttemptSubmission(responses={str(question.id):"5"}),db,learner)
     assert submitted.score==50 and submitted.status=="graded"
+    assert online.quiz_open and not online.is_published
+    assert mark_sheet(online.id, db, staff)[0]["source"] == "quiz"
+    assert not any(r["title"] == "Online" for r in my_portal(db, learner)["results"])
     publish_assessment(online.id,True,db,ctx)
     weighted = report_card(student.id, term.id, db, ctx)
     assert weighted["overall_percentage"] == 96 and weighted["promotion"] == "Eligible"
@@ -704,6 +707,51 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     assert report_pdf(student.id, term.id, db, learner).body.startswith(b"%PDF")
     with pytest.raises(HTTPException,match="locked"):
         quiz.start_attempt(online.id,db,learner)
+    linked = task.assessment_id
+    assert linked and lms.publish_assignment(task.id, db, staff).assessment_id == linked
+    first = lms.list_submissions(task.id, db, staff)[0]["id"]
+    lms.grade_submission(first, lms.GradeSubmission(score=70), db, staff)
+    later = lms.submit_assignment(task.id, lms.SubmissionCreate(answer_text="Revised"), db, learner)
+    with pytest.raises(HTTPException, match="Finish marking"):
+        publish_assessment(linked, True, db, ctx)
+    lms.grade_submission(later.id, lms.GradeSubmission(score=80), db, staff)
+    lms.grade_submission(first, lms.GradeSubmission(score=95), db, staff)
+    synced, = mark_sheet(linked, db, staff)
+    assert synced["score"] == "80.00" and synced["source"] == "assignment"
+    with pytest.raises(HTTPException, match="original"):
+        upsert_assessment_result(linked, score, db, staff)
+    assert my_portal(db, learner)["reports"][0]["average"] == 96
+    publish_assessment(linked, True, db, ctx)
+    with pytest.raises(HTTPException, match="locked"):
+        lms.grade_submission(later.id, lms.GradeSubmission(score=10), db, staff)
+    config = get_configuration(db, ctx)
+    config.rules.weights = {"assignment": 40, "quiz": 60}
+    save_configuration(config, db, ctx)
+    card = report_card(student.id, term.id, db, learner)
+    assert card["overall_percentage"] == 92
+    summary = my_portal(db, learner)["reports"][0]
+    assert summary["average"] == 92 and summary["grade"] == card["overall_grade"]
+    assert report_pdf(student.id, term.id, db, learner).body.startswith(b"%PDF")
+    written = create_assessment(test.model_copy(update={"title": "Written", "assessment_type": "quiz",
+                                                        "weight": 3}), db, staff)
+    questions = [quiz.add_quiz_question(written.id, quiz.QuizQuestionCreate(
+        prompt=prompt, question_type="long_answer", points=25), db, staff)
+        for prompt in ("Explain the method", "Give an example")]
+    quiz.open_quiz(written.id, db, ctx)
+    attempt = quiz.start_attempt(written.id, db, learner)
+    quiz.submit_attempt(attempt.id, quiz.AttemptSubmission(
+        responses={str(q.id): "A written answer" for q in questions}), db, learner)
+    answers = quiz.assessment_attempts(written.id, db, staff)[0]["responses"]
+    quiz.mark_response(answers[0]["id"], quiz.ManualMark(awarded_points=20), db, staff)
+    assert not mark_sheet(written.id, db, staff)[0]["saved"]
+    with pytest.raises(HTTPException, match="Finish marking"):
+        publish_assessment(written.id, True, db, ctx)
+    quiz.mark_response(answers[1]["id"], quiz.ManualMark(awarded_points=10), db, staff)
+    assert mark_sheet(written.id, db, staff)[0]["score"] == "30.00"
+    publish_assessment(written.id, True, db, ctx)
+    # 40% assignment at 80, 60% quizzes at (100 + 3 * 60) / 4.
+    final = report_card(student.id, term.id, db, learner)
+    assert final["overall_percentage"] == 74 and final["overall_grade"] == "Developing"
     change_term(term.id,"activate",db,ctx)
     change_term(term.id,"close",db,ctx)
     with pytest.raises(HTTPException,match="closed"):

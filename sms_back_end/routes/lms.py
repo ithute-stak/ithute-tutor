@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -19,7 +19,10 @@ from database.multi_tenant_school_management.models.tutor_completion import (
 from database.session import get_db
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 from utils.learning_access import LEARNERS, learner_access, require_course, assignment_query
-from database.multi_tenant_school_management.models.academic_core import TeachingAssignment
+from database.multi_tenant_school_management.models.academic_core import AcademicTerm, AcademicYear, TeachingAssignment
+from routes.academic_core import AssessmentCreate, assessment_teacher, editable_assessment, prepare_assessment, sync_grade
+from utils.school_date import school_today
+from utils.school_policy import rules_for
 from utils.tutor_notifications import notify_user
 
 router = APIRouter(prefix="/lms", tags=["Learning & Tutor"])
@@ -45,6 +48,8 @@ class AssignmentCreate(BaseModel):
     due_at: datetime | None = None
     max_score: Decimal = Field(default=Decimal("100"), gt=0)
     allow_resubmission: bool = True
+    mark_date: date | None = None
+    weight: Decimal = Field(default=Decimal("1"), gt=0, max_digits=7, decimal_places=4)
 
 
 class SubmissionCreate(BaseModel):
@@ -202,6 +207,33 @@ def list_assignments(
     return query.order_by(Assignment.due_at.asc().nullslast(), Assignment.created_at.desc()).all()
 
 
+def _assessment_payload(db, assignment):
+    school_id, day = assignment.school_id, assignment.mark_date
+    terms = db.query(AcademicTerm).join(AcademicYear, AcademicYear.id == AcademicTerm.academic_year_id).filter(
+        AcademicYear.school_id == school_id, AcademicYear.is_current.is_(True), AcademicYear.is_closed.is_(False),
+        AcademicTerm.school_id == school_id, AcademicTerm.is_closed.is_(False),
+        AcademicTerm.start_date <= day, AcademicTerm.end_date >= day).all()
+    if len(terms) != 1:
+        raise HTTPException(422, "Choose a mark date in one open term of the current school year")
+    rules_for(db, school_id).check_day(day)
+    term = terms[0]
+    return AssessmentCreate(
+        academic_year_id=term.academic_year_id, term_id=term.id, class_id=assignment.class_id,
+        subject_id=assignment.subject_id, teacher_id=assignment.teacher_id, title=assignment.title[:160],
+        assessment_date=day, max_score=assignment.max_score, weight=assignment.weight,
+        assessment_type="assignment")
+
+
+def _linked_assessment(db, context, assignment):
+    item = editable_assessment(db, context, assignment.assessment_id)
+    if item.is_locked:
+        raise HTTPException(409, "Assessment results are locked")
+    if (item.class_id, item.subject_id, item.max_score, item.assessment_type) != (
+            assignment.class_id, assignment.subject_id, assignment.max_score, "assignment"):
+        raise HTTPException(409, "Assignment and mark book do not match")
+    return item
+
+
 @router.post("/assignments")
 def create_assignment(
     payload: AssignmentCreate,
@@ -214,6 +246,9 @@ def create_assignment(
         teacher_id=_teacher_profile_id(db, context),
         **payload.model_dump(),
     )
+    if assignment.mark_date or db.query(AcademicYear).filter_by(school_id=context.school_id).first():
+        assignment.mark_date = assignment.mark_date or school_today(db, context.school_id)
+        assessment_teacher(db, context, _assessment_payload(db, assignment))
     db.add(assignment)
     db.commit()
     db.refresh(assignment)
@@ -226,13 +261,16 @@ def publish_assignment(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*WRITERS)),
 ):
-    assignment = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.school_id == context.school_id).first()
+    assignment = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.school_id == context.school_id).with_for_update().first()
     if not assignment:
         raise HTTPException(status_code=404, detail="assignment not found")
     _require_assignment_owner(db, context, assignment)
     require_course(db,context,assignment.class_id,assignment.subject_id)
     if assignment.status == "published":
         return assignment
+    if assignment.mark_date:
+        item = prepare_assessment(_assessment_payload(db, assignment), db, context)
+        assignment.assessment_id = item.id
     assignment.status = "published"
     assignment.published_at = datetime.now(timezone.utc)
     student_ids = [row.student_id for row in db.query(StudentEnrollment).filter(
@@ -281,6 +319,8 @@ def submit_assignment(
     ).first()
     if not enrollment:
         raise HTTPException(status_code=403, detail="assignment does not belong to your active class")
+    if assignment.assessment_id:
+        _linked_assessment(db, context, assignment)
     previous = db.query(AssignmentSubmission).filter(
         AssignmentSubmission.assignment_id == assignment_id,
         AssignmentSubmission.student_id == context.user_id,
@@ -350,11 +390,20 @@ def grade_submission(
     require_course(db,context,assignment.class_id,assignment.subject_id)
     if payload.score > assignment.max_score:
         raise HTTPException(status_code=422, detail="score cannot exceed assignment maximum")
+    assessment = _linked_assessment(db, context, assignment) if assignment.assessment_id else None
+    if assessment:
+        assessment_teacher(db, context, assessment)
     submission.score = payload.score
     submission.feedback = payload.feedback
     submission.status = "graded"
     submission.graded_by = context.user_id
     submission.graded_at = datetime.now(timezone.utc)
+    if assessment:
+        db.flush()
+        latest = db.query(AssignmentSubmission.score).filter_by(
+            school_id=context.school_id, assignment_id=assignment.id, student_id=submission.student_id,
+            status="graded").order_by(AssignmentSubmission.attempt_no.desc()).first()
+        sync_grade(db, assessment, submission.student_id, latest.score, "assignment")
     notify_user(
         db,
         school_id=context.school_id,
@@ -401,8 +450,6 @@ def list_questions(
     query = db.query(QuestionBankItem).filter(QuestionBankItem.school_id == context.school_id,
                                               QuestionBankItem.assessment_id.is_(None))
     if context.role in TEACHER_ROLES:
-        from utils.learning_access import assignment_query
-        from database.multi_tenant_school_management.models.academic_core import TeachingAssignment
         query = query.filter(assignment_query(db,context).filter(
             TeachingAssignment.class_id==QuestionBankItem.class_id,
             TeachingAssignment.subject_id==QuestionBankItem.subject_id).exists())

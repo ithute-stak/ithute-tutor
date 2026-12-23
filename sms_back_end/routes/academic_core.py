@@ -116,6 +116,7 @@ class AssessmentCreate(BaseModel):
 
 
 class AssessmentRead(AssessmentCreate):
+    quiz_open: bool
     id: UUID
     school_id: UUID
     is_locked: bool
@@ -476,7 +477,7 @@ def assessment_teacher(db, context, assessment):
 def editable_assessment(db, context, assessment_id):
     assessment = db.query(Assessment).filter_by(
         id=assessment_id, school_id=context.school_id
-    ).with_for_update().first()
+    ).populate_existing().with_for_update().first()
     if assessment is None:
         raise HTTPException(404, "Assessment not found in this school")
     if (_year(db, context.school_id, assessment.academic_year_id).is_closed
@@ -491,6 +492,13 @@ def create_assessment(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_WRITERS)),
 ):
+    item = prepare_assessment(payload, db, context)
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+def prepare_assessment(payload, db, context):
     db.query(School).filter_by(id=context.school_id).with_for_update().one()
     year = _year(db, context.school_id, payload.academic_year_id)
     term = _term(db, context.school_id, payload.term_id)
@@ -514,9 +522,38 @@ def create_assessment(
     item = Assessment(school_id=context.school_id, teacher_id=teacher_id,
                       **payload.model_dump(exclude={"teacher_id"}))
     db.add(item)
-    db.commit()
-    db.refresh(item)
+    db.flush()
     return item
+
+
+def linked_source(db, assessment):
+    from database.multi_tenant_school_management.models.tutor_completion import Assignment
+    if assessment.quiz_open:
+        return "quiz"
+    if assessment.assessment_type == "assignment" and db.query(Assignment.id).filter_by(
+            school_id=assessment.school_id, assessment_id=assessment.id).first():
+        return "assignment"
+    return None
+
+
+def sync_grade(db, assessment, student_id, score, source):
+    """Caller holds the assessment row lock until both records commit."""
+    if assessment.is_locked:
+        raise HTTPException(409, "Assessment results are locked")
+    enrollment = _enrolled(db, assessment.school_id, student_id, assessment.class_id)
+    if enrollment.academic_year_id and enrollment.academic_year_id != assessment.academic_year_id:
+        raise HTTPException(409, "Learner belongs to a different academic year")
+    if score is None or not 0 <= score <= assessment.max_score:
+        raise HTTPException(422, "Invalid coursework score")
+    keys = dict(school_id=assessment.school_id, assessment_id=assessment.id, student_id=student_id)
+    result = db.query(AssessmentResult).filter_by(**keys).one_or_none()
+    if result is None:
+        result = AssessmentResult(**keys, grade_source=source)
+        db.add(result)
+    elif result.grade_source != source:
+        raise HTTPException(409, "An existing mark or absence conflicts with this grade")
+    result.score = score
+    result.is_absent = result.is_excused = False
 
 
 @router.get("/assessments", response_model=list[AssessmentRead])
@@ -566,11 +603,16 @@ def upsert_assessment_result(
     _enrolled(db, context.school_id, payload.student_id, assessment.class_id)
     if payload.score is not None and payload.score > assessment.max_score:
         raise HTTPException(400, "Score cannot exceed assessment maximum")
-    item = db.query(AssessmentResult).filter(AssessmentResult.assessment_id == assessment.id, AssessmentResult.student_id == payload.student_id).first()
+    item = db.query(AssessmentResult).filter_by(school_id=context.school_id, assessment_id=assessment.id,
+                                               student_id=payload.student_id).one_or_none()
+    if item is None and payload.score is not None and linked_source(db, assessment):
+        raise HTTPException(409, "Enter the score in the original assignment or quiz")
     if item is None:
         item = AssessmentResult(school_id=context.school_id, assessment_id=assessment.id, **payload.model_dump())
         db.add(item)
     else:
+        if item.grade_source:
+            raise HTTPException(409, "Correct this grade in the original assignment or quiz")
         for key, value in payload.model_dump().items():
             setattr(item, key, value)
     db.commit()
@@ -587,6 +629,14 @@ def publish_assessment(
 ):
     assessment = editable_assessment(db, context, assessment_id)
     if lock:
+        from database.multi_tenant_school_management.models.tutor_completion import Assignment, AssignmentSubmission
+        from database.multi_tenant_school_management.models.tutor_assessment import QuizAttempt
+        pending = db.query(AssignmentSubmission).join(Assignment).filter(
+            Assignment.school_id == context.school_id, Assignment.assessment_id == assessment_id,
+            AssignmentSubmission.status == "submitted").first()
+        if pending or db.query(QuizAttempt).filter_by(school_id=context.school_id,
+                assessment_id=assessment_id, status="needs_review").first():
+            raise HTTPException(409, "Finish marking submitted work before locking")
         sheet = mark_sheet(assessment_id, db, context)
         if not sheet or any(not r["saved"] or (r["state"] == "score" and not r["score"]) for r in sheet):
             raise HTTPException(409, "Complete scores or absence statuses for all current learners before locking")
@@ -608,7 +658,7 @@ def report_card(
     if not context.is_platform_admin and context.role not in ACADEMIC_WRITERS:
         own = context.role in {"student", "prefect"} and context.user_id == student_id
         linked = context.role in {"parent", "guardian"} and db.query(ParentStudent).filter_by(
-            student_id=student_id, parent_id=context.user_id).first()
+            school_id=context.school_id, student_id=student_id, parent_id=context.user_id).first()
         if not own and not linked:
             raise HTTPException(403, "Report card access denied")
     term = _term(db, context.school_id, term_id)
@@ -729,8 +779,9 @@ def mark_sheet(assessment_id: UUID, db: Session = Depends(get_db),
         AssessmentResult.assessment_id == assessment.id
     )).filter(StudentEnrollment.school_id == context.school_id, StudentEnrollment.class_id == assessment.class_id,
               StudentEnrollment.is_current.is_(True)).order_by(Person.last_name, Person.first_name)
+    linked = linked_source(db, assessment)
     return [dict(id=s.id, name=f"{p.first_name} {p.last_name}", number=s.admission_number,
-                 score=str(r.score) if r and r.score is not None else "",
+                 linked=linked, source=r.grade_source if r else None, score=str(r.score) if r and r.score is not None else "",
                  state="absent" if r and r.is_absent else "excused" if r and r.is_excused else "score",
                  remarks=r.remarks or "" if r else "", saved=bool(r)) for _, p, s, r in rows]
 

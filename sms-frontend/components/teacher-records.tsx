@@ -53,8 +53,8 @@ export function Attendance({id,course,today}:Scope){
   </section>
 }
 
-type Exam={id:string,title:string,assessment_date:string,max_score:string,is_locked:boolean,is_published:boolean}
-type Mark={id:string,name:string,number:string,score:string,state:string,remarks:string,saved:boolean}
+type Exam={weight:number,id:string,title:string,assessment_date:string,max_score:string,is_locked:boolean,is_published:boolean}
+type Mark={linked?:string,source?:string,id:string,name:string,number:string,score:string,state:string,remarks:string,saved:boolean}
 const exams="/api/academic/assessments"
 
 function MarkRow({id,test,mark}:{id:string,test:Exam,mark:Mark}){
@@ -72,15 +72,20 @@ function MarkRow({id,test,mark}:{id:string,test:Exam,mark:Mark}){
     }catch(e){notify(failure(e))}
     finally{setBusy(false)}
   }
+  if(mark.source)return <div className="flex flex-wrap items-center justify-between gap-3 border-t py-4">
+    <div><strong>{mark.name}</strong><p className={muted}>{mark.number} · Synced from {mark.source}</p></div>
+    <strong>{Number(mark.score)} / {Number(test.max_score)}</strong>
+  </div>
   return <form onSubmit={save} onChange={()=>notify("Unsaved")} className="border-t pt-4">
     <fieldset disabled={busy||test.is_locked} className="flex flex-wrap items-end gap-3">
       <div className="min-w-36 flex-1"><b>{mark.name}</b><p className={muted}>{mark.number}</p></div>
       <label>Status<select className={field} value={state} onChange={e=>change(e.target.value)}>
         <option value="score">Score</option><option value="excused">Excused</option><option value="absent">Absent</option>
       </select></label>
-      {state==="score"&&<label>Mark / {test.max_score}<input className={field+" max-w-32"} type="number" required min="0" max={test.max_score} step="0.01" name="score" defaultValue={mark.score}/></label>}
+      {state==="score"&&mark.linked&&!mark.saved&&<p className={muted}>Awaiting {mark.linked} grade</p>}
+      {state==="score"&&(!mark.linked||mark.saved)&&<label>Mark / {test.max_score}<input className={field+" max-w-32"} type="number" required min="0" max={test.max_score} step="0.01" name="score" defaultValue={mark.score}/></label>}
       <label className="min-w-36 flex-1">Remarks<input name="remarks" maxLength={500} className={field} defaultValue={mark.remarks}/></label>
-      {!test.is_locked&&<Button>Save mark</Button>}
+      {!test.is_locked&&(state!=="score"||!mark.linked||mark.saved)&&<Button>Save mark</Button>}
     </fieldset>
     <p role="status" className={muted}>{message}</p>
   </form>
@@ -119,11 +124,13 @@ function Tests({id,course,term,marks}:{id:string,course:Course,term:Term,marks:b
       <label>Assessment title<input className={field} name="title" required minLength={2} maxLength={160}/></label>
       <label>Type<select className={field} name="assessment_type">{["test","exam","quiz","project","assignment","practical","other"].map(s=><option key={s}>{s}</option>)}</select></label>
       <label>Date<input className={field} required type="date" name="assessment_date" min={term.start} max={term.end}/></label>
+        <label>Relative weight<input className={field} name="weight" type="number" required min="0.0001" max="999.9999" step="0.0001" defaultValue="1"/>
+          <span className={muted}>Use 2 to count twice as much as 1 within the same category.</span></label>
       <label>Maximum mark<input className={field} name="max_score" type="number" required min="0.01" step="0.01" defaultValue="100"/></label>
       <Button disabled={busy}>Create assessment</Button>
     </form>
     {message&&<p role="status">{message}</p>}
-    {list.rows.map(t=><div key={t.id} className="border-t pt-3"><strong>{t.title}</strong> · {t.assessment_date} · {t.max_score} marks · {t.is_locked?"Locked":t.is_published?"Published":"Draft"}</div>)}
+    {list.rows.map(t=><div key={t.id} className="border-t pt-3"><strong>{t.title}</strong> · {t.assessment_date} · {t.max_score} marks · Weight {Number(t.weight)} · {t.is_locked?"Locked":t.is_published?"Published":"Draft"}</div>)}
   </>
 }
 
