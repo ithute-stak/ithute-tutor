@@ -1498,7 +1498,8 @@ def test_year_end_permissions_and_override():
 
 
 @pytest.mark.parametrize("future", [False, True])
-def test_school_intake_journey(workspace, monkeypatch, future):
+@pytest.mark.parametrize("reply", ["staff","accept","decline","full"])
+def test_school_intake_journey(workspace, monkeypatch, future, reply):
     from datetime import date
     from routes.service import intake_calendar
     from database.multi_tenant_school_management.models.academic_core import AcademicYear, AcademicTerm
@@ -1545,7 +1546,7 @@ def test_school_intake_journey(workspace, monkeypatch, future):
     app.dependency_overrides[get_db]=session
     app.dependency_overrides[get_current_user]=lambda:user
     admin={"X-School-ID":str(sid)}
-    with TestClient(app, client=("192.0.2.51" if future else "192.0.2.52", 5050)) as client:
+    with TestClient(app, client=(f"192.0.2.{50+int(future)+2*["staff","accept","decline","full"].index(reply)}", 5050)) as client:
         public=f"/admissions/public/{sid}"
         assert client.get(public).status_code==404
         setup=dict(school_id=str(sid),enabled=True,checklist=["Birth record"],revision=0)
@@ -1610,7 +1611,48 @@ def test_school_intake_journey(workspace, monkeypatch, future):
         changed=dict(setup,revision=1,academic_year_id=str(later.id))
         assert client.put("/admissions/intake",headers=admin,json=changed).status_code==200
         assert client.get(public).json()["year"]["name"]=="2028"
+        if reply != "staff":
+            from utils.admission_mail import deliver_code, deliver_status
+            endpoint=public+"/offer"
+            decision_url=f"/admissions/applications/{aid}/decision"
+            assert client.put(decision_url,headers=admin,json={"status":"accepted","verified_guardian":True}).is_success
+            assert client.post(track,json=credentials).json()["offer"]
+            assert client.post(endpoint+"/code",json=dict(credentials,email="wrong@example.org")).status_code==404
+            assert client.post(endpoint+"/code",json=credentials).is_success
+            messages=[]
+            with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as worker:
+                assert deliver_code(worker,sid,messages.append)
+                assert not deliver_code(worker,sid,messages.append)
+            assert messages[0]["To"]==address
+            otp=messages[0].get_content().split("Offer code: ")[1].split()[0]
+            answer=dict(credentials,code=otp,decision="decline" if reply=="decline" else "accept")
+            assert client.post(endpoint,json=dict(answer,code="wrong")).status_code==400
+            if reply=="full":
+                db.query(SchoolClass).filter_by(school_id=sid,class_id=room_id).update({"capacity":0})
+            response=client.post(endpoint,json=answer)
+            expected={"full":"waitlisted","accept":"enrolled","decline":"declined"}[reply]
+            assert response.status_code==200,response.text
+            assert response.json()["status"]==expected
+            assert "setup" not in response.json() and "invite=" not in response.text
+            assert client.post(endpoint,json=answer).status_code==404
+            assert client.post(track,json=credentials).json()["status"]==expected
+            assert db.query(StudentEnrollment).filter_by(school_id=sid).count()==int(reply=="accept")
+            with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as worker:
+                for _ in range(4):
+                    assert deliver_status(worker,sid,messages.append)
+                assert not deliver_status(worker,sid,messages.append)
+            body=messages[-1].get_content()
+            if reply=="accept":
+                assert response.json()["scheduled"] is future
+                assert response.json()["room"] in body
+                token=body.split("/login#invite=")[1].split()[0]
+                with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as guardian_db:
+                    activate(guardian_db,address,token,"test password for intake only")
+            else:
+                assert "#invite=" not in body
+            return
         assert approve(aid).json()["status"]=="accepted"
+        assert client.post(public+"/offer/code",json=credentials).status_code==404
         assert client.post(track, json=credentials).json()["letter_available"]
         original = client.post(letter, json=credentials)
         assert original.headers["content-type"] == "application/pdf"

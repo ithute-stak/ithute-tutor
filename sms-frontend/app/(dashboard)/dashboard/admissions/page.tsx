@@ -14,7 +14,7 @@ import type {AdmissionApplication} from "@/api/admissions"
 type Application=AdmissionApplication & {intake?:{academic_year?:string,source:string,nationality:string,gender:string}}
 type Evidence={id:string,label:string,kind:string,status:string,reason?:string}
 type Placement={start?:string,scheduled?:boolean,year?:string,rooms?:{id:string,name:string,free:number}[],room?:string,number?:string,status?:string,setup?:string}
-const statuses=["submitted","under_review","waitlisted","accepted","rejected","enrolled"]
+const statuses=["submitted","under_review","waitlisted","accepted","rejected","declined","enrolled"]
 const title=(s:string)=>s.replaceAll("_"," ")
 const headers=(school:string)=>({"X-School-ID":school})
 
@@ -159,7 +159,7 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     return ""
   }
   async function decide(status:string){
-    const {data}=await api.put(root+"/applications/"+app.id+"/decision",{status,...(reason?{notes:reason}:{})},config)
+    const {data}=await api.put(root+"/applications/"+app.id+"/decision",{status,verified_guardian:status==="accepted"&&admin&&verified,...(reason?{notes:reason}:{})},config)
     return data.status==="waitlisted"?"Added to the waiting list. Review again when a place opens.":"Application "+title(data.status)+"."
   }
   async function enrol(){
@@ -191,6 +191,10 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
           run(async()=>{await api.post(file+"/"+d.id,body,config);return "Replacement ready for review."})
         }}/></label>}
     </div>)}
+    {admin&&app.intake&&reviewing&&ready&&<label className="flex items-start gap-2 rounded-xl bg-secondary p-3">
+      <input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
+      I verified the learner’s identity, the guardian’s authority and their email. Allow this guardian to accept or decline online and enrol automatically on acceptance.
+    </label>}
     <div className="flex flex-wrap gap-2">
       {app.status!=="enrolled"&&app.status!=="under_review"&&<Button variant="outline" onClick={()=>run(()=>decide("under_review"))}>Review</Button>}
       {reviewing&&<>
@@ -207,7 +211,7 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
         I verified this learner’s identity, the guardian’s authority and their email address for family access.</label>
       <Button disabled={!verified || !ready} onClick={()=>run(enrol)}>Enrol &amp; link guardian</Button>
     </>}
-    {app.status==="accepted"&&!admin&&<p>A school administrator must confirm placement.</p>}
+    {app.status==="accepted"&&!admin&&<p>The guardian can respond online if access was verified at approval. Otherwise contact a school administrator.</p>}
     {app.status==="accepted"&&!app.intake&&<p>This earlier application requires linking an existing learner.</p>}
     {place?.number&&<p>{place.number} · {place.room}</p>}
     {app.status==="enrolled"&&app.intake&&admin&&!setup&&<Button variant="outline" onClick={()=>run(async()=>{
