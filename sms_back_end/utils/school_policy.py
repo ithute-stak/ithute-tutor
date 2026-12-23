@@ -57,13 +57,32 @@ class NumberFormat(Fields):
         return self.prefix + (str(year) if self.year else "")
 
 
+class ReportTemplate(Fields):
+    template: Literal["standard", "detailed", "summary"] = "standard"
+    signature: str = Field(default="", max_length=45, pattern=r"^[^\r\n]*$")
+    report_title: str = Field(min_length=1, max_length=22, pattern=r"^[^\r\n]+$")
+    report_note: str = Field(max_length=180, pattern=r"^[^\r\n]*$")
+
+
+def validate_scale(bands):
+    limits = [g.minimum for g in bands]
+    if limits and (limits[0] != 0 or limits != sorted(set(limits))):
+        raise ValueError("Start at zero and enter increasing grade thresholds.")
+    if len({g.label.casefold() for g in bands}) != len(limits):
+        raise ValueError("Give each grade a different label.")
+
+
 class GradeRules(Fields):
+    grades: list[Band] | None = Field(default=None, max_length=20)
+    report: ReportTemplate | None = None
     # Null inherits. Manual promotion and empty weights explicitly opt out.
     promotion: Promotion | Literal["manual"] | None = None
     weights: dict[Category, Percent] | None = None
 
     @model_validator(mode="after")
     def validate_override(self):
+        if self.grades is not None:
+            validate_scale(self.grades)
         if isinstance(self.promotion, Promotion) and self.promotion.grade_order:
             raise ValueError("Grade order is a school-wide setting.")
         if self.weights and sum(self.weights.values()) != 100:
@@ -71,21 +90,17 @@ class GradeRules(Fields):
         return self
 
 
-class Rules(Fields):
+class Rules(ReportTemplate):
     grade_rules: dict[UUID, GradeRules] = Field(default_factory=dict)
     promotion: Promotion | None = None
     weights: dict[Category, Percent] = Field(default_factory=dict)
     holidays: list[Holiday] = Field(default_factory=list, max_length=250)
-    template: Literal["standard", "detailed", "summary"] = "standard"
-    signature: str = Field(default="", max_length=45, pattern=r"^[^\r\n]*$")
     numbering: NumberFormat = Field(default_factory=NumberFormat)
 
     attendance_days: Week
     exam_days: Week
     leave_limit: int | None = Field(strict=True, ge=1, le=366)
     grades: list[Band] = Field(max_length=20)
-    report_title: str = Field(min_length=1, max_length=22, pattern=r"^[^\r\n]+$")
-    report_note: str = Field(max_length=180, pattern=r"^[^\r\n]*$")
 
     @model_validator(mode="after")
     def validate_rules(self):
@@ -99,11 +114,7 @@ class Rules(Fields):
         for days in (self.attendance_days, self.exam_days):
             if len(set(days)) != len(days):
                 raise ValueError("Choose each day once.")
-        limits = [g.minimum for g in self.grades]
-        if limits and (limits[0] != 0 or limits != sorted(set(limits))):
-            raise ValueError("Start at zero and enter increasing grade thresholds.")
-        if len({g.label.casefold() for g in self.grades}) != len(limits):
-            raise ValueError("Give each grade a different label.")
+        validate_scale(self.grades)
         return self
 
     def for_grade(self, grade_id):
@@ -111,6 +122,10 @@ class Rules(Fields):
         if custom is None:
             return self
         changes = {}
+        if custom.grades is not None:
+            changes["grades"] = custom.grades
+        if custom.report is not None:
+            changes.update(custom.report.model_dump())
         if custom.promotion is not None:
             changes["promotion"] = None if custom.promotion == "manual" else custom.promotion
         if custom.weights is not None:

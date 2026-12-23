@@ -1018,6 +1018,11 @@ def save_configuration(payload: Configuration, db: Session = Depends(get_db),
     if any(getattr(current.rules, key) != getattr(payload.rules, key) for key in
            set(type(current.rules).model_fields) - payload.rules.model_fields_set):
         raise HTTPException(409, "New settings are available. Reload before saving.")
+    for key, override in payload.rules.grade_rules.items():
+        previous = current.rules.grade_rules.get(key)
+        if previous and any(getattr(previous, field) != getattr(override, field) for field in
+                            set(type(override).model_fields) - override.model_fields_set):
+            raise HTTPException(409, "New grade settings are available. Reload before saving.")
     validate_progression(db, school.id, payload.rules)
     updated = payload.model_dump(mode="json", exclude={"school_id"})
     updated["revision"] += 1

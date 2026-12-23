@@ -11,9 +11,6 @@ import { AcademicOptions, invalidRules, type AcademicRules, type Catalog } from 
 type Rules = AcademicRules & {
   attendance_days: number[]
   exam_days: number[]
-  grades: {minimum:number,label:string}[]
-  report_title: string
-  report_note: string
   leave_limit: number | null
 }
 type Configuration = {school_id:string, revision:number, rules:Rules}
@@ -49,7 +46,6 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
   const rules=draft
   const choices=catalog
   const config=saved
-  const grades=rules.grades
   function change(fields:Partial<Rules>){
     setDraft({...rules,...fields})
     setNotice("")
@@ -59,11 +55,6 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
     e.preventDefault()
     const issue=invalidRules(rules,choices)
     if(issue){setError(issue);return}
-    if(grades.some((g,i)=>!g.label.trim() || (i===0 ? g.minimum!==0 : g.minimum<=grades[i-1].minimum)) ||
-        new Set(grades.map(g=>g.label.trim().toLowerCase())).size!==grades.length){
-      setError("Start at 0%, use increasing minimum scores and give each grade a different label.")
-      return
-    }
     setBusy(true)
     try {
       const {data}=await api.put<Configuration>(endpoint,{...config,rules},{headers:{"X-School-ID":school}})
@@ -87,7 +78,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
   }
   return <form onSubmit={save} className="space-y-4">
     <fieldset disabled={busy} className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
-      <div className="min-w-0 space-y-4">
+      <div className="grid min-w-0 gap-4 xl:col-span-2 xl:grid-cols-2">
         <section className={panel}>
           <h2 className="text-lg font-semibold">Attendance &amp; examinations</h2>
           <p className="text-muted-foreground">Choose at least one day per row. These rules apply to new entries within an open term.</p>
@@ -102,24 +93,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
           <p className="text-muted-foreground">Includes the first and last day. Leave blank to remove the limit.</p>
         </section>
       </div>
-      <section className={panel}>
-        <h2 className="text-lg font-semibold">Grading &amp; report cards</h2>
-        <p className="text-muted-foreground">Reports use the current scale each time they are generated, including past terms. Recorded marks stay unchanged.</p>
-        <label className="block">Report title<Input required maxLength={22} value={rules.report_title} onChange={e=>change({report_title:e.target.value})}/></label>
-        <label className="block">School note on reports<Input maxLength={180} value={rules.report_note} onChange={e=>change({report_note:e.target.value})}/></label>
-        <p>{grades.length?"Start at 0%. Each grade applies up to the next minimum.":"Percentages only. Add grades to label scores."}</p>
-        {grades.map((g,i)=><div key={i} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
-          <label>Minimum %<Input required type="number" min={0} max={100} readOnly={!i} value={g.minimum}
-            onChange={e=>change({grades:grades.map((v,j)=>i===j?{...g,minimum:Number(e.target.value)}:v)})}/></label>
-          <label>Grade<Input required maxLength={12} value={g.label}
-            onChange={e=>change({grades:grades.map((v,j)=>i===j?{...g,label:e.target.value}:v)})}/></label>
-          <Button type="button" variant="outline" aria-label={"Remove grade "+(i+1)}
-            onClick={()=>change({grades:grades.filter((_,j)=>j!==i).map((v,j)=>j?v:{...v,minimum:0})})}>×</Button>
-        </div>)}
-        <Button type="button" variant="outline" disabled={grades.length>=20 || grades.at(-1)?.minimum===100}
-          onClick={()=>change({grades:[...grades,{minimum:(grades.at(-1)?.minimum??-1)+1,label:""}]})}>Add grade</Button>
-      </section>
-      <AcademicOptions catalog={catalog} rules={rules} change={change}/>
+      <AcademicOptions key={config.revision+":"+school} catalog={catalog} rules={rules} change={change}/>
     </fieldset>
     {error && <p role="alert" className="text-destructive">{error} <Button variant="link" type="button" onClick={()=>reload(attempt+1)}>Discard and reload</Button></p>}
     <div className="flex flex-wrap items-center gap-3">

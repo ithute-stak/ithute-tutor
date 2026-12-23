@@ -2128,6 +2128,14 @@ def test_school_progression_policy(workspace, monkeypatch, basis):
     bad.rules.grade_rules[grades[1].id].promotion.compulsory = [uuid4()]
     with pytest.raises(HTTPException, match="Compulsory"):
         ac.save_configuration(bad, db, ctx)
+    from utils.school_policy import Band, ReportTemplate
+    cfg.rules.grades = [Band(minimum=0, label="Default")]
+    junior = cfg.rules.grade_rules[grades[1].id]
+    junior.grades = [Band(minimum=0, label="Learning"), Band(minimum=90, label="Mastered")]
+    junior.report = ReportTemplate(template="detailed", report_title="Junior results",
+                                   report_note="Keep learning", signature="Class teacher")
+    cfg.rules.grade_rules[grades[-1].id].report = ReportTemplate(
+        template="summary", report_title="Senior results", report_note="")
     saved = ac.save_configuration(cfg, db, ctx)
     assert saved.rules.weights["exam"] == 50
     by_id = {r["student"]: r for r in end.workspace(db, ctx)["learners"]}
@@ -2137,6 +2145,12 @@ def test_school_progression_policy(workspace, monkeypatch, basis):
     learner = SchoolContext(sid, "student", pupils[0].student_id)
     card = ac.report_card(learner.user_id, terms[-1].id, db, learner)
     assert card["overall_percentage"] == 90 and card["annual_average"] == 75
+    assert card["overall_grade"] == "Mastered" and card["template"] == "detailed"
+    assert card["report_note"] == "Keep learning" and card["signature"] == "Class teacher"
+    assert all(row["grade"] == "Mastered" for row in card["subjects"])
+    senior = ac.report_card(pupils[-1].student_id, terms[-1].id, db, ctx)
+    assert senior["overall_grade"] == "Default" and senior["template"] == "summary"
+    assert my_portal(db, learner)["reports"][0]["grade"] == "Mastered"
     assert my_portal(db, learner)["reports"][0]["average"] == 90
     assert ac.report_pdf(learner.user_id, terms[-1].id, db, learner).body.startswith(b"%PDF")
     del saved.rules.grade_rules[grades[-1].id]
@@ -2159,7 +2173,9 @@ def test_school_progression_policy(workspace, monkeypatch, basis):
         school_id=sid, is_current=True, academic_year_id=new.id)} == {
             pupils[0].student_id: rooms[2], pupils[1].student_id: rooms[1]}
 
-    # The learner is now in Grade 2, but the report still uses Grade 1 weights.
+    # The learner is now in Grade 2, but the report still uses Grade 1 settings.
+    previous = ac.report_card(learner.user_id, terms[-1].id, db, learner)
+    assert previous["report_title"] == "Junior results" and previous["overall_grade"] == "Mastered"
     assert ac.report_card(learner.user_id, terms[-1].id, db, learner)["overall_percentage"] == 90
     assert my_portal(db, learner)["reports"][0]["average"] == 90
 
@@ -2182,3 +2198,20 @@ def test_grade_policy_inheritance():
         GradeRules(weights={"assignment": 99})
     with pytest.raises(ValidationError):
         GradeRules(promotion=Promotion(average=50, pass_mark=45, subjects=2, grade_order=[grade]))
+
+
+def test_grade_report_validation_and_inheritance():
+    from pydantic import ValidationError
+    from utils.school_policy import GradeRules, Rules
+    grade = uuid4()
+    rules = Rules(grades=[dict(minimum=0, label="Pass")], attendance_days=[1], exam_days=[1],
+                  leave_limit=None, report_title="School report", report_note="School note")
+    rules.grade_rules[grade] = GradeRules(grades=[])
+    assert rules.for_grade(grade).grade(80) is None
+    assert rules.for_grade(grade).report_title == "School report"
+    assert rules.for_grade(uuid4()).grade(80) == "Pass"
+    for bands in [[(10, "A")], [(0, "A"), (50, "a")], [(0, "C"), (70, "B"), (60, "A")]]:
+        with pytest.raises(ValidationError):
+            GradeRules(grades=[dict(minimum=m, label=n) for m, n in bands])
+    with pytest.raises(ValidationError):
+        GradeRules(report=dict(report_title="Test", report_note="", template="invalid"))

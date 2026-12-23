@@ -1,3 +1,4 @@
+import { GradeCopy } from "./grade-copy"
 import { useState } from "react"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -8,21 +9,33 @@ export type Catalog={grades:(Option & {subjects:Option[]})[];subjects:Option[];m
 type Promotion = { average:number; pass_mark:number; subjects:number
     compulsory:string[]; basis:"annual"|"final"; all_subjects:boolean; grade_order:string[] }
 type Weights = Record<string,number>
-type Override = {promotion:Promotion|"manual"|null;weights:Weights|null}
-export type AcademicRules = {
+type Band={minimum:number;label:string}
+type Report={template:"standard"|"detailed"|"summary";signature:string;report_title:string;report_note:string}
+export type Override = {promotion:Promotion|"manual"|null;weights:Weights|null;grades:Band[]|null;report:Report|null}
+const inherit:Override={promotion:null,weights:null,grades:null,report:null}
+export type AcademicRules = Report & {
+  grades:Band[]
   grade_rules:Record<string,Override>
   promotion:Promotion|null
   weights: Record<string,number>
-  template: "standard"|"detailed"|"summary"
-  signature: string
   numbering: { prefix:string; year:boolean; digits:number }
   holidays: { name:string; start:string; end:string }[]
 }
 
+function invalidScale(grades:Band[]){
+  return grades.some((g,i)=>!g.label.trim()||!Number.isInteger(g.minimum)||g.minimum>100||
+    (i===0?g.minimum!==0:g.minimum<=grades[i-1].minimum))||
+    new Set(grades.map(g=>g.label.trim().toLowerCase())).size!==grades.length
+}
 export function invalidRules(r:AcademicRules,catalog:Catalog){
+  const issue=" grading scale must start at 0% and have increasing thresholds and unique labels."
+  if(invalidScale(r.grades))return "School"+issue
+  if(!r.report_title.trim())return "Enter the school report title."
   for(const [id,custom] of Object.entries(r.grade_rules)){
     const grade=catalog.grades.find(g=>g.id===id)
     if(!grade)return "Remove rules for grades no longer offered."
+    if(custom.grades&&invalidScale(custom.grades))return grade.name+issue
+    if(custom.report&&!custom.report.report_title.trim())return "Enter the report title for "+grade.name+"."
     if(custom.weights&&Object.keys(custom.weights).length&&Object.values(custom.weights).reduce((a,b)=>a+b,0)!==100)
       return grade.name+" assessment weights must add up to 100%."
     if(custom.promotion&&custom.promotion!=="manual"&&custom.promotion.subjects>grade.subjects.length)
@@ -44,19 +57,27 @@ export function AcademicOptions({rules,change:update,catalog}:{catalog:Catalog,r
   const custom=grade?rules.grade_rules[grade.id]:undefined
   const promotion=custom?.promotion==="manual"?null:custom?.promotion??rules.promotion
   const weights=custom?.weights??rules.weights
-  const {numbering,holidays}=rules
+  const grades=custom?.grades??rules.grades
+  const {numbering,holidays,template,signature,report_title,report_note}=rules
+  const defaults={template,signature,report_title,report_note}
+  const report=custom?.report??defaults
+  function changeReport(fields:Partial<Report>){
+    if(grade)override({report:{...report,...fields}})
+    else update(fields)
+  }
   const subjects=grade?.subjects??catalog.subjects
   function override(fields:Partial<Override>){
     if(!grade)return
     const next={...rules.grade_rules}
-    const entry={promotion:null,weights:null,...custom,...fields}
-    if(entry.promotion===null&&entry.weights===null)delete next[grade.id]
+    const entry={...inherit,...custom,...fields}
+    if(Object.values(entry).every(v=>v===null))delete next[grade.id]
     else next[grade.id]=entry
     update({grade_rules:next})
   }
   function change(fields:Partial<AcademicRules>){
     if(grade&&"promotion" in fields)override({promotion:fields.promotion??"manual"})
     else if(grade&&"weights" in fields)override({weights:fields.weights})
+    else if(grade&&fields.grades)override({grades:fields.grades})
     else update(fields)
   }
   const order=promotion?.grade_order??[]
@@ -71,7 +92,7 @@ export function AcademicOptions({rules,change:update,catalog}:{catalog:Catalog,r
   const total=Object.values(weights).reduce((a,b)=>a+b,0)
   return <>
     <section className={section+" xl:col-span-2"}>
-      <h2 className="text-lg font-semibold">Promotion and assessment settings</h2>
+      <h2 className="text-lg font-semibold">Grade settings</h2>
       <label className="block max-w-lg font-medium">Apply rules to
         <select className="mt-1 block w-full rounded-md border bg-background p-2" value={grade?.id??""}
           onChange={e=>select(e.target.value)}>
@@ -80,15 +101,20 @@ export function AcademicOptions({rules,change:update,catalog}:{catalog:Catalog,r
             <option key={g.id} value={g.id}>{g.name}{rules.grade_rules[g.id]?" · Custom":""}</option>)}
         </select>
       </label>
-      <p className={hint}>Grades inherit school defaults until customised. Changes across grades are saved together. Grade order and report templates apply to the whole school.</p>
+      <p className={hint}>Grades inherit school defaults until customised. Changes across grades are saved together. Grade order applies across the school.</p>
       {grade&&<div className="flex flex-wrap items-center gap-4">
         <label className="flex gap-2"><input type="checkbox" checked={custom?.promotion!=null}
           onChange={e=>override({promotion:e.target.checked?(rules.promotion?{...rules.promotion,grade_order:[]}:"manual"):null})}/>
           Custom promotion rules</label>
         <label className="flex gap-2"><input type="checkbox" checked={custom?.weights!=null}
           onChange={e=>override({weights:e.target.checked?{...rules.weights}:null})}/>Custom assessment weights</label>
-        {custom&&<Button type="button" variant="outline" onClick={()=>override({promotion:null,weights:null})}>Use school defaults</Button>}
+        <label className="flex gap-2"><input type="checkbox" checked={custom?.grades!=null}
+          onChange={e=>override({grades:e.target.checked?structuredClone(rules.grades):null})}/>Custom grading scale</label>
+        <label className="flex gap-2"><input type="checkbox" checked={custom?.report!=null}
+          onChange={e=>override({report:e.target.checked?defaults:null})}/>Custom report card template</label>
+        {custom&&<Button type="button" variant="outline" onClick={()=>override(inherit)}>Use school defaults</Button>}
       </div>}
+      {grade&&<GradeCopy key={grade.id} target={grade} catalog={catalog} rules={rules} apply={override}/>}
       {Object.keys(rules.grade_rules).filter(id=>!names[id]).map(id=>
         <Button key={id} type="button" variant="outline" onClick={()=>{
           const next={...rules.grade_rules}
@@ -96,6 +122,36 @@ export function AcademicOptions({rules,change:update,catalog}:{catalog:Catalog,r
           update({grade_rules:next})
         }}>Remove unavailable grade rules</Button>)}
     </section>
+    <fieldset disabled={!!grade&&custom?.grades==null} className={section}>
+      <h2 className="text-lg font-semibold">Grading scale · {grade?.name??"School defaults"}</h2>
+        <p>{grades.length?"Start at 0%. Each grade applies up to the next minimum.":"Percentages only. Add grades to label scores."}</p>
+        {grades.map((g,i)=><div key={i} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+          <label>Minimum %<Input required type="number" min={0} max={100} readOnly={!i} value={g.minimum}
+            onChange={e=>change({grades:grades.map((v,j)=>i===j?{...g,minimum:Number(e.target.value)}:v)})}/></label>
+          <label>Grade<Input required maxLength={12} value={g.label}
+            onChange={e=>change({grades:grades.map((v,j)=>i===j?{...g,label:e.target.value}:v)})}/></label>
+          <Button type="button" variant="outline" aria-label={"Remove grade "+(i+1)}
+            onClick={()=>change({grades:grades.filter((_,j)=>j!==i).map((v,j)=>j?v:{...v,minimum:0})})}>×</Button>
+        </div>)}
+        <Button type="button" variant="outline" disabled={grades.length>=20 || grades.at(-1)?.minimum===100}
+          onClick={()=>change({grades:[...grades,{minimum:(grades.at(-1)?.minimum??-1)+1,label:""}]})}>Add grade</Button>
+    </fieldset>
+    <fieldset disabled={!!grade&&custom?.report==null} className={section}>
+      <h2 className="text-lg font-semibold">Report card template · {grade?.name??"School defaults"}</h2>
+        <label className="block">Report title<Input required maxLength={22} value={report.report_title} onChange={e=>changeReport({report_title:e.target.value})}/></label>
+        <label className="block">School note on reports<Input maxLength={180} value={report.report_note} onChange={e=>changeReport({report_note:e.target.value})}/></label>
+      <label className="block">Layout
+        <select className="block w-full rounded-md border bg-background p-2" value={report.template}
+          onChange={e=>changeReport({template:e.target.value as AcademicRules["template"]})}>
+          <option value="standard">Standard · subjects and mean</option>
+          <option value="detailed">Detailed · learner details and counts</option>
+          <option value="summary">Summary · overall result only</option>
+        </select>
+      </label>
+      <label className="block">Signature label<Input maxLength={45} placeholder="Optional" value={report.signature}
+        onChange={e=>changeReport({signature:e.target.value})}/></label>
+      <p className={hint}>Regenerating earlier reports uses the current settings for the grade in that term. Recorded marks stay unchanged.</p>
+    </fieldset>
     <fieldset disabled={!!grade&&custom?.promotion==null} className={section}>
       <h2 className="text-lg font-semibold">Promotion rules · {grade?.name??"School defaults"}</h2>
       <p className={hint}>Managers confirm each decision at year-end. Exceptions and incomplete results require a recorded reason.</p>
@@ -157,20 +213,6 @@ export function AcademicOptions({rules,change:update,catalog}:{catalog:Catalog,r
         <p aria-live="polite" className={total===100?"font-semibold":"text-destructive"}>Total {total}% of 100%</p>
       </>:<p className={hint}>Each assessment uses its own weight.</p>}
     </fieldset>
-    <section className={section}>
-      <h2 className="text-lg font-semibold">Report card template</h2>
-      <label className="block">Layout
-        <select className="block w-full rounded-md border bg-background p-2" value={rules.template}
-          onChange={e=>change({template:e.target.value as AcademicRules["template"]})}>
-          <option value="standard">Standard · subjects and mean</option>
-          <option value="detailed">Detailed · learner details and counts</option>
-          <option value="summary">Summary · overall result only</option>
-        </select>
-      </label>
-      <label className="block">Signature label<Input maxLength={45} placeholder="Optional" value={rules.signature}
-        onChange={e=>change({signature:e.target.value})}/></label>
-      <p className={hint}>Layout, weights and promotion rules apply when generating a report, including earlier terms.</p>
-    </section>
     <section className={section}>
       <h2 className="text-lg font-semibold">Student admission numbers</h2>
       <div className="grid gap-3 sm:grid-cols-2">
