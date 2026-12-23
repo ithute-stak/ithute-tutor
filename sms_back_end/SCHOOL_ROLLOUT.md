@@ -55,7 +55,7 @@ With Operations enabled, verify a librarian can issue and return a copy, a trans
 
 ## Subscription invoices
 
-The current migration head is tutor20270103_letters. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+The current migration head is tutor20270104_offers. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
 
 ## Post-restore verification
 
@@ -194,3 +194,16 @@ when archiving mail because they hold the original letters. Previous approvals
 are not backfilled. The tracking page requires the school, application reference
 and guardian email for each download. Reopening or waitlisting withdraws access,
 but cannot recall a previously emailed file. A fresh approval issues a new letter.
+
+### Guardian offer response
+
+Apply tutor20270104_offers before switching the API. When approving a consented
+application with verified evidence, an administrator must explicitly verify
+guardian authority and the email address to enable online responses. Older and
+unchecked offers remain staff-assisted. Reopen and approve again after verification
+to offer online enrolment. A code requested on the tracker is delivered through
+the existing relay and expires after 15 minutes. A successful decision consumes it.
+Approval events retain the verifier, response and time. If all classes fill before
+acceptance, the school must make a new offer when space becomes available.
+Guardian activation links expire after 24 hours. Use the existing invitation
+renewal action if necessary. Active guardian accounts keep their credentials.

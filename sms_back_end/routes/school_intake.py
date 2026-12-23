@@ -337,10 +337,15 @@ def _guardian(db,app,actor):
     link=None
     if account:
         guardian=db.get(User,account.user_id)
-        if (not account.enabled or not account.activated or not guardian or guardian.id==actor or
+        if (not account.enabled or not guardian or guardian.id==actor or
+            (not account.activated and (actor or guardian.school_id != sid)) or
             guardian.channel!="local_school" or guardian.auth_user_id or guardian.role.value not in ("guardian","parent")):
             raise HTTPException(409,"Guardian address unavailable. Resolve the existing account with the school office.")
         membership=db.query(SchoolMembership).filter_by(school_id=sid,user_id=guardian.id).with_for_update().first()
+        if not account.activated:
+            if not membership or membership.role != "guardian":
+                raise HTTPException(409,"Contact the school about your guardian invitation.")
+            link=True
         if membership and (not membership.is_active or membership.role not in ("guardian","parent")):
             raise HTTPException(409,"Resolve the existing school membership first.")
     else:
@@ -371,16 +376,22 @@ def enrol(aid:UUID,payload:Placement,response:Response,db:Session=Depends(get_db
         raise HTTPException(409,"School changed.")
     _lock(db,sid)
     app=_app(db,sid,aid)
+    return _place(db, app, response, context.user_id, payload.class_id)
+
+
+def _place(db, app, response, actor, class_id=None):
+    sid, aid = app.school_id, app.id
     if not app.intake or app.status!="accepted" or app.enrolled_student_id:
         raise HTTPException(409,"Approve the application before enrolling.")
     verified(db,app)
     options=_available(db,app)
     if not options:
         app.status="waitlisted"
-        record(db,sid,context.user_id,"admissions.full",{"application":str(aid)})
+        if actor:
+            record(db,sid,actor,"admissions.full",{"application":str(aid)})
         db.commit()
         return {"status":"waitlisted"}
-    room=next((r for r in options if r["id"]==payload.class_id),None) if payload.class_id else options[0]
+    room=next((r for r in options if r["id"]==class_id),None) if class_id else options[0]
     if not room:
         raise HTTPException(409,"That class is full or unavailable. Refresh the available places.")
     year=_application_year(db,app)
@@ -394,7 +405,7 @@ def enrol(aid:UUID,payload:Placement,response:Response,db:Session=Depends(get_db
     if duplicate:
         raise HTTPException(409,"A matching learner is already enrolled. Check the student register.")
     try:
-        guardian,link=_guardian(db,app,context.user_id)
+        guardian,link=_guardian(db,app,actor)
         number=Numbers.generate_admission_number(db,sid,commit=False,admission_year=year.start_date.year)
         Numbers.claim(db,sid,number,admission_year=year.start_date.year)
         learner=User(username=f"{app.applicant_first_name} {app.applicant_last_name}",
@@ -416,15 +427,23 @@ def enrol(aid:UUID,payload:Placement,response:Response,db:Session=Depends(get_db
             db.add(ParentStudent(school_id=sid,parent_id=guardian,student_id=uid))
         app.status="enrolled"
         app.enrolled_student_id=uid
-        app.reviewed_at=datetime.now(timezone.utc)
-        app.reviewed_by=context.user_id
-        record(db,sid,context.user_id,"admissions.enrolled",dict(application=str(aid),room=str(room["id"]),
-            guardian=str(guardian),verified=True,year=str(year.id),start=start.isoformat(),scheduled=scheduled),uid)
+        if actor:
+            app.reviewed_at=datetime.now(timezone.utc)
+            app.reviewed_by=actor
+        else:
+            db.flush()
+            db.execute(text("""UPDATE admission_mail SET guardian_id=:guardian,placement=:room,starts=:start
+                WHERE school_id=:sid AND application_id=:aid AND status='enrolled' AND sent_at IS NULL
+                RETURNING id"""), dict(sid=sid, aid=aid, guardian=guardian, room=room["name"], start=start)).scalar_one()
+        record(db,sid,actor or guardian,"admissions.enrolled",dict(application=str(aid),room=str(room["id"]),
+            guardian=str(guardian),verified=True,via="staff" if actor else "guardian",year=str(year.id),start=start.isoformat(),scheduled=scheduled),uid)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409,"Placement changed. Refresh the application and check the register.") from exc
     response.headers["Cache-Control"]="no-store"
+    if not actor:
+        return dict(status="enrolled",scheduled=scheduled,start=start,room=room["name"],activation=bool(link))
     return dict(status="enrolled",scheduled=scheduled,start=start,number=number,room=room["name"],setup=link)
 
 
@@ -458,7 +477,7 @@ def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolCo
     return {"setup":settings.TUTOR_FRONTEND_URL.rstrip("/")+"/login#invite="+token}
 
 
-def issue_letter(db, app):
+def issue_letter(db, app, verifier):
     from utils.admission_letter import render_letter
 
     school = db.get(School, app.school_id)
@@ -466,10 +485,10 @@ def issue_letter(db, app):
     year = app.intake.get("academic_year") or _application_year(db, app).name
     pdf = render_letter(school, app, grade.name, year, school_today(db, app.school_id))
     # The AFTER trigger has already inserted this decision within our transaction.
-    db.execute(text("""UPDATE admission_mail SET letter_pdf=:pdf
+    db.execute(text("""UPDATE admission_mail SET letter_pdf=:pdf,verified_by=:verifier
         WHERE id=(SELECT max(id) FROM admission_mail WHERE school_id=:sid
                   AND application_id=:ref AND status='accepted') AND letter_pdf IS NULL
-        RETURNING id"""), dict(sid=app.school_id, ref=app.id, pdf=pdf)).scalar_one()
+        RETURNING id"""), dict(sid=app.school_id, ref=app.id, pdf=pdf, verifier=verifier)).scalar_one()
 
 
 class Tracking(Fields):
@@ -486,8 +505,12 @@ def track(request: Request, response: Response, school_id: UUID, payload: Tracki
     row = _tracked_application(db, school_id, payload)
     response.headers["Cache-Control"] = "no-store"
     label, detail = STATES[row.status]
-    return dict(school=row.name, status=row.status, label=label, detail=detail,
-                letter_available=row.available)
+    result = dict(school=row.name, status=row.status, label=label, detail=detail,
+                  letter_available=row.available)
+    if row.status=="accepted" and row.verified_by:
+        result.update(offer=True, label="Admission offered",
+                      detail="Accept to request automatic class allocation, or decline to release the offer.")
+    return result
 
 
 def _tracked_application(db, school_id, payload, *, download=False):
@@ -498,9 +521,9 @@ def _tracked_application(db, school_id, payload, *, download=False):
     bind_school(db, school_id)
     projection = "m.letter_pdf" if download else "m.letter_pdf IS NOT NULL AS available"
     row = db.execute(text(f"""
-        SELECT s.name, a.status, {projection} FROM admission_applications a JOIN schools s ON a.school_id=s.id
+        SELECT s.name, a.status, m.verified_by, {projection} FROM admission_applications a JOIN schools s ON a.school_id=s.id
         LEFT JOIN LATERAL (
-            SELECT letter_pdf FROM admission_mail WHERE school_id=a.school_id AND application_id=a.id
+            SELECT letter_pdf,verified_by FROM admission_mail WHERE school_id=a.school_id AND application_id=a.id
               AND status='accepted' ORDER BY id DESC LIMIT 1
         ) m ON a.status IN ('accepted','enrolled')
         WHERE s.id=:sid AND s.is_active AND s.is_registered AND a.id=:ref
@@ -521,3 +544,53 @@ def download_letter(request: Request, school_id: UUID, payload: Tracking, db: Se
         "Content-Disposition": f'attachment; filename="admission-{payload.reference}.pdf"',
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
     })
+
+
+class OfferResponse(Tracking):
+    decision: Literal["accept", "decline"]
+    code: str = Field(min_length=1, max_length=64)
+
+
+def _offer(db, sid, payload):
+    bind_school(db, sid)
+    school = db.query(School).filter_by(id=sid, is_registered=True, is_active=True).with_for_update().first()
+    if school:
+        app = db.query(Application).filter_by(id=payload.reference, school_id=sid, status="accepted").filter(
+            func.lower(Application.guardian_email)==payload.email.lower()).with_for_update().first()
+        if app and (app.intake or {}).get("consent"):
+            offer = db.execute(text("""SELECT id,verified_by,decision FROM admission_mail
+                WHERE school_id=:sid AND application_id=:aid AND status='accepted'
+                ORDER BY id DESC LIMIT 1 FOR UPDATE"""), dict(sid=sid,aid=app.id)).first()
+            if offer and offer.verified_by and not offer.decision:
+                return app, offer.id
+    raise HTTPException(404, "Offer unavailable. Refresh your application status.")
+
+
+@router.post("/public/{school_id}/offer/code")
+@limiter.limit("6/minute")
+def request_offer_code(request: Request, school_id: UUID, payload: Tracking, db: Session = Depends(get_db)):
+    _, offer = _offer(db, school_id, payload)
+    db.execute(text("""UPDATE admission_mail SET code_pending=true,code_requested=clock_timestamp()
+        WHERE id=:offer AND NOT code_pending
+        AND (code_requested IS NULL OR code_requested < now()-interval '2 minutes')"""), {"offer":offer})
+    db.commit()
+    return {"requested": True}
+
+
+@router.post("/public/{school_id}/offer")
+@limiter.limit("10/minute")
+def respond_to_offer(request: Request, response: Response, school_id: UUID, payload: OfferResponse,
+                     db: Session = Depends(get_db)):
+    app, offer = _offer(db, school_id, payload)
+    used = db.execute(text("""UPDATE admission_mail SET decision=:choice,decided_at=clock_timestamp(),
+        code_digest=NULL,code_expires=NULL,code_pending=false WHERE id=:offer
+        AND code_digest=:code AND code_expires>clock_timestamp() AND decision IS NULL RETURNING id"""),
+        dict(offer=offer,choice=payload.decision,code=digest(payload.code.strip().upper()))).first()
+    if not used:
+        raise HTTPException(400,"Check your email code or request a new one.")
+    response.headers["Cache-Control"]="no-store"
+    if payload.decision=="decline":
+        app.status="declined"
+        db.commit()
+        return {"status":"declined"}
+    return _place(db, app, response, None)

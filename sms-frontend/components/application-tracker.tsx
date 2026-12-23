@@ -5,7 +5,7 @@ import {Download, Search, X} from "lucide-react"
 import {isAxiosError} from "axios"
 import api from "@/lib/axios-setup"
 
-type Update = {school:string, status:string, label:string, detail:string, letter_available:boolean}
+type Update = {school:string, status:string, label:string, detail:string, letter_available:boolean, offer?:boolean}
 
 export function ApplicationTracker({school,reference="",open=false}:{school:string,reference?:string,open?:boolean}){
   const dialog=useRef<HTMLDialogElement>(null)
@@ -14,7 +14,52 @@ export function ApplicationTracker({school,reference="",open=false}:{school:stri
   const [busy,setBusy]=useState(false)
   const request=useRef<AbortController|null>(null)
 
+  const [choice,choose]=useState<"accept"|"decline">()
+  const [code,setCode]=useState("")
+  const [sent,setSent]=useState(false)
+  const [responding,setResponding]=useState(false)
+
+  async function respond(sendCode:boolean){
+    const form=dialog.current?.querySelector("form")
+    if(!form||busy||responding||!choice||!result?.offer)return
+    const data=new FormData(form)
+    const controller=new AbortController()
+    request.current=controller
+    setResponding(true)
+    setError("")
+    try{
+      const {data:answer}=await api.post("/api/admissions/public/"+school+"/offer"+(sendCode?"/code":""),{
+        reference:String(data.get("reference")).trim(),email:String(data.get("email")).trim(),
+        ...(sendCode?{}:{decision:choice,code:code.trim()})
+      },{signal:controller.signal})
+      if(controller.signal.aborted)return
+      if(sendCode){setSent(true);setCode("");return}
+      const enrolled=answer.status==="enrolled"
+      const declined=answer.status==="declined"
+      setResult({...result,offer:false,status:answer.status,letter_available:enrolled,
+        label:enrolled?"Offer accepted":declined?"Offer declined":"Waiting list",
+        detail:enrolled?answer.room+" · Starts "+answer.start+". "+(answer.activation?
+          "Check your email for a guardian activation link valid for 24 hours.":"Sign in with your existing guardian account."):
+          declined?"You declined this offer. Contact the school if this was a mistake.":
+          "Classes filled up before confirmation. The school has added you to its waiting list."})
+      choose(undefined)
+      setCode("")
+    }catch(err){
+      if(controller.signal.aborted)return
+      const status=isAxiosError(err)?err.response?.status:undefined
+      setError(status===400?"Check your code or request another one.":status===429?"Please wait a minute before trying again.":
+        status===409?"Placement needs attention. Contact the school with your reference.":
+        "Refresh your status to check whether this offer is still available.")
+    }finally{
+      if(!controller.signal.aborted)setResponding(false)
+    }
+  }
+
   function clear(){
+    choose(undefined)
+    setCode("")
+    setSent(false)
+    setResponding(false)
     request.current?.abort()
     setResult(undefined)
     setError("")
@@ -23,7 +68,7 @@ export function ApplicationTracker({school,reference="",open=false}:{school:stri
 
   async function check(event:FormEvent<HTMLFormElement>){
     event.preventDefault()
-    if(busy)return
+    if(busy||responding)return
     clear()
     const data=new FormData(event.currentTarget)
     const controller=new AbortController()
@@ -94,7 +139,7 @@ export function ApplicationTracker({school,reference="",open=false}:{school:stri
         <button type="button" className="rounded-full p-2 hover:bg-muted" aria-label="Close" onClick={()=>dialog.current?.close()}><X size={20}/></button>
       </div>
       <p className="mb-5 text-sm text-muted-foreground">Use the reference from your confirmation and the guardian email used to apply.</p>
-      <form onSubmit={check} onInput={clear} className="space-y-4">
+      <form onSubmit={check} onInput={event=>{if((event.target as HTMLInputElement).name!=="offerCode")clear()}} className="space-y-4">
         <label className="block text-sm font-semibold">Application reference
           <input name="reference" required defaultValue={reference} autoComplete="off" spellCheck={false} maxLength={48}
             className="mt-2 block w-full rounded-lg border bg-background p-3 font-mono text-sm font-normal"/>
@@ -103,18 +148,44 @@ export function ApplicationTracker({school,reference="",open=false}:{school:stri
           <input name="email" type="email" required autoComplete="email" maxLength={255}
             className="mt-2 block w-full rounded-lg border bg-background p-3 text-base font-normal"/>
         </label>
-        <button disabled={busy} className="w-full rounded-xl bg-primary p-3 font-semibold text-primary-foreground disabled:opacity-60">
+        <button disabled={busy||responding} className="w-full rounded-xl bg-primary p-3 font-semibold text-primary-foreground disabled:opacity-60">
           {busy&&result?"Downloading…":busy?"Checking…":result?"Refresh status":"Check status"}
         </button>
-        {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+
         {result&&<div role="status" className="space-y-1 rounded-xl bg-secondary p-4 text-sm text-secondary-foreground">
           <p>{result.school}</p><p className="text-xl font-bold">{result.label}</p><p>{result.detail}</p>
-          {result.letter_available&&<button type="button" disabled={busy}
+          {result.letter_available&&<button type="button" disabled={busy||responding}
             onClick={event=>download(event.currentTarget.form)}
             className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2 font-semibold text-primary-foreground disabled:opacity-60">
             <Download size={18} aria-hidden/>Download admission letter (PDF)
           </button>}
         </div>}
+        {result?.offer&&<fieldset disabled={busy||responding} className="space-y-3 text-sm">
+          <legend className="mb-2 font-semibold">Your decision</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {(["accept","decline"] as const).map(action=><button key={action} type="button"
+              aria-pressed={choice===action} onClick={()=>{choose(action);setError("")}}
+              className="min-h-11 rounded-xl border font-semibold aria-pressed:bg-primary aria-pressed:text-primary-foreground">
+              {action==="accept"?"Accept offer":"Decline offer"}
+            </button>)}
+          </div>
+          {choice&&<>
+            <p>{choice==="accept"?"We’ll allocate an available class. If all classes are full, you’ll join the waiting list.":"Declining releases this offer. Only the school can reopen it."}</p>
+            <button type="button" className="font-semibold text-primary underline" onClick={()=>respond(true)}>
+              {sent?"Resend code":"Email me a verification code"}
+            </button>
+            {sent&&<p role="status">Check your guardian inbox. Codes expire in 15 minutes. Please wait two minutes before requesting another.</p>}
+            <label className="block font-semibold">Email code
+              <input name="offerCode" autoComplete="one-time-code" value={code} onChange={e=>setCode(e.target.value)}
+                maxLength={24} className="mt-1 w-full rounded-lg border bg-background p-3 text-base"/>
+            </label>
+            <button type="button" disabled={!code.trim()} onClick={()=>respond(false)}
+              className="w-full rounded-xl bg-primary p-3 font-semibold text-primary-foreground disabled:opacity-50">
+              {responding?"Please wait…":choice==="accept"?"Confirm acceptance":"Confirm decline"}
+            </button>
+          </>}
+        </fieldset>}
+        {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
       </form>
     </dialog>
   </>

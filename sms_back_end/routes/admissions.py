@@ -32,6 +32,7 @@ class AdmissionCreate(BaseModel):
 
 
 class AdmissionDecision(BaseModel):
+    verified_guardian: bool = False
     status: Literal["under_review", "accepted", "waitlisted", "rejected", "enrolled"]
     notes: str | None = None
 
@@ -78,6 +79,7 @@ ADMISSION_TRANSITIONS = {
     "waitlisted": {"under_review", "accepted", "rejected"},
     "accepted": {"under_review"},
     "rejected": {"under_review"},
+    "declined": {"under_review"},
     "enrolled": set(),
 }
 
@@ -103,7 +105,7 @@ def list_applications(
 
 @router.get("/applications/page")
 def page_applications(
-    status: Literal["draft", "submitted", "under_review", "accepted", "waitlisted", "rejected", "enrolled"] | None = None,
+    status: Literal["draft", "submitted", "under_review", "accepted", "waitlisted", "rejected", "declined", "enrolled"] | None = None,
     offset: int = Query(0, ge=0, le=1000000),
     limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -188,7 +190,9 @@ def decide_application(
     if target == "accepted" and previous != target and (application.intake or {}).get("consent"):
         from routes.school_intake import issue_letter
         db.flush()
-        issue_letter(db, application)
+        if payload.verified_guardian and not (context.is_platform_admin or context.role in ("school_admin","principal","vice_principal")):
+            raise HTTPException(403, "Only a school administrator can enable family access.")
+        issue_letter(db, application, context.user_id if payload.verified_guardian else None)
     db.commit()
     db.refresh(application)
     return application
