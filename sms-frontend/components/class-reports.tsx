@@ -12,6 +12,7 @@ const root="/api/academic/class-reports"
 const field="block w-full rounded-md border bg-background p-2"
 
 export function ClassReports({school,terms}:{school:string;terms:AcademicTerm[]}){
+  const [revision,refreshPublished]=useState(0)
   const [rooms,setRooms]=useState<Room[]>([])
   const [room,setRoom]=useState("")
   const [term,setTerm]=useState("")
@@ -78,6 +79,7 @@ export function ClassReports({school,terms}:{school:string;terms:AcademicTerm[]}
         const group=chosen.slice(i,i+10)
         const reports=group.map(r=>({student:r.id,preview:r.preview}))
         const {data}=await api.post(path+"/publish",{reports},options)
+        refreshPublished(n=>n+1)
         count+=data.published;queued+=data.queued
         for(const r of group)update(r.id,{published:true,selected:false,delivery:r.recipients?{queued:r.recipients}:{}})
         setStatus(count+" published · "+queued+" emails queued. Generate again to refresh delivery status.")
@@ -94,6 +96,8 @@ export function ClassReports({school,terms}:{school:string;terms:AcademicTerm[]}
       <label>Report term<select className={field} value={term} onChange={e=>{reset();setTerm(e.target.value)}}>
         <option value="">Choose term</option>{terms.map(t=><option key={t.id} value={t.id}>{t.name} · {t.start_date}</option>)}</select></label>
     </fieldset>
+    {room&&term&&<PublishedReports school={school} path={path} key={path+":"+revision}
+      title={[rooms.find(r=>r.id===room)?.name,terms.find(t=>t.id===term)?.name,terms.find(t=>t.id===term)?.start_date].join("-")}/>}
     <Button disabled={!room||!term||busy} onClick={generate}>Generate class previews</Button>
     <p role="status">{status}</p>
     {!!rows.length&&<>
@@ -114,4 +118,94 @@ export function ClassReports({school,terms}:{school:string;terms:AcademicTerm[]}
       <Button disabled={busy||!chosen.length} onClick={publish}>Publish and email reports</Button>
     </>}
   </section>
+}
+
+type Failed={key:string;learner:string;number:string;address:string}
+type Summary={total:number;count:number;failed:number;retries:Failed[]}
+
+function PublishedReports({school,path,title}:{school:string;path:string;title:string}){
+  const [data,show]=useState<Summary>()
+  const [busy,setBusy]=useState(false)
+  const [message,notify]=useState("")
+  const [printUrl,display]=useState("")
+  const frame=useRef<HTMLIFrameElement>(null)
+  const controller=useRef(new AbortController())
+  useEffect(()=>{
+    const request=new AbortController()
+    controller.current=request
+    api.get<Summary>(path+"/published",{headers:{"X-School-ID":school},signal:request.signal})
+      .then(res=>{if(!request.signal.aborted)show(res.data)})
+      .catch(e=>{if(!request.signal.aborted)notify(failure(e))})
+    return ()=>request.abort()
+  },[school,path])
+  useEffect(()=>()=>{if(printUrl)URL.revokeObjectURL(printUrl)},[printUrl])
+  function options(){
+    return {headers:{"X-School-ID":school},signal:controller.current.signal,timeout:120000}
+  }
+  async function refresh(keys?:string[]){
+    if(keys&&!window.confirm("Queue "+keys.length+" failed emails again for the listed recipients?"))return
+    setBusy(true);notify("");display("")
+    let note=""
+    try{
+      if(keys){
+        const res=await api.post(path+"/retry",{keys},options())
+        note=res.data.queued+" queued for another delivery attempt. "
+        notify(note)
+      }
+      show((await api.get<Summary>(path+"/published",options())).data)
+    }catch(e){notify(note+failure(e))}
+    finally{setBusy(false)}
+  }
+  async function download(action:"pdf"|"zip"|"print"){
+    setBusy(true);notify("");display("")
+    const kind=action==="zip"?"zip":"pdf"
+    try{
+      const res=await api.get<Blob>(path+"/export/"+kind,{...options(),responseType:"blob"})
+      if(controller.current.signal.aborted)return
+      if(res.data.type!=="application/"+kind)throw Error()
+      const url=URL.createObjectURL(res.data)
+      if(action==="print")display(url)
+      else{
+        const a=document.createElement("a")
+        a.href=url
+        a.download="Reports-"+title.replace(/[^a-z0-9_-]+/gi,"-")+"."+kind
+        a.click()
+        setTimeout(()=>URL.revokeObjectURL(url),30000)
+      }
+      notify((res.headers["x-report-count"]??data?.count)+" published reports included.")
+    }catch{notify("Could not prepare this file. Refresh the publication list and try again.")}
+    finally{setBusy(false)}
+  }
+  return <div className="space-y-3 rounded-lg border bg-muted/30 p-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold">Published class reports</h3>
+      <Button variant="outline" size="sm" disabled={busy} onClick={()=>refresh()}>Refresh delivery status</Button>
+    </div>
+    {data&&<>
+      <p>{data.count} of {data.total} learners have a published copy. Drafts are excluded.</p>
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={busy||!data.count} onClick={()=>download("pdf")}>Download class PDF</Button>
+        <Button variant="outline" disabled={busy||!data.count} onClick={()=>download("print")}>Print class reports</Button>
+        <Button variant="outline" disabled={busy||!data.count} onClick={()=>download("zip")}>Download individual PDFs (ZIP)</Button>
+      </div>
+      {printUrl&&<div className="space-y-2">
+        <iframe ref={frame} src={printUrl} title="Published class PDF" className="h-[60vh] w-full rounded border"/>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button onClick={()=>{try{frame.current?.contentWindow?.print()}catch{notify("Open the PDF and use your browser’s Print command.")}}}>Print PDF</Button>
+          <a className="underline" href={printUrl} target="_blank" rel="noreferrer">Open PDF in browser</a>
+          <Button variant="outline" onClick={()=>display("")}>Close print preview</Button>
+        </div>
+      </div>}
+      {!!data.failed&&<div className="space-y-2 border-t pt-3">
+        <strong>Failed deliveries · {data.failed}</strong>
+        {data.retries.map(f=><div key={f.key} className="flex flex-wrap items-center justify-between gap-2">
+          <p className="break-all">{f.learner} · {f.number} · {f.address}</p>
+          <Button variant="outline" size="sm" disabled={busy} onClick={()=>refresh([f.key])}>Retry email</Button>
+        </div>)}
+        {data.failed>data.retries.length&&<p>Some recipients are no longer eligible. Check their guardian links and account details.</p>}
+        {data.retries.length>1&&<Button disabled={busy} onClick={()=>refresh(data.retries.map(f=>f.key))}>Retry all eligible failures</Button>}
+      </div>}
+    </>}
+    <p role="status">{busy?"Preparing…":message}</p>
+  </div>
 }
