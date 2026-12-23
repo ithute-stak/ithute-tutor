@@ -43,6 +43,8 @@ function Answers({id,task,refresh}:{id:string,task:Task,refresh:()=>void}){
 }
 
 export function Assignments({id,course,refresh,today}:Scope & {refresh:()=>void}){
+  const markDate=course.terms.some(t=>t.start<=today && today<=t.end)
+    ?today:course.terms.map(t=>t.start).filter(start=>start>today).sort()[0]??""
   const list=useList<Task>(id,tasks+"?class_id="+course.class_id)
   const [message,notify]=useState("")
   const [busy,setBusy]=useState(false)
@@ -85,7 +87,7 @@ export function Assignments({id,course,refresh,today}:Scope & {refresh:()=>void}
             <label className="sm:col-span-2">Title<input name="title" className={field} required minLength={2} maxLength={200}/></label>
             <label className="sm:col-span-2">Instructions<textarea name="instructions" className={field} required minLength={2}/></label>
             <label>Due (optional, local time)<input className={field} type="datetime-local" name="due_at"/></label>
-            <label>Mark date<input name="mark_date" className={field} type="date" required defaultValue={today}/>
+            <label>Mark date<input name="mark_date" className={field} type="date" required defaultValue={markDate}/>
               <span className={muted}>Choose a school day in the term that should receive this mark.</span></label>
             <label>Relative weight<input className={field} name="weight" type="number" required min="0.0001" max="999.9999" step="0.0001" defaultValue="1"/>
               <span className={muted}>Use 2 to count twice as much as 1 within the same category.</span></label>

@@ -48,10 +48,20 @@ function Roll({id,course,day}:{id:string,course:Course,day:string}){
 
 export function Attendance({id,course,today}:Scope){
   const [day,setDay]=useState(today)
+  const starts=course.terms.map(term=>term.start).sort()
+  const first=starts[0]
+  const upcoming=starts.find(start=>start>today)
+  const available=day && day<=today && course.terms.some(t=>t.start<=day && day<=t.end)
+  const opens=upcoming && <p role="status">Attendance opens on {new Date(upcoming).toLocaleDateString("en-GB",{dateStyle:"long",timeZone:"UTC"})} for {course.terms.find(t=>t.start===upcoming)?.name}.</p>
   return <section className={panel}><h2 className="text-xl font-bold">Daily attendance</h2>
     <p className={muted}>One register per class per day, shared across subjects.</p>
-    <label className="block max-w-xs">School date<input type="date" className={field} max={today} value={day} onChange={e=>setDay(e.target.value)}/></label>
-    {day&&<Roll key={day} id={id} day={day} course={course}/>}
+    {!first?<p role="status">No open terms for this class.</p>:first>today?opens:<>
+      <label className="block max-w-xs">School date<input type="date" className={field} min={first} max={today} value={day} onChange={e=>setDay(e.target.value)}/></label>
+      {available?<Roll key={day} id={id} day={day} course={course}/>:<>
+        <p>Choose a date in an open term, up to today.</p>
+        {opens}
+      </>}
+    </>}
   </section>
 }
 
