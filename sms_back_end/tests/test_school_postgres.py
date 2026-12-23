@@ -2078,6 +2078,9 @@ def test_school_progression_policy(workspace, monkeypatch, basis):
                         if pupil.class_id != room:
                             continue
                         score = (60 if term.sequence < 4 else 80) if i == 0 else 70
+                        if i == 0:
+                            # Offsetting differences under the default 20% assignment / 50% exam.
+                            score += {"assignment": -25, "exam": 10}.get(category, 0)
                         if i == 1 and subject == subjects[2]:
                             score = 49
                         result = AssessmentResult(school_id=sid, assessment_id=item.id,
@@ -2097,6 +2100,47 @@ def test_school_progression_policy(workspace, monkeypatch, basis):
                 )["recommendation"] == "Incomplete"
     result.score = 70
     db.flush()
+    from utils.school_policy import GradeRules
+    from routes.portal import my_portal
+    from utils.school_context import SchoolContext
+    cfg = ac.get_configuration(db, ctx)
+    extra = Subject(name=prefix+"Music")
+    db.add(extra)
+    db.flush()
+    db.add(SchoolGradeSubject(school_id=sid, grade_id=grades[1].id, subject_id=extra.id,
+                              daily_credit_hours=1, weekly_credit_hours=5))
+    db.flush()
+    options = ac.progression_options(db, ctx)
+    assert extra.id not in {s["id"] for s in options["subjects"]}
+    assert [g["id"] for g in options["grades"] if extra.id in {s["id"] for s in g["subjects"]}] == [grades[1].id]
+    cfg.rules.grade_rules = {grades[-1].id: GradeRules(
+        promotion=Promotion(average=50, pass_mark=50, subjects=3, compulsory=[extra.id]))}
+    with pytest.raises(HTTPException, match="Compulsory"):
+        ac.save_configuration(cfg, db, ctx)
+    cfg.rules.grade_rules = {uuid4(): GradeRules(weights={"exam": 100})}
+    with pytest.raises(HTTPException, match="grade offered"):
+        ac.save_configuration(cfg, db, ctx)
+    cfg.rules.grade_rules = {grades[1].id: GradeRules(weights={"exam": 100},
+        promotion=Promotion(average=60, pass_mark=60, subjects=4, basis="annual", all_subjects=False,
+                            compulsory=[subjects[2].id])),
+        grades[-1].id: GradeRules(promotion=Promotion(average=71, pass_mark=50, subjects=3, basis="final"))}
+    bad = cfg.model_copy(deep=True)
+    bad.rules.grade_rules[grades[1].id].promotion.compulsory = [uuid4()]
+    with pytest.raises(HTTPException, match="Compulsory"):
+        ac.save_configuration(bad, db, ctx)
+    saved = ac.save_configuration(cfg, db, ctx)
+    assert saved.rules.weights["exam"] == 50
+    by_id = {r["student"]: r for r in end.workspace(db, ctx)["learners"]}
+    assert [by_id[p.student_id]["recommendation"] for p in pupils] == ["Eligible", "Review", "Review"]
+    assert [by_id[p.student_id]["mean"] for p in pupils] == [75, 66.5, 70]
+    assert [by_id[p.student_id]["annual"] for p in pupils] == [True, True, False]
+    learner = SchoolContext(sid, "student", pupils[0].student_id)
+    card = ac.report_card(learner.user_id, terms[-1].id, db, learner)
+    assert card["overall_percentage"] == 90 and card["annual_average"] == 75
+    assert my_portal(db, learner)["reports"][0]["average"] == 90
+    assert ac.report_pdf(learner.user_id, terms[-1].id, db, learner).body.startswith(b"%PDF")
+    del saved.rules.grade_rules[grades[-1].id]
+    ac.save_configuration(saved, db, ctx)
     plan = end.Plan(school_id=sid, source=old.id, target=new.id, decisions=[
         end.Choice(enrollment=pupils[0].id, action="promote", destination=rooms[2]),
         end.Choice(enrollment=pupils[1].id, action="repeat", destination=rooms[1]),
@@ -2114,3 +2158,27 @@ def test_school_progression_policy(workspace, monkeypatch, basis):
     assert {r.student_id: r.class_id for r in db.query(StudentEnrollment).filter_by(
         school_id=sid, is_current=True, academic_year_id=new.id)} == {
             pupils[0].student_id: rooms[2], pupils[1].student_id: rooms[1]}
+
+    # The learner is now in Grade 2, but the report still uses Grade 1 weights.
+    assert ac.report_card(learner.user_id, terms[-1].id, db, learner)["overall_percentage"] == 90
+    assert my_portal(db, learner)["reports"][0]["average"] == 90
+
+
+def test_grade_policy_inheritance():
+    from pydantic import ValidationError
+    from utils.school_policy import GradeRules, Promotion, Rules
+    grade = uuid4()
+    defaults = Rules(grades=[], attendance_days=[1], exam_days=[2], report_title="Test",
+                     report_note="", leave_limit=None, weights={"quiz": 100},
+                     promotion=Promotion(average=45, pass_mark=40, subjects=1))
+    defaults.grade_rules[grade] = GradeRules(promotion="manual")
+    assert defaults.for_grade(grade).promotion is None
+    assert defaults.for_grade(grade).weights == {"quiz": 100}
+    defaults.grade_rules[grade] = GradeRules(weights={})
+    assert defaults.for_grade(grade).weights == {}
+    assert defaults.for_grade(grade).promotion == defaults.promotion
+    assert defaults.for_grade(uuid4()).weights == {"quiz": 100}
+    with pytest.raises(ValidationError):
+        GradeRules(weights={"assignment": 99})
+    with pytest.raises(ValidationError):
+        GradeRules(promotion=Promotion(average=50, pass_mark=45, subjects=2, grade_order=[grade]))

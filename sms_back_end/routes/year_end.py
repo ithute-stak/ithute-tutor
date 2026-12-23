@@ -112,16 +112,17 @@ def _workspace(db, sid, lock=False):
                   for s, p in db.query(Student, Person).outerjoin(Person, Person.id == Student.id)
                   .filter(Student.id.in_(ids))}
     rule = config.rules.promotion
-    validate_progression(db, sid, rule)
+    validate_progression(db, sid, config.rules)
     order = rule.grade_order if rule else []
     annual = bool(rule and rule.basis == "annual")
-    score = progression_scores(db, sid, past if annual else past[-1:], config.rules,
+    score = progression_scores(db, sid, past, config.rules,
                                {k: v["grade"] for k, v in rooms.items()})
     learners = []
     for e in outgoing:
         mean, decision = score(e)
         number, name = identities[e.student_id]
-        learners.append(dict(enrollment=e.id, student=e.student_id, room=e.class_id, name=name,
+        applicable = config.rules.for_grade(rooms[e.class_id]["grade"]).promotion
+        learners.append(dict(annual=bool(applicable and applicable.basis == "annual"), enrollment=e.id, student=e.student_id, room=e.class_id, name=name,
                              number=number, mean=mean, recommendation=decision))
     data = dict(grade_order=order, annual=annual, final_id=past[-1].id, first_id=future[0].id, school_id=sid, source=source.id, target=target.id, year=source.name, next_year=target.name,
                 end=source.end_date, start=target.start_date, final_term=past[-1].name,

@@ -11,7 +11,7 @@ import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
 
 type Room={id:string,name:string,grade:string,capacity:number,reserved:number}
-type Learner={enrollment:string,room:string,name:string,number:string,mean:number|null,recommendation:string|null}
+type Learner={annual:boolean,enrollment:string,room:string,name:string,number:string,mean:number|null,recommendation:string|null}
 type Year={grade_order:string[],annual:boolean,school_id:string,source:string,target:string,year:string,next_year:string,end:string,start:string,
   first_term:string,final_term:string,learners:Learner[],rooms:Room[],blockers:string[]}
 type Choice={enrollment:string,action:string,destination:string|null}
@@ -144,7 +144,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
         <div className="rounded-xl bg-muted px-4 py-3 font-semibold">{ready} of {year.learners.length} allocated</div>
       </div>
       {(review?.blockers??year.blockers).map(b=><p className="text-sm font-medium" key={b}>{b}</p>)}
-      <p className="text-sm text-muted-foreground">Recommendations use {year.annual?"all terms equally":"the final term"}. {order.length?"Promotion follows the configured grade sequence.":""} Repeaters stay in the same grade. Graduation ends this school’s learner access.</p>
+      <p className="text-sm text-muted-foreground">Each learner uses the rules for their outgoing grade. {order.length?"Promotion follows the configured grade sequence.":""} Repeaters stay in the same grade. Graduation ends this school’s learner access.</p>
       {saved && !review && !Object.keys(choices).length && <Button variant="outline" onClick={()=>{
         const ids=new Set(year.learners.map(l=>l.enrollment))
         setChoices(Object.fromEntries(saved.plan.decisions.filter(c=>ids.has(c.enrollment)).map(c=>[c.enrollment,c])))
@@ -170,7 +170,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
           const choice=choices[l.enrollment]
           return <div key={l.enrollment} className="grid items-center gap-3 border-t py-3 text-sm md:grid-cols-4">
             <div className="min-w-0 break-words"><strong>{l.name}</strong><p>{l.number} · {rooms[l.room].name}</p></div>
-            <p>{l.mean==null?"No score":l.mean+"%"} · {l.recommendation??"Staff decision"}</p>
+            <p>{l.annual?"Annual":"Final term"} · {l.mean==null?"No score":l.mean+"%"} · {l.recommendation??"Staff decision"}</p>
             {review?<><strong>{labels[choice.action]}</strong><span>{choice.destination?rooms[choice.destination].name:"Leaving school"}</span></>:<>
               <select className={select} aria-label={"Decision "+l.number} value={choice?.action??""} onChange={e=>assign([l],e.target.value,e.target.value==="repeat"?l.room:"")}>
                 <option value="">Undecided</option>{decisions(l.room).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>

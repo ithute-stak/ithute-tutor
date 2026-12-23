@@ -1,12 +1,17 @@
+import { useState } from "react"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 
 const categories = ["assignment","quiz","test","project","practical","exam","other"]
 type Option={id:string;name:string}
-export type Catalog={grades:Option[];subjects:Option[];minimum_courses:number}
+export type Catalog={grades:(Option & {subjects:Option[]})[];subjects:Option[];minimum_courses:number}
+type Promotion = { average:number; pass_mark:number; subjects:number
+    compulsory:string[]; basis:"annual"|"final"; all_subjects:boolean; grade_order:string[] }
+type Weights = Record<string,number>
+type Override = {promotion:Promotion|"manual"|null;weights:Weights|null}
 export type AcademicRules = {
-  promotion: { average:number; pass_mark:number; subjects:number
-    compulsory:string[]; basis:"annual"|"final"; all_subjects:boolean; grade_order:string[] } | null
+  grade_rules:Record<string,Override>
+  promotion:Promotion|null
   weights: Record<string,number>
   template: "standard"|"detailed"|"summary"
   signature: string
@@ -14,7 +19,15 @@ export type AcademicRules = {
   holidays: { name:string; start:string; end:string }[]
 }
 
-export function invalidRules(r:AcademicRules){
+export function invalidRules(r:AcademicRules,catalog:Catalog){
+  for(const [id,custom] of Object.entries(r.grade_rules)){
+    const grade=catalog.grades.find(g=>g.id===id)
+    if(!grade)return "Remove rules for grades no longer offered."
+    if(custom.weights&&Object.keys(custom.weights).length&&Object.values(custom.weights).reduce((a,b)=>a+b,0)!==100)
+      return grade.name+" assessment weights must add up to 100%."
+    if(custom.promotion&&custom.promotion!=="manual"&&custom.promotion.subjects>grade.subjects.length)
+      return grade.name+" has only "+grade.subjects.length+" subjects."
+  }
   if(Object.keys(r.weights).length && Object.values(r.weights).reduce((x,y)=>x+y,0)!==100)
     return "Assessment weights must add up to 100%."
   const dates=[...r.holidays].sort((a,b)=>a.start.localeCompare(b.start))
@@ -25,8 +38,27 @@ export function invalidRules(r:AcademicRules){
 
 const section="space-y-3 rounded-2xl border bg-card p-5 text-sm min-w-0"
 const hint="text-muted-foreground"
-export function AcademicOptions({rules,change,catalog}:{catalog:Catalog,rules:AcademicRules,change:(v:Partial<AcademicRules>)=>void}){
-  const {promotion,numbering,holidays,weights}=rules
+export function AcademicOptions({rules,change:update,catalog}:{catalog:Catalog,rules:AcademicRules,change:(v:Partial<AcademicRules>)=>void}){
+  const [selected,select]=useState("")
+  const grade=catalog.grades.find(g=>g.id===selected)
+  const custom=grade?rules.grade_rules[grade.id]:undefined
+  const promotion=custom?.promotion==="manual"?null:custom?.promotion??rules.promotion
+  const weights=custom?.weights??rules.weights
+  const {numbering,holidays}=rules
+  const subjects=grade?.subjects??catalog.subjects
+  function override(fields:Partial<Override>){
+    if(!grade)return
+    const next={...rules.grade_rules}
+    const entry={promotion:null,weights:null,...custom,...fields}
+    if(entry.promotion===null&&entry.weights===null)delete next[grade.id]
+    else next[grade.id]=entry
+    update({grade_rules:next})
+  }
+  function change(fields:Partial<AcademicRules>){
+    if(grade&&"promotion" in fields)override({promotion:fields.promotion??"manual"})
+    else if(grade&&"weights" in fields)override({weights:fields.weights})
+    else update(fields)
+  }
   const order=promotion?.grade_order??[]
   const names=Object.fromEntries(catalog.grades.map(g=>[g.id,g.name]))
   function move(index:number,delta:number){
@@ -38,8 +70,34 @@ export function AcademicOptions({rules,change,catalog}:{catalog:Catalog,rules:Ac
   }
   const total=Object.values(weights).reduce((a,b)=>a+b,0)
   return <>
-    <section className={section}>
-      <h2 className="text-lg font-semibold">Promotion rules</h2>
+    <section className={section+" xl:col-span-2"}>
+      <h2 className="text-lg font-semibold">Promotion and assessment settings</h2>
+      <label className="block max-w-lg font-medium">Apply rules to
+        <select className="mt-1 block w-full rounded-md border bg-background p-2" value={grade?.id??""}
+          onChange={e=>select(e.target.value)}>
+          <option value="">School defaults</option>
+          {[...catalog.grades].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})).map(g=>
+            <option key={g.id} value={g.id}>{g.name}{rules.grade_rules[g.id]?" · Custom":""}</option>)}
+        </select>
+      </label>
+      <p className={hint}>Grades inherit school defaults until customised. Changes across grades are saved together. Grade order and report templates apply to the whole school.</p>
+      {grade&&<div className="flex flex-wrap items-center gap-4">
+        <label className="flex gap-2"><input type="checkbox" checked={custom?.promotion!=null}
+          onChange={e=>override({promotion:e.target.checked?(rules.promotion?{...rules.promotion,grade_order:[]}:"manual"):null})}/>
+          Custom promotion rules</label>
+        <label className="flex gap-2"><input type="checkbox" checked={custom?.weights!=null}
+          onChange={e=>override({weights:e.target.checked?{...rules.weights}:null})}/>Custom assessment weights</label>
+        {custom&&<Button type="button" variant="outline" onClick={()=>override({promotion:null,weights:null})}>Use school defaults</Button>}
+      </div>}
+      {Object.keys(rules.grade_rules).filter(id=>!names[id]).map(id=>
+        <Button key={id} type="button" variant="outline" onClick={()=>{
+          const next={...rules.grade_rules}
+          delete next[id]
+          update({grade_rules:next})
+        }}>Remove unavailable grade rules</Button>)}
+    </section>
+    <fieldset disabled={!!grade&&custom?.promotion==null} className={section}>
+      <h2 className="text-lg font-semibold">Promotion rules · {grade?.name??"School defaults"}</h2>
       <p className={hint}>Managers confirm each decision at year-end. Exceptions and incomplete results require a recorded reason.</p>
       <label className="flex items-center gap-2"><input type="checkbox" checked={!!promotion}
         onChange={e=>change({promotion:e.target.checked?{average:50,pass_mark:50,subjects:1,compulsory:[],basis:"final",all_subjects:false,grade_order:[]}:null})}/>Recommend promotion</label>
@@ -61,14 +119,15 @@ export function AcademicOptions({rules,change,catalog}:{catalog:Catalog,rules:Ac
           Require complete results for every subject offered in the grade</label>
         <fieldset className="space-y-2 border-y py-3">
           <legend className="font-medium">Compulsory subjects</legend>
-          <p className={hint}>Each selected subject must meet the subject pass mark. Only subjects offered in every grade appear here.</p>
-          <div className="grid gap-2 sm:grid-cols-2">{catalog.subjects.map(s=>
+          <p className={hint}>Each selected subject must meet the subject pass mark. {grade?"Choose from this grade’s subjects.":"Only subjects offered in every grade appear here."}</p>
+          <div className="grid gap-2 sm:grid-cols-2">{subjects.map(s=>
             <label key={s.id} className="flex gap-2"><input type="checkbox" checked={promotion.compulsory.includes(s.id)}
               onChange={e=>change({promotion:{...promotion,compulsory:e.target.checked?
                 [...promotion.compulsory,s.id]:promotion.compulsory.filter(id=>id!==s.id)}})}/>{s.name}</label>)}</div>
-          {promotion.compulsory.some(id=>!catalog.subjects.some(s=>s.id===id))&&
+          {promotion.compulsory.some(id=>!subjects.some(s=>s.id===id))&&
             <Button type="button" variant="outline" onClick={()=>change({promotion:{...promotion,compulsory:[]}})}>Clear unavailable subject choices</Button>}
         </fieldset>
+        {!grade&&<>
         <label className="flex gap-2"><input type="checkbox" disabled={!catalog.grades.length&&!order.length} checked={!!order.length}
           onChange={e=>change({promotion:{...promotion,grade_order:e.target.checked?
             [...catalog.grades].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})).map(g=>g.id):[]}})}/>
@@ -82,10 +141,11 @@ export function AcademicOptions({rules,change,catalog}:{catalog:Catalog,rules:Ac
               onClick={()=>move(i,d)}>{d<0?"↑":"↓"}</Button>)}
           </li>)}</ol>
         </>}
+        </>}
       </>}
-    </section>
-    <section className={section}>
-      <h2 className="text-lg font-semibold">Assessment weighting</h2>
+    </fieldset>
+    <fieldset disabled={!!grade&&custom?.weights==null} className={section}>
+      <h2 className="text-lg font-semibold">Assessment weighting · {grade?.name??"School defaults"}</h2>
       <label className="flex items-center gap-2"><input type="checkbox" checked={!!Object.keys(weights).length}
         onChange={e=>change({weights:e.target.checked?{exam:100}:{}})}/>Set percentages by assessment type</label>
       {Object.keys(weights).length ? <>
@@ -96,7 +156,7 @@ export function AcademicOptions({rules,change,catalog}:{catalog:Catalog,rules:Ac
         </div>
         <p aria-live="polite" className={total===100?"font-semibold":"text-destructive"}>Total {total}% of 100%</p>
       </>:<p className={hint}>Each assessment uses its own weight.</p>}
-    </section>
+    </fieldset>
     <section className={section}>
       <h2 className="text-lg font-semibold">Report card template</h2>
       <label className="block">Layout
