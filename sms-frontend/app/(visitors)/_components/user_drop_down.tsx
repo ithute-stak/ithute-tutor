@@ -39,7 +39,7 @@ export const UserDropdown = () => {
         <DropdownMenu>
             {/* Trigger */}
             <DropdownMenuTrigger asChild>
-                <div className="flex items-center gap-2 px-2 cursor-pointer hover:bg-accent rounded-md">
+                <button type="button" aria-label="Account menu" className="flex shrink-0 items-center gap-2 px-2 cursor-pointer hover:bg-accent rounded-md max-sm:justify-center max-sm:px-1">
                     <Avatar className="h-8 w-8">
                         <AvatarImage src="/logo.png" alt="User" />
                         <AvatarFallback>
@@ -47,8 +47,8 @@ export const UserDropdown = () => {
                         </AvatarFallback>
                     </Avatar>
 
-                    <ChevronDownIcon className="h-4 w-4 text-muted-foreground" />
-                </div>
+                    <ChevronDownIcon className="h-4 w-4 text-muted-foreground max-sm:hidden" />
+                </button>
             </DropdownMenuTrigger>
 
             {/* Content */}

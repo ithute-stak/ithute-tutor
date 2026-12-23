@@ -235,3 +235,22 @@
   :is([data-slot="dialog-content"], [data-slot="sidebar-inset"] > main) :where(input, textarea, select) { font-size:1rem; }
   :is(.tutor-content, [data-slot="sidebar-inset"] > main, [data-slot="dialog-content"]) [data-slot="button"]:not([data-size*="icon"]) { min-height:2.75rem; }
 }
+
+[data-slot="sidebar"][data-mobile="true"] [data-slot="sidebar-header"] {
+  padding-block: .25rem;
+  padding-inline-end: 3.5rem;
+}
+@media (width < 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+  .tutor-toolbar :is([data-slot="sidebar-trigger"], [data-slot="dropdown-menu-trigger"]),
+  .tutor-content :is([data-slot="dialog-trigger"], button[data-size^="icon"]),
+  [data-slot="dialog-content"] [data-slot="dialog-close"] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+  .tutor-content [data-slot="dialog-trigger"] {
+    height: auto;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

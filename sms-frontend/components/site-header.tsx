@@ -60,7 +60,7 @@ export function SiteHeader() {
     }
 
     const schoolIdentity = (
-        <div className="flex max-w-[min(42vw,280px)] max-[380px]:max-w-[105px] items-center gap-2 rounded-md border bg-background px-2.5 py-1.5">
+        <div className="flex max-w-[min(42vw,280px)] max-[380px]:px-1.5 items-center gap-2 rounded-md border bg-background px-2.5 py-1.5">
             {workspace?.school.logo_url ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
@@ -93,7 +93,7 @@ export function SiteHeader() {
     )
 
     return (
-        <header className="sticky top-0 z-20 flex h-(--header-height) shrink-0 items-center justify-between border-b bg-card px-3 lg:px-6">
+        <header className="tutor-toolbar sticky top-0 z-20 flex h-(--header-height) shrink-0 items-center justify-between border-b bg-card px-3 lg:px-6">
             <div className="flex min-w-0 items-center gap-2">
                 <SidebarTrigger className="-ml-1 shrink-0" />
 
@@ -127,13 +127,13 @@ export function SiteHeader() {
                 </div>
             </div>
 
-            <div className="flex items-center gap-1 sm:gap-2 lg:gap-3">
+            <div className="flex min-w-0 items-center gap-1 sm:gap-2 lg:gap-3">
                 {hasMultipleSchools ? (
                     <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                             <button
                                 type="button"
-                                className="group flex items-center gap-1 rounded-md outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring"
+                                className="group flex min-w-0 items-center gap-1 rounded-md outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring"
                                 disabled={schoolLoading}
                                 aria-label="Switch school workspace"
                             >
@@ -141,7 +141,7 @@ export function SiteHeader() {
                                 <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
                             </button>
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-80">
+                        <DropdownMenuContent align="end" className="w-80 max-w-[calc(100vw-1rem)]">
                             <DropdownMenuLabel>
                                 <div className="flex flex-col gap-0.5">
                                     <span>Switch school</span>
@@ -198,6 +198,7 @@ export function SiteHeader() {
                         <Button
                             variant="ghost"
                             size="icon"
+                            aria-label="Notifications"
                             className="relative"
                         >
                             <Bell className="h-5 w-5" />
@@ -210,7 +211,7 @@ export function SiteHeader() {
                         </Button>
                     </DropdownMenuTrigger>
 
-                    <DropdownMenuContent align="end" className="w-80">
+                    <DropdownMenuContent align="end" className="w-80 max-w-[calc(100vw-1rem)]">
                         <DropdownMenuLabel className="flex items-center justify-between">
                             <span>Notifications</span>
 
