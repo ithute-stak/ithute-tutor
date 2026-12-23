@@ -1,3 +1,4 @@
+from utils.registration import permitted, includes
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Literal
@@ -132,7 +133,7 @@ def list_lessons(
         ).first()
         if not enrollment or enrollment.class_id is None:
             return []
-        query = query.filter(Lesson.class_id == enrollment.class_id, Lesson.status == "published")
+        query = query.filter(permitted(db, enrollment, Lesson.subject_id), Lesson.class_id == enrollment.class_id, Lesson.status == "published")
     elif context.role in TEACHER_ROLES:
         query = query.filter(Lesson.teacher_id == _teacher_profile_id(db, context))
     if class_id:
@@ -195,7 +196,7 @@ def list_assignments(
         ).first()
         if not enrollment:
             return []
-        query = query.filter(Assignment.class_id == enrollment.class_id, Assignment.status == "published")
+        query = query.filter(permitted(db, enrollment, Assignment.subject_id), Assignment.class_id == enrollment.class_id, Assignment.status == "published")
     elif context.role in TEACHER_ROLES:
         query = query.filter(Assignment.teacher_id == _teacher_profile_id(db, context),
             assignment_query(db, context).filter(TeachingAssignment.class_id == Assignment.class_id,
@@ -316,8 +317,8 @@ def submit_assignment(
         StudentEnrollment.student_id == context.user_id,
         StudentEnrollment.class_id == assignment.class_id,
         StudentEnrollment.is_current.is_(True), StudentEnrollment.status == "active",
-    ).first()
-    if not enrollment:
+    ).with_for_update().first()
+    if not enrollment or not includes(db, enrollment, assignment.subject_id):
         raise HTTPException(status_code=403, detail="assignment does not belong to your active class")
     if assignment.assessment_id:
         _linked_assessment(db, context, assignment)

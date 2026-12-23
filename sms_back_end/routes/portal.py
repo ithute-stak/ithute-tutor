@@ -1,3 +1,4 @@
+from utils.registration import selected
 from decimal import Decimal
 from uuid import UUID
 from database.multi_tenant_school_management.models import Grade, Class, Student, FeePayment
@@ -21,7 +22,7 @@ from utils.school_context import SchoolContext, get_school_context
 router = APIRouter(prefix="/portal", tags=["Role Portals"])
 
 
-def _schedule(db, sid, *, room=None, teacher=None):
+def _schedule(db, sid, *, room=None, teacher=None, subjects=None):
     query = db.query(TimetableEntry, Subject.name).join(
         TeachingAssignment, TeachingAssignment.id == TimetableEntry.teaching_assignment_id
     ).join(Subject, Subject.id == TeachingAssignment.subject_id).join(
@@ -29,6 +30,8 @@ def _schedule(db, sid, *, room=None, teacher=None):
     ).filter(TimetableEntry.school_id == sid, AcademicTerm.school_id == sid,
              TeachingAssignment.school_id == sid, TeachingAssignment.is_active.is_(True),
              AcademicTerm.is_current.is_(True), AcademicTerm.is_closed.is_(False))
+    if subjects is not None:
+        query = query.filter(TeachingAssignment.subject_id.in_(subjects))
     if teacher:
         query = query.filter(TeachingAssignment.teacher_id == teacher)
     elif room:
@@ -54,14 +57,16 @@ def _student_snapshot(db: Session, context: SchoolContext, student_id):
     assignments = []
     learning = module_enabled(db, context.school_id, "learning")
     learner = context.role in {"student", "prefect"}
+    subjects = selected(db, enrollment)
     lessons = []
     if learning and enrollment.class_id:
         lessons = db.query(Lesson).filter_by(school_id=context.school_id, class_id=enrollment.class_id,
-            status="published").order_by(Lesson.sequence,Lesson.created_at.desc()).limit(None if learner else 30).all()
+            status="published").filter(True if subjects is None else Lesson.subject_id.in_(subjects)).order_by(Lesson.sequence,Lesson.created_at.desc()).limit(None if learner else 30).all()
         assignments = db.query(Assignment).filter(
             Assignment.school_id == context.school_id,
             Assignment.class_id == enrollment.class_id,
             Assignment.status == "published",
+            True if subjects is None else Assignment.subject_id.in_(subjects),
         ).order_by(Assignment.due_at.asc().nullslast()).limit(None if learner else 20).all()
     periods = db.query(AcademicTerm).join(Assessment, Assessment.term_id == AcademicTerm.id).join(
         AssessmentResult, AssessmentResult.assessment_id == Assessment.id
@@ -73,7 +78,7 @@ def _student_snapshot(db: Session, context: SchoolContext, student_id):
     due = db.query(func.sum(FeeInvoice.balance)).filter_by(
         school_id=context.school_id,student_id=student_id).scalar()
     return {
-        "schedule": _schedule(db,context.school_id,room=enrollment.class_id),
+        "schedule": _schedule(db,context.school_id,room=enrollment.class_id,subjects=subjects),
         "lessons": lessons,
         "reports": [dict(id=t.id, name=t.name, start=t.start_date) for t in periods],
         "attendance": dict(attendance),

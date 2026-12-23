@@ -1,3 +1,4 @@
+from utils.registration import permitted
 from datetime import datetime, timezone
 from decimal import Decimal
 from pydantic import BaseModel, Field, ConfigDict
@@ -140,6 +141,7 @@ def _practice_bank(db,context,enrollment):
         raise HTTPException(409,"A class placement is required")
     return db.query(QuestionBankItem).filter_by(school_id=context.school_id,
         class_id=enrollment.class_id,status="active",assessment_id=None).filter(
+        permitted(db, enrollment, QuestionBankItem.subject_id),
         QuestionBankItem.question_type.in_(("multiple_choice","true_false","short_answer")),
         QuestionBankItem.topic_key.isnot(None),
         QuestionBankItem.correct_answer.isnot(None),

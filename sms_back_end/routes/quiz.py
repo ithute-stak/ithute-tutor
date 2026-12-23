@@ -1,3 +1,4 @@
+from utils.registration import permitted, includes
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Literal
@@ -43,13 +44,14 @@ class QuizQuestionCreate(BaseModel):
 def _student_can_take(db: Session, context: SchoolContext, assessment: Assessment) -> bool:
     if context.role not in {"student","prefect"}:
         return False
-    return db.query(StudentEnrollment).filter(
+    placement = db.query(StudentEnrollment).filter(
         StudentEnrollment.school_id == context.school_id,
         StudentEnrollment.student_id == context.user_id,
         StudentEnrollment.class_id == assessment.class_id,
         StudentEnrollment.is_current.is_(True),
         StudentEnrollment.status == "active",
-    ).first() is not None
+    ).with_for_update().first()
+    return placement is not None and includes(db, placement, assessment.subject_id)
 
 
 
@@ -153,6 +155,7 @@ def available_quizzes(
     assessments = db.query(Assessment).filter(
         Assessment.school_id == context.school_id,
         Assessment.class_id == enrollment.class_id,
+        permitted(db, enrollment, Assessment.subject_id),
         (Assessment.quiz_open.is_(True) | Assessment.is_published.is_(True)),
         Assessment.is_locked.is_(False),
         Assessment.assessment_type.in_(["quiz", "test", "exam"]),

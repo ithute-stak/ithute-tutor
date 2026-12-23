@@ -12,6 +12,7 @@ import Link from "next/link"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 import { ReportDesign } from "@/components/report-review"
 import {SchoolRecords} from "@/components/school-records"
+import {Programmes} from "@/components/programmes"
 import { SchoolRules } from "@/components/school-rules"
 import { GraduationCap, ArrowUpRight, School, Users, BookOpen, CalendarDays, ClipboardList, FileText, Shield, Briefcase } from "lucide-react"
 import { Plus } from 'lucide-react'
@@ -58,7 +59,7 @@ function Workspace({id,name,manage,finance,records}:{records:boolean,id:string,n
         return ()=>window.removeEventListener("hashchange",sync)
     },[])
     const sections=[...(manage?[["overview","Overview"]]:[]),["calendar","Calendar"],
-        ...(manage?[["rules","School rules"],["reports","Report cards"]]:[]),...(records?[["records","School records"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
+        ...(manage?[["rules","School rules"],["reports","Report cards"],["programmes","Programmes"]]:[]),...(records?[["records","School records"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
     const active=sections.some(([key])=>key===hash)?hash:sections[0][0]
     return <main className="mx-auto w-full max-w-7xl space-y-5 p-3 sm:p-6">
         <header className="ithute-cover rounded-2xl p-5 sm:p-7 text-white">
@@ -82,6 +83,7 @@ function Workspace({id,name,manage,finance,records}:{records:boolean,id:string,n
         <div hidden={active!=="calendar"}><CalendarSettings/></div>
         {manage && <div hidden={active!=="rules"}><SchoolRules school={id} name={name}/></div>}
         {manage && <div hidden={active!=="reports"}><ReportDesign school={id} name={name}/></div>}
+        {manage&&active==="programmes"&&<Programmes school={id}/> }
         {records&&active==="records"&&<SchoolRecords school={id}/>}
         {active==="fees" && <FeeSettings school={id}/>}
     </main>
