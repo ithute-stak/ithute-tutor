@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { FormEvent, useMemo, useState } from "react"
 import { Building2, CheckCircle2, ShieldCheck } from "lucide-react"
 import { toast } from "sonner"
@@ -156,90 +157,93 @@ export default function SchoolProfilePage() {
         </div>
       </div>
 
-      {workspace.role === "school_admin" && !workspace.is_platform_admin &&
-        <SchoolRegistration key={school.id} school={school} dirty={dirty || saving} refresh={refreshWorkspace}/>}
-
-      <form onSubmit={saveProfile} className="grid gap-6 xl:grid-cols-3">
-        <Card className="xl:col-span-2">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2"><Building2 className="h-5 w-5" /> School identity</CardTitle>
-            <CardDescription>Branding and contact information visible inside this school workspace.</CardDescription>
-          </CardHeader>
-          <CardContent className="grid gap-5 md:grid-cols-2">
-            <div className="grid gap-2 md:col-span-2">
-              <Label htmlFor="school-name">School name</Label>
-              <Input id="school-name" value={form.name} onChange={(e) => setField("name", e.target.value)} disabled={!canManage} required />
-            </div>
-            <div className="grid gap-2 md:col-span-2">
-              <Label htmlFor="registration-number">Registration number</Label>
-              <Input id="registration-number" maxLength={100} value={form.registration_number} onChange={e => setField("registration_number", e.target.value)} disabled={!canManage}/>
-            </div>
-            <div className="grid gap-2 md:col-span-2">
-              <Label htmlFor="motto">Motto</Label>
-              <Input id="motto" value={form.motto} onChange={(e) => setField("motto", e.target.value)} disabled={!canManage} />
-            </div>
-            <div className="grid gap-2 md:col-span-2">
-              <Label htmlFor="logo-url">Logo URL</Label>
-              <Input id="logo-url" value={form.logo_url} onChange={(e) => setField("logo_url", e.target.value)} disabled={!canManage} placeholder="https://… or /media/…" />
-            </div>
-            <div className="grid gap-2 md:col-span-2">
-              <Label htmlFor="address">Address</Label>
-              <textarea id="address" value={form.address} onChange={(e) => setField("address", e.target.value)} disabled={!canManage} className="min-h-24 rounded-md border bg-background px-3 py-2 text-sm" />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="phone">Phone</Label>
-              <Input id="phone" value={form.phone} onChange={(e) => setField("phone", e.target.value)} disabled={!canManage} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="email">School email</Label>
-              <Input id="email" type="email" value={form.email} onChange={(e) => setField("email", e.target.value)} disabled={!canManage} />
-            </div>
-            <div className="grid gap-2 md:col-span-2">
-              <Label htmlFor="website">Website</Label>
-              <Input id="website" value={form.website} onChange={(e) => setField("website", e.target.value)} disabled={!canManage} />
-            </div>
-          </CardContent>
-        </Card>
-
-        <div className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Workspace branding</CardTitle>
-              <CardDescription>School-specific visual identity.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {(["primary_color", "secondary_color", "accent_color"] as const).map((field) => (
-                <div className="grid gap-2" key={field}>
-                  <Label htmlFor={field}>{field.replace("_", " ")}</Label>
-                  <div className="flex gap-2">
-                    <Input id={field} value={form[field]} onChange={(e) => setField(field, e.target.value)} disabled={!canManage} placeholder="#007568" />
-                    <input type="color" value={form[field] || "#007568"} onChange={(e) => setField(field, e.target.value)} disabled={!canManage} className="h-9 w-12 rounded border bg-background p-1" />
+      <TaskViews key={school.id} label="School profile tasks" tasks={[
+        { label: "School details", icon: "overview", content: <>
+          <form onSubmit={saveProfile} className="space-y-4">
+          <TaskViews label="School details" tasks={[
+            { label: "Identity and contacts", icon: "people", content: <>
+              <Card className="xl:col-span-2">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2"><Building2 className="h-5 w-5" /> School identity</CardTitle>
+                  <CardDescription>Branding and contact information visible inside this school workspace.</CardDescription>
+                </CardHeader>
+                <CardContent className="grid gap-5 md:grid-cols-2">
+                  <div className="grid gap-2 md:col-span-2">
+                    <Label htmlFor="school-name">School name</Label>
+                    <Input id="school-name" value={form.name} onChange={(e) => setField("name", e.target.value)} disabled={!canManage} required />
                   </div>
-                </div>
-              ))}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Regional settings</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-2">
-                <Label htmlFor="timezone">Timezone</Label>
-                <Input id="timezone" value={form.timezone} onChange={(e) => setField("timezone", e.target.value)} disabled={!canManage} />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="currency">Currency</Label>
-                <Input id="currency" value={form.currency} onChange={(e) => setField("currency", e.target.value)} disabled={!canManage} />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="locale">Locale</Label>
-                <Input id="locale" value={form.locale} onChange={(e) => setField("locale", e.target.value)} disabled={!canManage} />
-              </div>
-            </CardContent>
-          </Card>
-
+                  <div className="grid gap-2 md:col-span-2">
+                    <Label htmlFor="registration-number">Registration number</Label>
+                    <Input id="registration-number" maxLength={100} value={form.registration_number} onChange={e => setField("registration_number", e.target.value)} disabled={!canManage}/>
+                  </div>
+                  <div className="grid gap-2 md:col-span-2">
+                    <Label htmlFor="motto">Motto</Label>
+                    <Input id="motto" value={form.motto} onChange={(e) => setField("motto", e.target.value)} disabled={!canManage} />
+                  </div>
+                  <div className="grid gap-2 md:col-span-2">
+                    <Label htmlFor="logo-url">Logo URL</Label>
+                    <Input id="logo-url" value={form.logo_url} onChange={(e) => setField("logo_url", e.target.value)} disabled={!canManage} placeholder="https://… or /media/…" />
+                  </div>
+                  <div className="grid gap-2 md:col-span-2">
+                    <Label htmlFor="address">Address</Label>
+                    <textarea id="address" value={form.address} onChange={(e) => setField("address", e.target.value)} disabled={!canManage} className="min-h-24 rounded-md border bg-background px-3 py-2 text-sm" />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="phone">Phone</Label>
+                    <Input id="phone" value={form.phone} onChange={(e) => setField("phone", e.target.value)} disabled={!canManage} />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="email">School email</Label>
+                    <Input id="email" type="email" value={form.email} onChange={(e) => setField("email", e.target.value)} disabled={!canManage} />
+                  </div>
+                  <div className="grid gap-2 md:col-span-2">
+                    <Label htmlFor="website">Website</Label>
+                    <Input id="website" value={form.website} onChange={(e) => setField("website", e.target.value)} disabled={!canManage} />
+                  </div>
+                </CardContent>
+              </Card>
+            </> },
+            { label: "Branding", icon: "overview", content: <>
+              <Card>
+                <CardHeader>
+                  <CardTitle>Workspace branding</CardTitle>
+                  <CardDescription>School-specific visual identity.</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {(["primary_color", "secondary_color", "accent_color"] as const).map((field) => (
+                    <div className="grid gap-2" key={field}>
+                      <Label htmlFor={field}>{field.replace("_", " ")}</Label>
+                      <div className="flex gap-2">
+                        <Input id={field} value={form[field]} onChange={(e) => setField(field, e.target.value)} disabled={!canManage} placeholder="#007568" />
+                        <input type="color" value={form[field] || "#007568"} onChange={(e) => setField(field, e.target.value)} disabled={!canManage} className="h-9 w-12 rounded border bg-background p-1" />
+                      </div>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            </> },
+            { label: "Regional settings", icon: "settings", content: <>
+              <Card>
+                <CardHeader>
+                  <CardTitle>Regional settings</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid gap-2">
+                    <Label htmlFor="timezone">Timezone</Label>
+                    <Input id="timezone" value={form.timezone} onChange={(e) => setField("timezone", e.target.value)} disabled={!canManage} />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="currency">Currency</Label>
+                    <Input id="currency" value={form.currency} onChange={(e) => setField("currency", e.target.value)} disabled={!canManage} />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="locale">Locale</Label>
+                    <Input id="locale" value={form.locale} onChange={(e) => setField("locale", e.target.value)} disabled={!canManage} />
+                  </div>
+                </CardContent>
+              </Card>
+            </> },
+          ]}/>
           {canManage ? (
             <Button className="w-full" type="submit" disabled={saving}>
               {saving ? "Saving…" : "Save school profile"}
@@ -249,8 +253,13 @@ export default function SchoolProfilePage() {
               Your role can view this school profile but cannot change it.
             </p>
           )}
-        </div>
-      </form>
+          </form>
+        </> },
+        { label: "Registration", icon: "review", available: Boolean(workspace.role==="school_admin" && !workspace.is_platform_admin), content: <>
+          {workspace.role === "school_admin" && !workspace.is_platform_admin &&
+            <SchoolRegistration key={school.id} school={school} dirty={dirty || saving} refresh={refreshWorkspace}/>}
+        </> },
+      ]}/>
     </div>
   )
 }

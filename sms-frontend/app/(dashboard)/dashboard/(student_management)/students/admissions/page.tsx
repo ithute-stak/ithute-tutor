@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { RecordTable } from "@/components/record-table"
 import * as React from "react"
 import {
@@ -271,78 +272,83 @@ export default function AdmissionsAndTransfersPage() {
       {error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}
       {success && <div className="rounded-lg border p-3 text-sm"><div className="flex items-start gap-2"><CheckCircle2 className="mt-0.5 h-4 w-4" /><span>{success}</span></div></div>}
 
-      {canManage && <div className="grid gap-6 xl:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Release learner from this school</CardTitle>
-            <CardDescription>This creates a formal transfer case and secure one-time claim code. The learner stays actively enrolled here until the receiving school accepts.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <form onSubmit={release} className="space-y-4">
-              <div className="grid gap-1.5"><Label>Learner</Label><select className="h-9 w-full rounded-md border bg-transparent px-3 text-sm" value={releaseForm.student_id} onChange={(e) => setReleaseForm((v) => ({ ...v, student_id: e.target.value }))} required><option value="">Select active learner</option>{students.map((student) => <option key={student.id} value={student.id}>{learnerName(student)} — {student.admission_number}</option>)}</select></div>
-              <div className="grid gap-1.5"><Label>Reason for transfer</Label><select className="h-9 w-full rounded-md border bg-transparent px-3 text-sm" value={releaseForm.transfer_reason} onChange={(e) => setReleaseForm((v) => ({ ...v, transfer_reason: e.target.value }))}>{TRANSFER_REASONS.map((reason) => <option key={reason}>{reason}</option>)}</select></div>
-              <div className="grid gap-1.5"><Label>Handover note</Label><Input value={releaseForm.note} onChange={(e) => setReleaseForm((v) => ({ ...v, note: e.target.value }))} placeholder="Optional note for the receiving school" /></div>
-              <div className="grid gap-1.5"><Label>Claim-code validity</Label><Input type="number" min={1} max={30} value={releaseForm.validity_days} onChange={(e) => setReleaseForm((v) => ({ ...v, validity_days: Number(e.target.value) }))} /></div>
-              <label className="flex items-start gap-3 rounded-lg border p-3 text-sm"><input className="mt-1" type="checkbox" checked={releaseForm.consent_confirmed} onChange={(e) => setReleaseForm((v) => ({ ...v, consent_confirmed: e.target.checked }))} /><span><span className="font-medium">Transfer authorization confirmed</span><span className="mt-1 block text-xs text-muted-foreground">The school confirms that the learner / parent / guardian authorization required by the school's process has been recorded.</span></span></label>
-              <Button type="submit" disabled={saving || !releaseForm.consent_confirmed}>Release transfer</Button>
-            </form>
-
-            {issued && <div className="rounded-xl border bg-muted/20 p-4">
-              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Transfer reference</div>
-              <div className="mt-1 text-lg font-bold">{issued.reference_number}</div>
-              <div className="mt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">One-time claim code</div>
-              <div className="mt-1 break-all font-mono text-lg font-bold">{issued.code}</div>
-              <div className="mt-2 text-xs text-muted-foreground">Expires {new Date(issued.expires_at).toLocaleString()}. Claiming this code does not yet move the learner.</div>
-              <Button className="mt-3" size="sm" variant="outline" onClick={() => void navigator.clipboard?.writeText(issued.code)}><ClipboardCopy className="mr-2 h-4 w-4" />Copy claim code</Button>
-            </div>}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Claim an incoming learner</CardTitle>
-            <CardDescription>Enter the code supplied by the releasing school. This opens an admission review case; it does not immediately enrol the learner.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={claim} className="space-y-4">
-              <div className="grid gap-1.5"><Label>One-time transfer claim code</Label><Input value={claimCode} onChange={(e) => setClaimCode(e.target.value)} placeholder="Paste the secure code from the releasing school" required /></div>
-              <div className="rounded-lg border bg-muted/20 p-3 text-xs text-muted-foreground">After claiming, this school can review a limited admission packet. Full historical records remain locked until formal acceptance.</div>
-              <Button type="submit" disabled={saving || !claimCode.trim()}><UserCheck className="mr-2 h-4 w-4" />Claim for admission review</Button>
-            </form>
-          </CardContent>
-        </Card>
+      {issued && canManage && <div className="rounded-xl border bg-muted/20 p-4">
+        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Transfer reference</div>
+        <div className="mt-1 text-lg font-bold">{issued.reference_number}</div>
+        <div className="mt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">One-time claim code</div>
+        <div className="mt-1 break-all font-mono text-lg font-bold">{issued.code}</div>
+        <div className="mt-2 text-xs text-muted-foreground">Expires {new Date(issued.expires_at).toLocaleString()}. Claiming this code does not yet move the learner.</div>
+        <Button className="mt-3" size="sm" variant="outline" onClick={() => void navigator.clipboard?.writeText(issued.code)}><ClipboardCopy className="mr-2 h-4 w-4" />Copy claim code</Button>
+      <Button type="button" variant="outline" onClick={()=>setIssued(null)}>Done</Button>
       </div>}
-
-      <Card>
-        <CardHeader><CardTitle>Transfer register</CardTitle><CardDescription>Every case has a permanent reference and audit timeline. Active source-school enrolment is changed only at final acceptance.</CardDescription></CardHeader>
-        <CardContent>
-          {transfers.length === 0 ? <div className="py-8 text-center text-sm text-muted-foreground">No transfer cases recorded for this school.</div> : <div className="space-y-3">{transfers.map((item) => {
-            const student = students.find((row) => row.id === item.student_id)
-            return <div key={item.id} className="rounded-xl border p-4">
-              <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold">{student ? learnerName(student) : `Learner ${item.student_id.slice(0, 8)}…`}</span>
-                    <span className="rounded-full border px-2 py-0.5 text-[11px]">{item.direction}</span>
-                    <span className="rounded-full border px-2 py-0.5 text-[11px]">{statusLabel(item.status)}</span>
+      {!issued&&!review&&!dossier&&!cancelTarget&&<TaskViews label="Transfer tasks" tasks={[
+        { label: "Register", icon: "list", content: <>
+          <Card>
+            <CardHeader><CardTitle>Transfer register</CardTitle><CardDescription>Every case has a permanent reference and audit timeline. Active source-school enrolment is changed only at final acceptance.</CardDescription></CardHeader>
+            <CardContent>
+              {transfers.length === 0 ? <div className="py-8 text-center text-sm text-muted-foreground">No transfer cases recorded for this school.</div> : <div className="space-y-3">{transfers.map((item) => {
+                const student = students.find((row) => row.id === item.student_id)
+                return <div key={item.id} className="rounded-xl border p-4">
+                  <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold">{student ? learnerName(student) : `Learner ${item.student_id.slice(0, 8)}…`}</span>
+                        <span className="rounded-full border px-2 py-0.5 text-[11px]">{item.direction}</span>
+                        <span className="rounded-full border px-2 py-0.5 text-[11px]">{statusLabel(item.status)}</span>
+                      </div>
+                      <div className="mt-1 text-xs font-medium">{item.reference_number || item.id}</div>
+                      <div className="mt-1 text-xs text-muted-foreground">{statusDescription(item.status)}</div>
+                      <div className="mt-2 text-xs text-muted-foreground">{item.source_school || "Source school"}{item.destination_school ? ` → ${item.destination_school}` : " → receiving school not yet claimed"}</div>
+                      {item.transfer_reason && <div className="mt-1 text-xs text-muted-foreground">Reason: {item.transfer_reason}</div>}
+                      {item.rejection_reason && <div className="mt-1 text-xs">Decision note: {item.rejection_reason}</div>}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {item.review_available && <Button variant="outline" disabled={saving} onClick={() => void openReview(item)}><ShieldCheck className="mr-2 h-4 w-4" />Review case</Button>}
+                      {item.records_available && <Button variant="outline" disabled={saving} onClick={() => void openRecords(item)}><FileClock className="mr-2 h-4 w-4" />Historical record</Button>}
+                      {item.direction === "outgoing" && ["released", "under_review"].includes(item.status) && <Button variant="outline" disabled={saving} onClick={() => { setCancelTarget(item); setCancelReason("") }}><XCircle className="mr-2 h-4 w-4" />Cancel transfer</Button>}
+                    </div>
                   </div>
-                  <div className="mt-1 text-xs font-medium">{item.reference_number || item.id}</div>
-                  <div className="mt-1 text-xs text-muted-foreground">{statusDescription(item.status)}</div>
-                  <div className="mt-2 text-xs text-muted-foreground">{item.source_school || "Source school"}{item.destination_school ? ` → ${item.destination_school}` : " → receiving school not yet claimed"}</div>
-                  {item.transfer_reason && <div className="mt-1 text-xs text-muted-foreground">Reason: {item.transfer_reason}</div>}
-                  {item.rejection_reason && <div className="mt-1 text-xs">Decision note: {item.rejection_reason}</div>}
+                  {item.events.length > 0 && <div className="mt-4 border-t pt-3"><div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Audit timeline</div><div className="mt-2 flex flex-wrap gap-2">{item.events.map((event) => <div key={event.id} className="rounded-md border px-2.5 py-1.5 text-xs"><span className="font-medium">{event.event_type.replaceAll("_", " ")}</span>{event.created_at ? <span className="ml-2 text-muted-foreground">{new Date(event.created_at).toLocaleString()}</span> : null}</div>)}</div></div>}
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {item.review_available && <Button variant="outline" disabled={saving} onClick={() => void openReview(item)}><ShieldCheck className="mr-2 h-4 w-4" />Review case</Button>}
-                  {item.records_available && <Button variant="outline" disabled={saving} onClick={() => void openRecords(item)}><FileClock className="mr-2 h-4 w-4" />Historical record</Button>}
-                  {item.direction === "outgoing" && ["released", "under_review"].includes(item.status) && <Button variant="outline" disabled={saving} onClick={() => { setCancelTarget(item); setCancelReason("") }}><XCircle className="mr-2 h-4 w-4" />Cancel transfer</Button>}
-                </div>
-              </div>
-              {item.events.length > 0 && <div className="mt-4 border-t pt-3"><div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Audit timeline</div><div className="mt-2 flex flex-wrap gap-2">{item.events.map((event) => <div key={event.id} className="rounded-md border px-2.5 py-1.5 text-xs"><span className="font-medium">{event.event_type.replaceAll("_", " ")}</span>{event.created_at ? <span className="ml-2 text-muted-foreground">{new Date(event.created_at).toLocaleString()}</span> : null}</div>)}</div></div>}
-            </div>
-          })}</div>}
-        </CardContent>
-      </Card>
+              })}</div>}
+            </CardContent>
+          </Card>
+        </> },
+        { label: "Release learner", icon: "document", available: Boolean(canManage), content: <>
+          <Card>
+            <CardHeader>
+              <CardTitle>Release learner from this school</CardTitle>
+              <CardDescription>This creates a formal transfer case and secure one-time claim code. The learner stays actively enrolled here until the receiving school accepts.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <form onSubmit={release} className="space-y-4">
+                <div className="grid gap-1.5"><Label>Learner</Label><select className="h-9 w-full rounded-md border bg-transparent px-3 text-sm" value={releaseForm.student_id} onChange={(e) => setReleaseForm((v) => ({ ...v, student_id: e.target.value }))} required><option value="">Select active learner</option>{students.map((student) => <option key={student.id} value={student.id}>{learnerName(student)} — {student.admission_number}</option>)}</select></div>
+                <div className="grid gap-1.5"><Label>Reason for transfer</Label><select className="h-9 w-full rounded-md border bg-transparent px-3 text-sm" value={releaseForm.transfer_reason} onChange={(e) => setReleaseForm((v) => ({ ...v, transfer_reason: e.target.value }))}>{TRANSFER_REASONS.map((reason) => <option key={reason}>{reason}</option>)}</select></div>
+                <div className="grid gap-1.5"><Label>Handover note</Label><Input value={releaseForm.note} onChange={(e) => setReleaseForm((v) => ({ ...v, note: e.target.value }))} placeholder="Optional note for the receiving school" /></div>
+                <div className="grid gap-1.5"><Label>Claim-code validity</Label><Input type="number" min={1} max={30} value={releaseForm.validity_days} onChange={(e) => setReleaseForm((v) => ({ ...v, validity_days: Number(e.target.value) }))} /></div>
+                <label className="flex items-start gap-3 rounded-lg border p-3 text-sm"><input className="mt-1" type="checkbox" checked={releaseForm.consent_confirmed} onChange={(e) => setReleaseForm((v) => ({ ...v, consent_confirmed: e.target.checked }))} /><span><span className="font-medium">Transfer authorization confirmed</span><span className="mt-1 block text-xs text-muted-foreground">The school confirms that the learner / parent / guardian authorization required by the school's process has been recorded.</span></span></label>
+                <Button type="submit" disabled={saving || !releaseForm.consent_confirmed}>Release transfer</Button>
+              </form>
+
+            </CardContent>
+          </Card>
+        </> },
+        { label: "Claim learner", icon: "people", available: Boolean(canManage), content: <>
+          <Card>
+            <CardHeader>
+              <CardTitle>Claim an incoming learner</CardTitle>
+              <CardDescription>Enter the code supplied by the releasing school. This opens an admission review case; it does not immediately enrol the learner.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={claim} className="space-y-4">
+                <div className="grid gap-1.5"><Label>One-time transfer claim code</Label><Input value={claimCode} onChange={(e) => setClaimCode(e.target.value)} placeholder="Paste the secure code from the releasing school" required /></div>
+                <div className="rounded-lg border bg-muted/20 p-3 text-xs text-muted-foreground">After claiming, this school can review a limited admission packet. Full historical records remain locked until formal acceptance.</div>
+                <Button type="submit" disabled={saving || !claimCode.trim()}><UserCheck className="mr-2 h-4 w-4" />Claim for admission review</Button>
+              </form>
+            </CardContent>
+          </Card>
+        </> },
+      ]}/>}
 
       {cancelTarget && <Card>
         <CardHeader><CardTitle>Cancel transfer {cancelTarget.reference_number}</CardTitle><CardDescription>Cancellation does not remove the learner from the releasing school. The reason becomes part of the permanent audit trail.</CardDescription></CardHeader>
@@ -372,22 +378,25 @@ export default function AdmissionsAndTransfersPage() {
           ]}/>}
         </div>
 
-        {review.transfer.status === "under_review" && <div className="grid gap-6 border-t pt-5 xl:grid-cols-2">
-          <form onSubmit={accept} className="space-y-4 rounded-xl border p-4">
-            <div><h3 className="font-semibold">Accept learner</h3><p className="mt-1 text-xs text-muted-foreground">Acceptance is the final action that closes the source enrolment and activates this school's enrolment.</p></div>
-            <div className="grid gap-1.5"><Label>Receiving class</Label><select className="h-9 w-full rounded-md border bg-transparent px-3 text-sm" value={acceptForm.class_id} onChange={(e) => setAcceptForm((v) => ({ ...v, class_id: e.target.value }))} required><option value="">Select class</option>{classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
-            <div className="grid gap-1.5"><Label>Effective start date</Label><Input type="date" value={acceptForm.start_date} onChange={(e) => setAcceptForm((v) => ({ ...v, start_date: e.target.value }))} required /></div>
-            <div className="grid gap-1.5"><Label>Admission / placement note</Label><Input value={acceptForm.destination_note} onChange={(e) => setAcceptForm((v) => ({ ...v, destination_note: e.target.value }))} placeholder="Optional receiving-school note" /></div>
-            <label className="flex items-start gap-3 rounded-lg border p-3 text-sm"><input className="mt-1" type="checkbox" checked={acceptForm.records_verified} onChange={(e) => setAcceptForm((v) => ({ ...v, records_verified: e.target.checked }))} /><span><span className="font-medium">Transfer packet reviewed</span><span className="mt-1 block text-xs text-muted-foreground">I confirm the receiving school reviewed the learner identity, placement, attendance and published academic information shown above.</span></span></label>
-            <Button type="submit" disabled={saving || !acceptForm.class_id || !acceptForm.records_verified}><CheckCircle2 className="mr-2 h-4 w-4" />Accept and activate enrolment</Button>
-          </form>
-
-          <div className="space-y-4 rounded-xl border p-4">
-            <div><h3 className="font-semibold">Reject transfer application</h3><p className="mt-1 text-xs text-muted-foreground">Rejection closes this transfer case but leaves the learner's source-school enrolment unchanged.</p></div>
-            <div className="grid gap-1.5"><Label>Reason for rejection</Label><Input value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Provide a clear admission decision reason" /></div>
-            <Button variant="outline" disabled={saving || rejectReason.trim().length < 3} onClick={() => void reject()}><XCircle className="mr-2 h-4 w-4" />Reject transfer</Button>
-          </div>
-        </div>}
+        {review.transfer.status === "under_review" && <TaskViews label="Transfer decision" tasks={[
+          { label: "Accept learner", icon: "review", content: <>
+            <form onSubmit={accept} className="space-y-4 rounded-xl border p-4">
+              <div><h3 className="font-semibold">Accept learner</h3><p className="mt-1 text-xs text-muted-foreground">Acceptance is the final action that closes the source enrolment and activates this school's enrolment.</p></div>
+              <div className="grid gap-1.5"><Label>Receiving class</Label><select className="h-9 w-full rounded-md border bg-transparent px-3 text-sm" value={acceptForm.class_id} onChange={(e) => setAcceptForm((v) => ({ ...v, class_id: e.target.value }))} required><option value="">Select class</option>{classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
+              <div className="grid gap-1.5"><Label>Effective start date</Label><Input type="date" value={acceptForm.start_date} onChange={(e) => setAcceptForm((v) => ({ ...v, start_date: e.target.value }))} required /></div>
+              <div className="grid gap-1.5"><Label>Admission / placement note</Label><Input value={acceptForm.destination_note} onChange={(e) => setAcceptForm((v) => ({ ...v, destination_note: e.target.value }))} placeholder="Optional receiving-school note" /></div>
+              <label className="flex items-start gap-3 rounded-lg border p-3 text-sm"><input className="mt-1" type="checkbox" checked={acceptForm.records_verified} onChange={(e) => setAcceptForm((v) => ({ ...v, records_verified: e.target.checked }))} /><span><span className="font-medium">Transfer packet reviewed</span><span className="mt-1 block text-xs text-muted-foreground">I confirm the receiving school reviewed the learner identity, placement, attendance and published academic information shown above.</span></span></label>
+              <Button type="submit" disabled={saving || !acceptForm.class_id || !acceptForm.records_verified}><CheckCircle2 className="mr-2 h-4 w-4" />Accept and activate enrolment</Button>
+            </form>
+          </> },
+          { label: "Reject transfer", icon: "document", content: <>
+            <div className="space-y-4 rounded-xl border p-4">
+              <div><h3 className="font-semibold">Reject transfer application</h3><p className="mt-1 text-xs text-muted-foreground">Rejection closes this transfer case but leaves the learner's source-school enrolment unchanged.</p></div>
+              <div className="grid gap-1.5"><Label>Reason for rejection</Label><Input value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Provide a clear admission decision reason" /></div>
+              <Button variant="outline" disabled={saving || rejectReason.trim().length < 3} onClick={() => void reject()}><XCircle className="mr-2 h-4 w-4" />Reject transfer</Button>
+            </div>
+          </> },
+        ]}/>}
 
         <div className="rounded-lg border bg-muted/20 p-4 text-xs text-muted-foreground">Review access is limited to the transfer case. Full longitudinal academic/attendance history unlocks after acceptance. Financial records are never included, and the receiving school cannot edit source-school records.</div>
       </div>}
@@ -400,33 +409,39 @@ export default function AdmissionsAndTransfersPage() {
 
         <div className="grid gap-3 md:grid-cols-3">{dossier.shared_source_schools.map((school) => <div key={school.school_id} className="rounded-lg border p-3"><div className="flex items-center gap-2 text-sm font-medium"><School className="h-4 w-4" />{school.school || "Previous school"}</div><div className="mt-1 text-xs text-muted-foreground">Historical records shared through accepted transfer lineage</div></div>)}</div>
 
-        <div>
-          <h3 className="mb-3 font-semibold">Enrolment history</h3>
-          <RecordTable name="Enrolments" rows={dossier.enrollments} rowKey={r=>r.id} columns={[
-            {label:"School",value:r=>r.school},
-            {label:"Class",value:r=>[r.class?.grade,r.class?.name].filter(Boolean).join(" ")},
-            {label:"Year / term",value:r=>[r.academic_year,r.term].filter(Boolean).join(" / ")},
-            {label:"Dates",value:r=>(r.start_date||"—")+" → "+(r.end_date||"Current")},
-            {label:"Status",value:r=>r.status},
-          ]}/>
-        </div>
-
-        <div>
-          <h3 className="mb-3 font-semibold">Published academic history</h3>
-          {dossier.academic_history.length === 0 ? <p className="text-sm text-muted-foreground">No published assessment records are available from the previous school history.</p> : <RecordTable name="Academic history" rows={dossier.academic_history} rowKey={r=>r.assessment_id+"-"+r.school_id} columns={[
-            {label:"School",value:r=>r.school},
-            {label:"Term",value:r=>[r.academic_year,r.term].filter(Boolean).join(" · ")},
-            {label:"Subject",value:r=>r.subject},
-            {label:"Assessment",value:r=>r.title},
-            {label:"Score",value:r=>r.is_absent?"Absent":r.score==null?null:r.score+"/"+r.max_score},
-            {label:"%",value:r=>r.percentage,render:r=>r.percentage==null?"—":r.percentage+"%"},
-          ]}/>}
-        </div>
-
-        <div>
-          <h3 className="mb-3 font-semibold">Attendance history</h3>
-          {dossier.attendance.length === 0 ? <p className="text-sm text-muted-foreground">No historical attendance records are available.</p> : <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{dossier.attendance.slice(-90).reverse().map((row) => <div key={row.id} className="rounded-lg border p-3 text-sm"><div className="font-medium">{row.date} · {row.status}</div><div className="mt-1 text-xs text-muted-foreground">{row.school} · {row.academic_year || "Year not tagged"} · {row.term || "Term not tagged"}</div>{row.remarks && <div className="mt-2 text-xs">{row.remarks}</div>}</div>)}</div>}
-        </div>
+        <TaskViews label="Transfer history" tasks={[
+          { label: "Enrolment", icon: "people", content: <>
+            <div>
+              <h3 className="mb-3 font-semibold">Enrolment history</h3>
+              <RecordTable name="Enrolments" rows={dossier.enrollments} rowKey={r=>r.id} columns={[
+                {label:"School",value:r=>r.school},
+                {label:"Class",value:r=>[r.class?.grade,r.class?.name].filter(Boolean).join(" ")},
+                {label:"Year / term",value:r=>[r.academic_year,r.term].filter(Boolean).join(" / ")},
+                {label:"Dates",value:r=>(r.start_date||"—")+" → "+(r.end_date||"Current")},
+                {label:"Status",value:r=>r.status},
+              ]}/>
+            </div>
+          </> },
+          { label: "Academics", icon: "document", content: <>
+            <div>
+              <h3 className="mb-3 font-semibold">Published academic history</h3>
+              {dossier.academic_history.length === 0 ? <p className="text-sm text-muted-foreground">No published assessment records are available from the previous school history.</p> : <RecordTable name="Academic history" rows={dossier.academic_history} rowKey={r=>r.assessment_id+"-"+r.school_id} columns={[
+                {label:"School",value:r=>r.school},
+                {label:"Term",value:r=>[r.academic_year,r.term].filter(Boolean).join(" · ")},
+                {label:"Subject",value:r=>r.subject},
+                {label:"Assessment",value:r=>r.title},
+                {label:"Score",value:r=>r.is_absent?"Absent":r.score==null?null:r.score+"/"+r.max_score},
+                {label:"%",value:r=>r.percentage,render:r=>r.percentage==null?"—":r.percentage+"%"},
+              ]}/>}
+            </div>
+          </> },
+          { label: "Attendance", icon: "calendar", content: <>
+            <div>
+              <h3 className="mb-3 font-semibold">Attendance history</h3>
+              {dossier.attendance.length === 0 ? <p className="text-sm text-muted-foreground">No historical attendance records are available.</p> : <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{dossier.attendance.slice(-90).reverse().map((row) => <div key={row.id} className="rounded-lg border p-3 text-sm"><div className="font-medium">{row.date} · {row.status}</div><div className="mt-1 text-xs text-muted-foreground">{row.school} · {row.academic_year || "Year not tagged"} · {row.term || "Term not tagged"}</div>{row.remarks && <div className="mt-2 text-xs">{row.remarks}</div>}</div>)}</div>}
+            </div>
+          </> },
+        ]}/>
 
         <div className="rounded-lg border bg-muted/20 p-4 text-xs text-muted-foreground">Financial records are not shared through learner transfer. The receiving school can read historical academic/attendance records but cannot edit or delete source-school records.</div>
       </div>}

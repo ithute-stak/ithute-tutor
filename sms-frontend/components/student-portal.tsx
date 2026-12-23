@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 import Link from "next/link"
 import {ArrowUpRight,RefreshCw} from "lucide-react"
@@ -53,19 +54,27 @@ function Contents({id,tab,data,refresh}:{id:string,tab:string,data:Student,refre
   if(!data.learning&&learningTabs.includes(tab))return <p className={panel}>Online learning is disabled for this school.</p>
   if(tab==="notices")return data.notices?.length?<Notices id={id} manage={false} items={data.notices} refresh={refresh}/>:<p>No school announcements yet.</p>
   if(tab==="quizzes")return <StudentQuizzes id={id} refresh={refresh}/>
-  if(tab==="materials")return <>
-    <Plans plans={data.study_plans}/>
-    {!data.lessons.length&&<p>No lessons published for your class yet.</p>}
-    {data.lessons.map(l=><details className={panel} key={l.id}>
-      <summary className="cursor-pointer font-semibold">{data.subjects[l.subject_id]} · {l.title}</summary>
-      {l.summary&&<p className={muted}>{l.summary}</p>}
-      <p className="whitespace-pre-wrap">{l.body}</p>
-      <Resource url={l.resource_url} label="Open learning resource"/>
-    </details>)}
-  </>
-  if(tab==="assignments")return data.assignments.length?data.assignments.map(t=>
-    <Assignment key={t.id} task={t} id={id} subject={data.subjects[t.subject_id]} refresh={refresh}
-      latest={data.submissions.find(s=>s.assignment_id===t.id)}/>):<p>No assignments published for your class yet.</p>
+  if(tab==="materials")return <TaskViews label="Learning materials" tasks={[
+    { label: "Lessons", icon: "list", content: <>
+      {!data.lessons.length&&<p>No lessons published for your class yet.</p>}
+      {data.lessons.map(l=><details className={panel} key={l.id}>
+        <summary className="cursor-pointer font-semibold">{data.subjects[l.subject_id]} · {l.title}</summary>
+        {l.summary&&<p className={muted}>{l.summary}</p>}
+        <p className="whitespace-pre-wrap">{l.body}</p>
+        <Resource url={l.resource_url} label="Open learning resource"/>
+      </details>)}
+    </> },
+    { label: "Study plans", icon: "calendar", available: Boolean(data.study_plans?.length), content: <>
+      <Plans plans={data.study_plans}/>
+    </> },
+  ]}/>
+  if(tab==="assignments")return data.assignments.length?<TaskViews label="Choose assignment" tasks={
+      data.assignments.map((t,index)=>({
+        key:t.id, label:(index+1)+". "+(data.subjects[t.subject_id]||"Assignment")+" · "+t.title, icon:"document",
+        content:<Assignment task={t} id={id} subject={data.subjects[t.subject_id]} refresh={refresh}
+          latest={data.submissions.find(s=>s.assignment_id===t.id)}/>
+      }))
+    }/>:<p>No assignments published for your class yet.</p>
   if(tab==="submissions")return data.submissions.length?data.submissions.map(s=>
     <Submitted key={s.id} work={s} task={data.assignments.find(t=>t.id===s.assignment_id)}/>):<p>You haven’t submitted any work yet.</p>
   return <section className={panel}><AcademicView child={data} tab={tab}/></section>

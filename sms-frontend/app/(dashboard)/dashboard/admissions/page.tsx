@@ -1,7 +1,8 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
-import {GraduationCap,Inbox,ClipboardList,Plus,Search} from "lucide-react"
+import {GraduationCap,Inbox,Plus,Search} from "lucide-react"
 import Link from "next/link"
 import {Button} from "@/components/ui/button"
 import {Input} from "@/components/ui/input"
@@ -71,7 +72,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
     </header>
     <nav aria-label="Student admissions" className="grid grid-cols-2 gap-1 rounded-xl border bg-card p-1.5 @min-[34rem]/admissions:flex">
       {["Register","New application","Online intake"].map(t=>
-        <Button key={t} className="h-10 px-2 text-xs min-[380px]:text-sm sm:px-4" variant={tab===t?"default":"ghost"} aria-pressed={tab===t} onClick={()=>{setTab(t);setNotice("")}}>{t}</Button>)}
+        <Button key={t} className="h-10 px-2 text-xs min-[380px]:text-sm sm:px-4" variant={tab===t?"default":"ghost"} aria-pressed={tab===t} onClick={()=>{setTab(t);if(t==="Register")select("");setNotice("")}}>{t}</Button>)}
       <Button asChild variant="outline" className="h-10 @min-[34rem]/admissions:ml-auto"><Link href="/dashboard/students/admissions">Transfers</Link></Button>
     </nav>
     {error&&<p role="alert">{error} <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p>}
@@ -79,7 +80,9 @@ function Desk({school,admin}:{school:string,admin:boolean}){
     {options&&tab==="Online intake"&&<Settings school={school} options={options} admin={admin} save={o=>{setOptions(o);setNotice("Intake settings saved.")}}/>}
     {options&&tab==="New application"&&<div className="min-w-0"><AdmissionForm options={options} school={school}
       received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></div>}
-    {options&&tab==="Register"&&<div className={split?"grid gap-4 @min-[54rem]/admissions:grid-cols-[minmax(20rem,35%)_minmax(0,1fr)]":"min-w-0"}>
+    {options&&tab==="Register"&&<div className="space-y-4">
+      {app?<><Button variant="outline" onClick={()=>select("")}>← Back to register</Button>
+        <Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}/></>:
       <section className={panel+" @container/register self-start"}>
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="mr-auto text-lg font-semibold">Application register</h2>
@@ -109,13 +112,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
             <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span className="rounded-md bg-secondary px-2 py-1 font-medium text-secondary-foreground capitalize">{title(r.status)}</span>{r.created_at?.slice(0,10)} · {r.intake?.academic_year}</p>
           </button>)}
         </div>}
-      </section>
-      {app?<Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}/>:
-        split&&<div className="hidden flex-col items-center justify-center gap-3 rounded-2xl border bg-card p-6 text-center @min-[54rem]/admissions:flex">
-          <ClipboardList aria-hidden className="size-8 text-primary"/>
-          <h3 className="text-lg font-semibold">Application review</h3>
-          <p className="max-w-sm text-sm text-muted-foreground">Select an application to review documents, decide on a place or register the guardian.</p>
-        </div>}
+      </section>}
     </div>}
   </main>
 }
@@ -207,49 +204,57 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     <p>{app.date_of_birth} · {options.grades.find(g=>g.id===app.desired_grade_id)?.name} · {title(app.status)}</p>
     <p className="break-all">{app.guardian_name} · {app.guardian_phone} · {app.guardian_email}</p>
     {app.notes&&<p className="break-words">{app.notes}</p>}
-    {app.intake&&<h3 className="font-semibold">Supporting documents</h3>}
     {app.status!=="enrolled"&&<label className="block">Review note or reason for rejection<Input value={reason} maxLength={300} onChange={e=>setReason(e.target.value)}/></label>}
-    {docs.map(d=><div key={d.id} className="space-y-2 rounded-lg border p-3">
-      <p className="break-words">{d.label} · {d.status} {d.reason}</p>
-      <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={()=>run(()=>download(d))}>Download</Button>
-        {reviewing&&["verified","rejected"].map(status=><Button key={status} size="sm" variant="outline" disabled={status==="rejected"&&!reason.trim()}
-          onClick={()=>run(async()=>{await api.put(file+"/"+d.id,{status,reason},config);return "Document "+status+"."})}>{status==="verified"?"Verify":"Reject document"}</Button>)}</div>
-      {reviewing&&d.status==="rejected"&&<label className="block">Upload replacement
-        <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e=>{
-          const f=e.target.files?.[0];if(!f)return
-          const body=new FormData();body.append("document",f)
-          run(async()=>{await api.post(file+"/"+d.id,body,config);return "Replacement ready for review."})
-        }}/></label>}
-    </div>)}
-    {admin&&app.intake&&reviewing&&ready&&<label className="flex items-start gap-2 rounded-xl bg-secondary p-3">
-      <input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
-      I verified the learner’s identity, the guardian’s authority and their email. Allow this guardian to accept or decline online and enrol automatically on acceptance.
-    </label>}
-    <div className="flex flex-wrap gap-2">
-      {app.status!=="enrolled"&&app.status!=="under_review"&&<Button variant="outline" onClick={()=>run(()=>decide("under_review"))}>Review</Button>}
-      {reviewing&&<>
-        <Button disabled={!ready} onClick={()=>run(()=>decide("accepted"))}>Approve</Button>
-        {app.status!=="waitlisted"&&<Button variant="outline" onClick={()=>run(()=>decide("waitlisted"))}>Waitlist</Button>}
-        <Button disabled={!reason.trim()} variant="outline" onClick={()=>run(()=>decide("rejected"))}>Reject application</Button>
-      </>}
-    </div>
-    {app.status==="accepted"&&app.intake&&admin&&<>
-      <label className="block">Class allocation<select className={control} value={room} onChange={e=>setRoom(e.target.value)}>
-        <option value="">Automatic · least populated available class</option>
-        {place?.rooms?.map(r=><option key={r.id} value={r.id}>{r.name} · {r.free} free</option>)}</select></label>
-      <label className="flex items-start gap-2"><input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
-        I verified this learner’s identity, the guardian’s authority and their email address for family access.</label>
-      <Button disabled={!verified || !ready} onClick={()=>run(enrol)}>Enrol &amp; link guardian</Button>
-    </>}
-    {app.status==="accepted"&&!admin&&<p>The guardian can respond online if access was verified at approval. Otherwise contact a school administrator.</p>}
-    {app.status==="accepted"&&!app.intake&&<p>This earlier application requires linking an existing learner.</p>}
-    {place?.number&&<p>{place.number} · {place.room}</p>}
-    {app.status==="enrolled"&&app.intake&&admin&&!setup&&<Button variant="outline" onClick={()=>run(async()=>{
-      const {data}=await api.post(allocation+"/renew",{},config)
-      setSetup(data.setup)
-      return "Previous unused link cancelled. Deliver the new link privately."
-    })}>Renew pending guardian link</Button>}
-    {setup&&<label className="block rounded-lg bg-muted p-3">Private guardian setup link · expires in 24 hours. Copy now and deliver only to the verified guardian.
+    <TaskViews key={app.status} label="Application review" tasks={[
+      { label: "Decision", icon: "review", available: Boolean(app.status!=="enrolled"), content: <>
+        {admin&&app.intake&&reviewing&&ready&&<label className="flex items-start gap-2 rounded-xl bg-secondary p-3">
+          <input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
+          I verified the learner’s identity, the guardian’s authority and their email. Allow this guardian to accept or decline online and enrol automatically on acceptance.
+        </label>}
+        <div className="flex flex-wrap gap-2">
+          {app.status!=="enrolled"&&app.status!=="under_review"&&<Button variant="outline" onClick={()=>run(()=>decide("under_review"))}>Review</Button>}
+          {reviewing&&<>
+            <Button disabled={!ready} onClick={()=>run(()=>decide("accepted"))}>Approve</Button>
+            {app.status!=="waitlisted"&&<Button variant="outline" onClick={()=>run(()=>decide("waitlisted"))}>Waitlist</Button>}
+            <Button disabled={!reason.trim()} variant="outline" onClick={()=>run(()=>decide("rejected"))}>Reject application</Button>
+          </>}
+        </div>
+      </> },
+      { label: "Documents", icon: "document", available: Boolean(app.intake), content: <>
+        {app.intake&&<h3 className="font-semibold">Supporting documents</h3>}
+        {docs.map(d=><div key={d.id} className="space-y-2 rounded-lg border p-3">
+          <p className="break-words">{d.label} · {d.status} {d.reason}</p>
+          <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={()=>run(()=>download(d))}>Download</Button>
+            {reviewing&&["verified","rejected"].map(status=><Button key={status} size="sm" variant="outline" disabled={status==="rejected"&&!reason.trim()}
+              onClick={()=>run(async()=>{await api.put(file+"/"+d.id,{status,reason},config);return "Document "+status+"."})}>{status==="verified"?"Verify":"Reject document"}</Button>)}</div>
+          {reviewing&&d.status==="rejected"&&<label className="block">Upload replacement
+            <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e=>{
+              const f=e.target.files?.[0];if(!f)return
+              const body=new FormData();body.append("document",f)
+              run(async()=>{await api.post(file+"/"+d.id,body,config);return "Replacement ready for review."})
+            }}/></label>}
+        </div>)}
+      </> },
+      { label: "Placement and guardian", icon: "people", available: Boolean(app.status==="accepted"||app.status==="enrolled"), content: <>
+        {app.status==="accepted"&&app.intake&&admin&&<>
+          <label className="block">Class allocation<select className={control} value={room} onChange={e=>setRoom(e.target.value)}>
+            <option value="">Automatic · least populated available class</option>
+            {place?.rooms?.map(r=><option key={r.id} value={r.id}>{r.name} · {r.free} free</option>)}</select></label>
+          <label className="flex items-start gap-2"><input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
+            I verified this learner’s identity, the guardian’s authority and their email address for family access.</label>
+          <Button disabled={!verified || !ready} onClick={()=>run(enrol)}>Enrol &amp; link guardian</Button>
+        </>}
+        {app.status==="accepted"&&!admin&&<p>The guardian can respond online if access was verified at approval. Otherwise contact a school administrator.</p>}
+        {app.status==="accepted"&&!app.intake&&<p>This earlier application requires linking an existing learner.</p>}
+        {place?.number&&<p>{place.number} · {place.room}</p>}
+        {app.status==="enrolled"&&app.intake&&admin&&!setup&&<Button variant="outline" onClick={()=>run(async()=>{
+          const {data}=await api.post(allocation+"/renew",{},config)
+          setSetup(data.setup)
+          return "Previous unused link cancelled. Deliver the new link privately."
+        })}>Renew pending guardian link</Button>}
+      </> },
+    ]}/>
+        {setup&&<label className="block rounded-lg bg-muted p-3">Private guardian setup link · expires in 24 hours. Copy now and deliver only to the verified guardian.
       <Input readOnly value={setup} onClick={e=>e.currentTarget.select()}/></label>}
     {error&&<p role="alert" className="text-destructive">{error}</p>}
   </fieldset>

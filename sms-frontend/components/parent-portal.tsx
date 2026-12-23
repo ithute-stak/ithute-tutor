@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 import Link from "next/link"
 import {ArrowUpRight, RefreshCw} from "lucide-react"
@@ -43,18 +44,22 @@ function StatementView({child}:{child:Active}){
       <div>Outstanding balance<p className="text-xl font-bold">{money(currency,statement.balance)}</p></div>
       <SchoolDownload url={"/portal/family/"+child.student_id+"/statement.pdf"} filename="fee-statement" label="Download statement (PDF)"/>
     </div>
-    <h3 className="font-semibold">Invoices</h3>
-    {!statement.invoices.length&&<p className={muted}>No invoices issued.</p>}
-    {statement.invoices.map(i=><article className="my-3 rounded-xl border p-4" key={i.number}>
-      <strong>{i.number} · {i.description||"School fees"}</strong>
-      <p className={muted}>{i.year} · Due {date(i.due)} · {i.status}</p>
-      <div className="mt-3 grid gap-2 text-sm sm:grid-cols-3">
-        {([["Billed",i.billed],["Paid",i.paid],["Balance",i.balance]]).map(([key,value])=><p key={key}>{key} <b>{money(currency,value)}</b></p>)}
-      </div>
-    </article>)}
-    <h3 className="mt-5 font-semibold">Payments received</h3>
-    {!statement.payments.length&&<p className={muted}>No payments recorded.</p>}
-    {statement.payments.map(p=><div key={p.number} className={row}><span>{p.number} · {date(p.date)}</span><strong>{money(currency,p.amount)}</strong></div>)}
+    <TaskViews key={child.student_id} label="Fee statement tasks" tasks={[
+      { label: "Invoices", icon: "document", content: <>
+        {!statement.invoices.length&&<p className={muted}>No invoices issued.</p>}
+        {statement.invoices.map(i=><article className="my-3 rounded-xl border p-4" key={i.number}>
+          <strong>{i.number} · {i.description||"School fees"}</strong>
+          <p className={muted}>{i.year} · Due {date(i.due)} · {i.status}</p>
+          <div className="mt-3 grid gap-2 text-sm sm:grid-cols-3">
+            {([["Billed",i.billed],["Paid",i.paid],["Balance",i.balance]]).map(([key,value])=><p key={key}>{key} <b>{money(currency,value)}</b></p>)}
+          </div>
+        </article>)}
+      </> },
+      { label: "Payments received", icon: "list", content: <>
+        {!statement.payments.length&&<p className={muted}>No payments recorded.</p>}
+        {statement.payments.map(p=><div key={p.number} className={row}><span>{p.number} · {date(p.date)}</span><strong>{money(currency,p.amount)}</strong></div>)}
+      </> },
+    ]}/>
   </>
 }
 
@@ -65,24 +70,29 @@ export function AcademicView({child,tab}:{child:AcademicRecords,tab:string}){
     {!child.attendance_days.length&&<p className={muted}>No attendance recorded yet.</p>}
     {child.attendance_days.map(d=><div key={d.date} className={row}>{date(d.date)}<strong className="capitalize">{d.status}</strong></div>)}
   </>
-  if(tab==="results")return <>
-    {child.reports.map(t=><section key={t.id} className="my-4 space-y-3 rounded-xl border bg-muted/30 p-4">
-      <div className="flex flex-wrap justify-between gap-2">
-        <strong>{t.name} · {t.start.slice(0,4)}</strong>
-        <strong>Term average · {t.average==null?"Incomplete":t.average+"%"} {t.grade}</strong>
-      </div>
-      {t.subjects.map(s=><div className="flex justify-between gap-2" key={s.subject_id}>
-        <span>{s.subject}</span><b>{s.percentage==null?"Incomplete":s.percentage+"%"} {s.grade}</b>
-      </div>)}
-      {t.available===false?<p className={muted}>Report awaiting publication</p>:<SchoolDownload
-      url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id}
-      label={(t.publication?"Download ":"")+t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>}
-      {t.publication&&<ParentReport key={child.student_id+t.publication} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
-    </section>)}
-    {!child.results.length&&<p className={muted}>No published results yet.</p>}
-    {child.results.map(r=><div className={row} key={r.id}><div><strong>{r.subject} · {r.title}</strong><p className={muted}>{r.term} · {date(r.date)}</p></div>
-      <b>{r.excused?"Excused":r.absent?"Absent":r.score==null?"Pending":r.score+" / "+r.maximum}</b></div>)}
-  </>
+  if(tab==="results")return <TaskViews key={child.student_id} label="Result tasks" tasks={[
+    { label: "Report cards", icon: "document", content: <>
+      {!child.reports.length&&<p>No report cards yet.</p>}
+      {child.reports.map(t=><section key={t.id} className="my-4 space-y-3 rounded-xl border bg-muted/30 p-4">
+        <div className="flex flex-wrap justify-between gap-2">
+          <strong>{t.name} · {t.start.slice(0,4)}</strong>
+          <strong>Term average · {t.average==null?"Incomplete":t.average+"%"} {t.grade}</strong>
+        </div>
+        {t.subjects.map(s=><div className="flex justify-between gap-2" key={s.subject_id}>
+          <span>{s.subject}</span><b>{s.percentage==null?"Incomplete":s.percentage+"%"} {s.grade}</b>
+        </div>)}
+        {t.available===false?<p className={muted}>Report awaiting publication</p>:<SchoolDownload
+        url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id}
+        label={(t.publication?"Download ":"")+t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>}
+        {t.publication&&<ParentReport key={child.student_id+t.publication} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
+      </section>)}
+    </> },
+    { label: "Assessment results", icon: "review", content: <>
+      {!child.results.length&&<p className={muted}>No published results yet.</p>}
+      {child.results.map(r=><div className={row} key={r.id}><div><strong>{r.subject} · {r.title}</strong><p className={muted}>{r.term} · {date(r.date)}</p></div>
+        <b>{r.excused?"Excused":r.absent?"Absent":r.score==null?"Pending":r.score+" / "+r.maximum}</b></div>)}
+    </> },
+  ]}/>
   if(tab==="timetable")return <>
     {!child.schedule.length&&<p className={muted}>No timetable available for the current term.</p>}
     {Array.from(new Set(child.schedule.map(s=>s.day))).map(day=><div key={day}>
@@ -96,13 +106,20 @@ export function AcademicView({child,tab}:{child:AcademicRecords,tab:string}){
 function Records({child,tab}:{child:Active,tab:string}){
   if(tab==="fees")return <StatementView child={child}/>
   if(tab!=="classwork")return <AcademicView child={child} tab={tab}/>
-  return <div className="space-y-3">
-    <Plans plans={child.study_plans}/>
-    {!child.assignments.length&&!child.lessons.length&&<p className={muted}>No published classwork yet.</p>}
-    {child.lessons.map(l=><details key={l.id}><summary className="cursor-pointer font-semibold">{l.title}</summary><p>{l.summary}</p><p className="whitespace-pre-line">{l.body}</p></details>)}
-    {child.assignments.map(a=><article key={a.id} className="border-t pt-3"><strong>{a.title}</strong>{a.due_at&&<p className={muted}>Due {date(a.due_at)}</p>}<p>{a.instructions}</p>
-      {child.submissions.filter(s=>s.assignment_id===a.id).slice(0,1).map(s=><p key={s.assignment_id}>{s.status} {s.score} {s.feedback}</p>)}</article>)}
-  </div>
+  return <TaskViews key={child.student_id} label="Classwork tasks" tasks={[
+    { label: "Lessons", icon: "list", content: <>
+      {!child.lessons.length&&<p>No lessons yet.</p>}
+      {child.lessons.map(l=><details key={l.id}><summary className="cursor-pointer font-semibold">{l.title}</summary><p>{l.summary}</p><p className="whitespace-pre-line">{l.body}</p></details>)}
+    </> },
+    { label: "Assignments", icon: "review", content: <>
+      {!child.assignments.length&&<p>No assignments yet.</p>}
+      {child.assignments.map(a=><article key={a.id} className="border-t pt-3"><strong>{a.title}</strong>{a.due_at&&<p className={muted}>Due {date(a.due_at)}</p>}<p>{a.instructions}</p>
+        {child.submissions.filter(s=>s.assignment_id===a.id).slice(0,1).map(s=><p key={s.assignment_id}>{s.status} {s.score} {s.feedback}</p>)}</article>)}
+    </> },
+    { label: "Study plans", icon: "calendar", available: Boolean(child.study_plans?.length), content: <>
+      <Plans plans={child.study_plans}/>
+    </> },
+  ]}/>
 }
 
 export function ParentPortal({id,school}:{id:string,school:string}){
@@ -137,10 +154,10 @@ export function ParentPortal({id,school}:{id:string,school:string}){
           {children.length>1&&<select aria-label="Choose learner" value={profile.student_id} onChange={e=>select(e.target.value)}
             className="max-w-full rounded-lg border bg-background p-3">{children.map(c=><option key={c.student_id} value={c.student_id}>{c.name} · {c.year}</option>)}</select>}
         </div>
-        <dl className="mt-5 grid grid-cols-2 gap-4 border-t pt-4 lg:grid-cols-4">
+        {(tab==="profile"||!active)&&<dl className="mt-5 grid grid-cols-2 gap-4 border-t pt-4 lg:grid-cols-4">
           {[["Admission number",profile.admission_number],["Grade",profile.grade?.replace(/^Grade-/,"Grade ")],["Class",profile.classroom],["Academic year",profile.year]].map(([key,value])=>
             <div key={key}><dt className={muted}>{key}</dt><dd className="font-semibold">{value||"Not assigned"}</dd></div>)}
-        </dl>
+        </dl>}
         {!active&&<p className="mt-4 rounded-xl bg-secondary p-3">Enrolment starts on {date(profile.start)}. Academic records will appear once the place becomes active.</p>}
       </section>}
       {tab!=="notices"&&!profile&&<p>No learners linked to this school account. Contact the school office.</p>}

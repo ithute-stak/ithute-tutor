@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useState,type FormEvent} from "react"
 import type {AvailableQuiz,QuizAttempt,QuizDefinition} from "@/api/quiz"
 import api from "@/lib/axios-setup"
@@ -62,5 +63,8 @@ function Quiz({id,item,refresh}:{id:string,item:AvailableQuiz,refresh:()=>void})
 export function StudentQuizzes({id,refresh}:{id:string,refresh:()=>void}){
   const list=useList<AvailableQuiz>(id,"/api/quiz/available")
   if(!list.rows)return <Load {...list}/>
-  return list.rows.length?list.rows.map(item=><Quiz key={item.id} id={id} item={item} refresh={refresh}/>):<p className={panel}>No online quizzes are open for your class.</p>
+  return list.rows.length?<TaskViews label="Choose quiz" tasks={list.rows.map((item,index)=>({
+      key:item.id, label:(index+1)+". "+item.title, icon:"review",
+      content:<Quiz id={id} item={item} refresh={refresh}/>
+    }))}/>:<p className={panel}>No online quizzes are open for your class.</p>
 }

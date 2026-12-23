@@ -125,6 +125,7 @@ function CalendarEditor({school,name,manage}:{school:string,name:string,manage:b
           <Button type="button" variant="ghost" onClick={()=>setEditing(false)}>Cancel</Button></div>
       </fieldset>
     </form>}
+    {!editing&&<>
     {calendar?.years.map(y=><div className="space-y-2 border-t pt-4" key={y.id}>
       <h3 className="font-semibold">{y.name} {y.is_closed?"· Closed":y.is_current?"· Current":""}</h3>
       <p className="text-sm text-muted-foreground">{y.start_date} – {y.end_date}</p>
@@ -137,6 +138,7 @@ function CalendarEditor({school,name,manage}:{school:string,name:string,manage:b
         {holidays.map(h=><p key={h.start} className="text-sm">{h.name} · {h.start}{h.start!==h.end && " – "+h.end}</p>)}
       </section>}
     <Link className="inline-block text-sm font-medium text-primary underline" href="/dashboard/academics">View academic periods and manage activation</Link>
+    </>}
   </section>
 }
 

@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import axios from "axios"
@@ -132,28 +133,38 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
       {selected ? <section className="space-y-5 rounded-xl border p-6">
         <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{selected.name}</h2>
           <Button variant="outline" disabled={busy} onClick={() => select(undefined)}>Back to list</Button></div>
-        {platform && selected.review && <PlatformReview key={selected.id} id={selected.id} review={selected.review} active={selected.active} reload={reload}/>}
-        {platform && <h3 className="font-semibold">School access</h3>}
-        <div className="flex flex-wrap items-center gap-6">
-          <label className="flex items-center gap-2"><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)}/> Active</label>
-          {!platform &&
-          <label>School role <select className="rounded-lg border bg-background p-2 capitalize" value={role} onChange={e => setRole(e.target.value)}>
-            {data.roles.map(r => <option key={r} value={r}>{label(r)}</option>)}</select></label>}
-        </div>
-        {!active && selected.active && <p className="text-sm text-amber-700">{platform ? "Everyone at this school will lose workspace access." : "This person will lose access to this school."}</p>}
-        <label className="block text-sm font-medium">Reason for the change
-          <Input className="mt-2" maxLength={400} value={reason} onChange={e => setReason(e.target.value)}/></label>
-        <Button disabled={busy || !changed || reason.trim().length < 3} onClick={save}>{busy ? "Saving…" : "Confirm change"}</Button>
-        {platform && <ServicesPanel key={selected.id} id={selected.id} platform/>}
-        <h3 className="border-t pt-5 font-semibold">Recent changes</h3>
-        {!history.length && <p className="text-sm text-muted-foreground">No recent changes recorded.</p>}
-        {history.map((change, i) => <div className="text-sm" key={i}>
-          {change.details.single_admin_approval && <strong>Single-administrator self-approval</strong>}
-          <p>{change.action.startsWith("registration.") && label(change.action.replace(".", " ")) + " · "}{change.details.reason ?? change.action} {change.details.role && " · " + label(change.details.role)}
-            {change.details.active !== undefined && (change.details.active ? " · Active" : " · Suspended")}
-            {change.details.verified !== undefined && (change.details.verified ? " · Verified" : " · Unverified")}</p>
-          <p className="break-all text-xs text-muted-foreground">{new Date(change.created_at).toLocaleString()} · {change.actor_id}</p>
-        </div>)}
+        <TaskViews key={selected.id} label="Administration tasks" tasks={[
+          { label: "Registration", icon: "review", available: Boolean(platform && selected.review), content: <>
+            {platform && selected.review && <PlatformReview key={selected.id} id={selected.id} review={selected.review} active={selected.active} reload={reload}/>}
+          </> },
+          { label: "Access", icon: "settings", content: <>
+            {platform && <h3 className="font-semibold">School access</h3>}
+            <div className="flex flex-wrap items-center gap-6">
+              <label className="flex items-center gap-2"><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)}/> Active</label>
+              {!platform &&
+              <label>School role <select className="rounded-lg border bg-background p-2 capitalize" value={role} onChange={e => setRole(e.target.value)}>
+                {data.roles.map(r => <option key={r} value={r}>{label(r)}</option>)}</select></label>}
+            </div>
+            {!active && selected.active && <p className="text-sm text-amber-700">{platform ? "Everyone at this school will lose workspace access." : "This person will lose access to this school."}</p>}
+            <label className="block text-sm font-medium">Reason for the change
+              <Input className="mt-2" maxLength={400} value={reason} onChange={e => setReason(e.target.value)}/></label>
+            <Button disabled={busy || !changed || reason.trim().length < 3} onClick={save}>{busy ? "Saving…" : "Confirm change"}</Button>
+          </> },
+          { label: "Services", icon: "list", available: Boolean(platform), content: <>
+            {platform && <ServicesPanel key={selected.id} id={selected.id} platform/>}
+          </> },
+          { label: "History", icon: "calendar", content: <>
+            <h3 className="border-t pt-5 font-semibold">Recent changes</h3>
+            {!history.length && <p className="text-sm text-muted-foreground">No recent changes recorded.</p>}
+            {history.map((change, i) => <div className="text-sm" key={i}>
+              {change.details.single_admin_approval && <strong>Single-administrator self-approval</strong>}
+              <p>{change.action.startsWith("registration.") && label(change.action.replace(".", " ")) + " · "}{change.details.reason ?? change.action} {change.details.role && " · " + label(change.details.role)}
+                {change.details.active !== undefined && (change.details.active ? " · Active" : " · Suspended")}
+                {change.details.verified !== undefined && (change.details.verified ? " · Verified" : " · Unverified")}</p>
+              <p className="break-all text-xs text-muted-foreground">{new Date(change.created_at).toLocaleString()} · {change.actor_id}</p>
+            </div>)}
+          </> },
+        ]}/>
       </section> : <>
         {platform && <div className="flex flex-wrap gap-3">
           <Button variant={pendingOnly ? "default" : "outline"} aria-pressed={pendingOnly} onClick={()=>setPendingOnly(!pendingOnly)}>Pending review ({rows.filter(r=>r.review?.status==="pending").length})</Button>

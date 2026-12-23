@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useEffect, useState} from "react"
 import Link from "next/link"
 import {ArrowRight, CheckCircle2, GraduationCap} from "lucide-react"
@@ -67,16 +68,22 @@ function Planner({school,name}:{school:string,name:string}){
       <Link href="/dashboard/setup">Classes</Link>
       <Link href="/dashboard/results">Results</Link>
     </nav>
-    {done?<section className={panel} role="status">
-      <h2 className="flex items-center gap-2 font-semibold"><CheckCircle2/>Rollover complete</h2>
-      <p>{done.year} closed. {done.next_year} is now active.</p><p>{summary(done.counts)}</p>
-      <div><Register id={done.id}/></div>
-      <Button onClick={()=>window.location.assign("/dashboard")}>Return to dashboard</Button>
-    </section>:year?<Decisions year={year} saved={saved} finish={setDone}/>:!error && <p>Loading placements…</p>}
-    {history.some(h=>h.action==="year_end.complete") && <section className={panel}>
-      <h2 className="font-semibold">Completed rollovers</h2>
-      {history.filter(h=>h.action==="year_end.complete").map(h=><div className="flex flex-wrap items-center justify-between gap-3" key={h.id}><p>{h.year} → {h.next_year} · {summary(h.counts)} · {h.created_at.slice(0,10)}</p><Register id={h.id}/></div>)}
-    </section>}
+    <TaskViews label="Year-end tasks" tasks={[
+      { label: "Rollover", icon: "calendar", content: <>
+        {done?<section className={panel} role="status">
+          <h2 className="flex items-center gap-2 font-semibold"><CheckCircle2/>Rollover complete</h2>
+          <p>{done.year} closed. {done.next_year} is now active.</p><p>{summary(done.counts)}</p>
+          <div><Register id={done.id}/></div>
+          <Button onClick={()=>window.location.assign("/dashboard")}>Return to dashboard</Button>
+        </section>:year?<Decisions year={year} saved={saved} finish={setDone}/>:!error && <p>Loading placements…</p>}
+      </> },
+      { label: "Completed rollovers", icon: "list", available: Boolean(history.some(h=>h.action==="year_end.complete")), content: <>
+        {history.some(h=>h.action==="year_end.complete") && <section className={panel}>
+          <h2 className="font-semibold">Completed rollovers</h2>
+          {history.filter(h=>h.action==="year_end.complete").map(h=><div className="flex flex-wrap items-center justify-between gap-3" key={h.id}><p>{h.year} → {h.next_year} · {summary(h.counts)} · {h.created_at.slice(0,10)}</p><Register id={h.id}/></div>)}
+        </section>}
+      </> },
+    ]}/>
   </main>
 }
 

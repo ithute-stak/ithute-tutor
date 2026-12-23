@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { useEffect, useState, type FormEvent } from "react"
 import Link from "next/link"
 import { toast } from "sonner"
@@ -79,43 +80,55 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
         <label>Register date<Input type="date" value={day} max={today} onChange={e=>{clear();setDay(e.target.value)}}/></label>
         <p className="py-2 text-sm">{list?.length ?? "…"} learners · {room.capacity} seats</p>
       </div>
-      {manager && <details key={room.id+"-"+room.capacity} className="space-y-4 rounded-xl border p-4">
-        <summary className="cursor-pointer font-medium">Manage this class</summary>
-        <form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault()
-          void save("/api/school-classes/"+room.link+"/capacity?capacity="+new FormData(e.currentTarget).get("capacity"),null,"patch")}}>
-          <label>Seats<Input name="capacity" type="number" required min={1} defaultValue={room.capacity}/></label>
-          <Button variant="outline">Update capacity</Button>
-        </form>
-        {role!=="registrar" && (data.year ? <form className="flex flex-wrap items-center gap-3" onSubmit={assign}>
-          <select className={selectStyle} name="teacher" aria-label="Teacher" required><option value="">Teacher</option>{options(data.teachers)}</select>
-          <select className={selectStyle} name="subject" aria-label="Subject" required><option value="">Subject</option>{options(data.subjects.filter(s=>s.grade===room.grade))}</select>
-          <Button>Assign for current year</Button>
-        </form> : <Link href="/dashboard/academics">Set an academic year to assign teachers</Link>)}
-      </details>}
-      {!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No learners enrolled on this date.</p> :
-        <div className="divide-y rounded-xl border">
-          {list.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
-            <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
-            {(row.status||!row.current) ? <span className="capitalize">{row.status||"Historical · unmarked"}</span> :
-              <select aria-label={"Attendance for "+row.name} className={selectStyle} value={marks[row.id]||""}
-                onChange={e=>setMarks({...marks,[row.id]:e.target.value})}>
-                <option value="">Unmarked</option>{["present","absent","late","excused"].map(s=><option key={s}>{s}</option>)}</select>}
-            {manager && row.current && day===today && !row.status && data.rooms.length>1 && <form className="flex flex-wrap gap-2" onSubmit={e=>{
-              e.preventDefault()
-              const destination=new FormData(e.currentTarget).get("destination")
-              if(window.confirm("Move "+row.name+" to "+data.rooms.find(r=>r.id===destination)?.name+" today?"))
-                void save(base+"/"+roomId+"/move",{destination,enrollment:row.enrollment})
-            }}>
-              <select aria-label={"Destination for "+row.name} name="destination" required className={selectStyle}>
-                <option value="">Move to…</option>{options(data.rooms.filter(r=>r.id!==roomId))}</select>
-              <Button variant="outline">Move</Button>
-            </form>}
+      <TaskViews key={room.id+"-"+room.capacity} label="Class tasks" tasks={[
+        { label: "Attendance", icon: "calendar", content: <>
+          {!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No learners enrolled on this date.</p> :
+            <div className="divide-y rounded-xl border">
+              {list.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
+                <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
+                {(row.status||!row.current) ? <span className="capitalize">{row.status||"Historical · unmarked"}</span> :
+                  <select aria-label={"Attendance for "+row.name} className={selectStyle} value={marks[row.id]||""}
+                    onChange={e=>setMarks({...marks,[row.id]:e.target.value})}>
+                    <option value="">Unmarked</option>{["present","absent","late","excused"].map(s=><option key={s}>{s}</option>)}</select>}
           </div>)}
-        </div>}
-      {!!pending.length && <div className="flex flex-wrap gap-3">
-        <Button variant="outline" onClick={()=>setMarks(Object.fromEntries(pending.map(r=>[r.id,marks[r.id]||"present"])))}>Mark remaining present</Button>
-        <Button disabled={pending.some(r=>!marks[r.id])} onClick={()=>save(base+"/"+roomId+"/attendance",{day,marks})}>Save attendance</Button>
-      </div>}
+            </div>}
+          {!!pending.length && <div className="flex flex-wrap gap-3">
+            <Button variant="outline" onClick={()=>setMarks(Object.fromEntries(pending.map(r=>[r.id,marks[r.id]||"present"])))}>Mark remaining present</Button>
+            <Button disabled={pending.some(r=>!marks[r.id])} onClick={()=>save(base+"/"+roomId+"/attendance",{day,marks})}>Save attendance</Button>
+          </div>}
+        </> },
+        { label: "Move learners", icon: "people", available: Boolean(manager && day===today && data.rooms.length>1 && pending.length), content: <>
+          <div className="divide-y rounded-xl border">
+          {pending.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
+          <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
+          {manager && row.current && day===today && !row.status && data.rooms.length>1 && <form className="flex flex-wrap gap-2" onSubmit={e=>{
+            e.preventDefault()
+            const destination=new FormData(e.currentTarget).get("destination")
+            if(window.confirm("Move "+row.name+" to "+data.rooms.find(r=>r.id===destination)?.name+" today?"))
+              void save(base+"/"+roomId+"/move",{destination,enrollment:row.enrollment})
+          }}>
+            <select aria-label={"Destination for "+row.name} name="destination" required className={selectStyle}>
+              <option value="">Move to…</option>{options(data.rooms.filter(r=>r.id!==roomId))}</select>
+            <Button variant="outline">Move</Button>
+          </form>}
+          </div>)}
+          </div>
+        </> },
+        { label: "Capacity", icon: "settings", available: Boolean(manager), content: <>
+          <form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault()
+            void save("/api/school-classes/"+room.link+"/capacity?capacity="+new FormData(e.currentTarget).get("capacity"),null,"patch")}}>
+            <label>Seats<Input name="capacity" type="number" required min={1} defaultValue={room.capacity}/></label>
+            <Button variant="outline">Update capacity</Button>
+          </form>
+        </> },
+        { label: "Assign teacher", icon: "add", available: Boolean(manager && role!=="registrar"), content: <>
+          {role!=="registrar" && (data.year ? <form className="flex flex-wrap items-center gap-3" onSubmit={assign}>
+            <select className={selectStyle} name="teacher" aria-label="Teacher" required><option value="">Teacher</option>{options(data.teachers)}</select>
+            <select className={selectStyle} name="subject" aria-label="Subject" required><option value="">Subject</option>{options(data.subjects.filter(s=>s.grade===room.grade))}</select>
+            <Button>Assign for current year</Button>
+          </form> : <Link href="/dashboard/academics">Set an academic year to assign teachers</Link>)}
+        </> },
+      ]}/>
     </>}
   </fieldset>
 }
