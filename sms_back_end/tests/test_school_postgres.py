@@ -1795,10 +1795,19 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
             assert len(scheduled["scheduled"])==2 and not scheduled["children"]
             assert all(item["classroom"]=="North" and item["admission_number"].startswith("2027")
                        for item in scheduled["scheduled"])
+            account = SchoolContext(sid, "student", entry.student_id)
+            preview = my_portal(db, account)
+            assert preview["status"] == "scheduled" and preview["classroom"] == "North"
+            assert preview["start"] == entry.start_date and preview["student_id"] == entry.student_id
+            assert preview["admission_number"].startswith("2027")
+            assert set(preview) == {"portal", "status", "student_id", "name", "admission_number",
+                                    "grade", "classroom", "year", "start"}
             assert intake_calendar.activate_due(db,sid)==0
             assert db.query(StudentEnrollment).filter_by(status="scheduled").count()==2
             clock[0]=date(2027,1,1)
             assert intake_calendar.activate_due(db,sid)==2
+            active = my_portal(db, account)
+            assert "assignments" in active and active["admission_number"] == preview["admission_number"]
             assert intake_calendar.activate_due(db,sid)==0
             db.flush()
         assert db.query(ParentStudent).filter_by(school_id=sid).count()==2
