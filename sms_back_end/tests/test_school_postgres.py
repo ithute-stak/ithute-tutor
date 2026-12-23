@@ -2353,11 +2353,19 @@ def exercise_activity(db,ctx,room,term,uid,learner):
     parent = SchoolContext(sid,"guardian",guardian)
     def activity():
         return class_exports.summary(room,term,Response(),db,ctx)["activity"][0]
+    from routes.report_monitor import monitor
+    def dashboard():
+        response = Response()
+        data = monitor(response,db,ctx)
+        assert "no-store" in response.headers["Cache-Control"]
+        return next(x for x in data["rows"] if x["student_id"]==uid and x["guardian"]==guardian)
     initial = activity()
+    assert dashboard()["status"]=="off"
     assert initial["eligible"] and not initial["downloaded"]
     selection = track.Selection(keys=[initial["key"]])
     assert track.remind(room,term,selection,db,ctx)["queued"]==1
     assert track.remind(room,term,selection,db,ctx)["queued"]==0
+    assert dashboard()["status"]=="manual" and dashboard()["next_at"]
     box = []
     assert deliver_reminder(db,sid,box.append)
     assert box[0]["To"]==email and not list(box[0].iter_attachments())
@@ -2371,6 +2379,10 @@ def exercise_activity(db,ctx,room,term,uid,learner):
         track.confirm(uid,term,receipt,db,learner)
     track.confirm(uid,term,receipt,db,parent)
     assert activity()["confirmed"]
+    tracked = dashboard()
+    assert tracked["confirmed"] and tracked["downloaded"] and tracked["opened"]
+    assert tracked["status"]=="seen" and not tracked["next_at"]
+    assert [e["status"] for e in tracked["history"]]==["queued","sent"]
     db.execute(text("UPDATE tutor_report_review SET published_at=clock_timestamp()+interval '1 second' WHERE student_id=:uid AND term_id=:term"),dict(uid=uid,term=term))
     db.commit()
     with pytest.raises(HTTPException,match="changed"):
@@ -2396,6 +2408,10 @@ def exercise_activity(db,ctx,room,term,uid,learner):
                 WHERE student_id=:uid AND term_id=:term"""),dict(uid=uid,term=term,days=days))
         db.commit()
     age(1)
+    from datetime import timedelta
+    tracked = dashboard()
+    assert tracked["status"]=="automatic" and tracked["next_at"]==tracked["published_at"]+timedelta(days=2)
+    assert not tracked["history"]
     assert not deliver_automatic(db,sid,box.append)
     age(2)
     assert deliver_automatic(db,sid,box.append)
@@ -2410,6 +2426,8 @@ def exercise_activity(db,ctx,room,term,uid,learner):
     since(4)
     assert deliver_automatic(db,sid,box.append)
     assert activity()["automatic_count"]==2
+    assert dashboard()["status"]=="exhausted" and dashboard()["next_at"] is None
+    assert [e["attempt"] for e in dashboard()["history"]]==[1,2]
     since(8)
     assert not deliver_automatic(db,sid,box.append)
     schedule = rr.save_style(schedule.model_copy(update={"max_reminders":3}),db,ctx)
@@ -2417,6 +2435,7 @@ def exercise_activity(db,ctx,room,term,uid,learner):
         raise RuntimeError("test relay offline")
     with pytest.raises(RuntimeError,match="offline"):
         deliver_automatic(db,sid,offline)
+    assert dashboard()["history"][-1]["status"]=="failed"
     assert activity()["automatic_state"]=="failed" and activity()["automatic_count"]==3
     schedule = rr.save_style(schedule.model_copy(update={"automatic":False}),db,ctx)
     assert not db.scalar(text("SELECT auto_address FROM tutor_report_activity WHERE student_id=:uid"),dict(uid=uid))
