@@ -60,9 +60,9 @@ export function TeacherPortal({id,school}:{id:string,school:string}){
     tab==="notices"?<><h2 className="text-xl font-bold">Announcements</h2>
       {home.notices?.length?<Notices id={id} manage={false} items={home.notices} refresh={refresh}/>:<p className={panel}>No announcements yet.</p>}</>:
     tab==="classes"?<>
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-3 gap-2 sm:gap-3">
         {[[new Set(courses.map(c=>c.class_id)).size,"Classes"],[new Set(courses.map(c=>c.subject_id)).size,"Subjects"],[home.pending_marking.length,"To grade"]].map(([n,label])=>
-          <div className="rounded-2xl border bg-card p-4" key={label}><strong className="text-2xl">{n}</strong><p className={muted}>{label}</p></div>)}
+          <div className="rounded-2xl border bg-card p-2 sm:p-4" key={label}><strong className="text-2xl">{n}</strong><p className={muted}>{label}</p></div>)}
       </div>
       <h2 className="text-xl font-bold">Classes &amp; subjects</h2>
       {!courses.length&&missing}

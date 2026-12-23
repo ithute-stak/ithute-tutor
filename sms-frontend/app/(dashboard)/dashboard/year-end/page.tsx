@@ -42,13 +42,20 @@ function Planner({school,name}:{school:string,name:string}){
   const [year,setYear]=useState<Year>()
   const [history,setHistory]=useState<Entry[]>([])
   const [error,setError]=useState("")
+  const [needsCalendar,setNeedsCalendar]=useState(false)
   const [done,setDone]=useState<Entry>()
   useEffect(()=>{
     const controller=new AbortController()
     const options={headers:{"X-School-ID":school},signal:controller.signal}
     api.get<Year>(url,options).then(({data})=>{
       if(!controller.signal.aborted && data.school_id===school)setYear(data)
-    }).catch(e=>{if(!controller.signal.aborted)setError(failure(e))})
+    }).catch(e=>{
+      if(controller.signal.aborted)return
+      const message=failure(e)
+      if(e.response?.status===409 && message==="Save the next academic year and its terms for later in Calendar.")
+        setNeedsCalendar(true)
+      else setError(message)
+    })
     api.get<Entry[]>(url+"/history",options).then(({data})=>{
       if(!controller.signal.aborted)setHistory(data)
     }).catch(()=>{if(!controller.signal.aborted)setError("Could not load rollover history. Refresh to try again.")})
@@ -75,6 +82,10 @@ function Planner({school,name}:{school:string,name:string}){
           <p>{done.year} closed. {done.next_year} is now active.</p><p>{summary(done.counts)}</p>
           <div><Register id={done.id}/></div>
           <Button onClick={()=>window.location.assign("/dashboard")}>Return to dashboard</Button>
+        </section>:needsCalendar?<section className={panel}>
+          <h2 className="font-semibold">Next academic year needed</h2>
+          <p>Save the next academic year and its terms before planning class placements.</p>
+          <Link className="font-medium text-primary underline" href="/dashboard/settings#calendar">Configure next year</Link>
         </section>:year?<Decisions year={year} saved={saved} finish={setDone}/>:!error && <p>Loading placements…</p>}
       </> },
       { label: "Completed rollovers", icon: "list", available: Boolean(history.some(h=>h.action==="year_end.complete")), content: <>

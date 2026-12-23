@@ -6,9 +6,9 @@ export const SCHOOL_FEE_CONFIGURATION_API =
     `${public_api_url}/school-fee-configurations`
 
 export const SCHOOL_FEE_CONFIGURATION_ENDPOINTS = {
-    LIST: `${SCHOOL_FEE_CONFIGURATION_API}`,
+    LIST: `${SCHOOL_FEE_CONFIGURATION_API}/`,
 
-    CREATE: `${SCHOOL_FEE_CONFIGURATION_API}`,
+    CREATE: `${SCHOOL_FEE_CONFIGURATION_API}/`,
 
     READ: (id: string) =>
         `${SCHOOL_FEE_CONFIGURATION_API}/${id}`,
