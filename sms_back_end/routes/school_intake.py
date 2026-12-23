@@ -458,6 +458,20 @@ def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolCo
     return {"setup":settings.TUTOR_FRONTEND_URL.rstrip("/")+"/login#invite="+token}
 
 
+def issue_letter(db, app):
+    from utils.admission_letter import render_letter
+
+    school = db.get(School, app.school_id)
+    grade = db.get(Grade, app.desired_grade_id)
+    year = app.intake.get("academic_year") or _application_year(db, app).name
+    pdf = render_letter(school, app, grade.name, year, school_today(db, app.school_id))
+    # The AFTER trigger has already inserted this decision within our transaction.
+    db.execute(text("""UPDATE admission_mail SET letter_pdf=:pdf
+        WHERE id=(SELECT max(id) FROM admission_mail WHERE school_id=:sid
+                  AND application_id=:ref AND status='accepted') AND letter_pdf IS NULL
+        RETURNING id"""), dict(sid=app.school_id, ref=app.id, pdf=pdf)).scalar_one()
+
+
 class Tracking(Fields):
     reference: UUID
     email: EmailStr
@@ -469,16 +483,41 @@ def track(request: Request, response: Response, school_id: UUID, payload: Tracki
           db: Session = Depends(get_db)):
     from utils.admission_mail import STATES
 
+    row = _tracked_application(db, school_id, payload)
+    response.headers["Cache-Control"] = "no-store"
+    label, detail = STATES[row.status]
+    return dict(school=row.name, status=row.status, label=label, detail=detail,
+                letter_available=row.available)
+
+
+def _tracked_application(db, school_id, payload, *, download=False):
+    from utils.admission_mail import STATES
+
     # Closing this year's intake must not lock existing families out.
     headers = {"Cache-Control": "no-store"}
     bind_school(db, school_id)
-    row = db.execute(text("""
-        SELECT s.name, a.status FROM admission_applications a JOIN schools s ON a.school_id=s.id
+    projection = "m.letter_pdf" if download else "m.letter_pdf IS NOT NULL AS available"
+    row = db.execute(text(f"""
+        SELECT s.name, a.status, {projection} FROM admission_applications a JOIN schools s ON a.school_id=s.id
+        LEFT JOIN LATERAL (
+            SELECT letter_pdf FROM admission_mail WHERE school_id=a.school_id AND application_id=a.id
+              AND status='accepted' ORDER BY id DESC LIMIT 1
+        ) m ON a.status IN ('accepted','enrolled')
         WHERE s.id=:sid AND s.is_active AND s.is_registered AND a.id=:ref
           AND lower(a.guardian_email)=:email AND a.intake->>'consent'='true'
     """), {"sid": school_id, "ref": payload.reference, "email": payload.email.lower()}).first()
     if not row or row.status not in STATES:
         raise HTTPException(404, "Check the school, reference and guardian email address.", headers=headers)
-    response.headers.update(headers)
-    label, detail = STATES[row.status]
-    return dict(school=row.name, status=row.status, label=label, detail=detail)
+    return row
+
+
+@router.post("/public/{school_id}/letter")
+@limiter.limit("10/minute")
+def download_letter(request: Request, school_id: UUID, payload: Tracking, db: Session = Depends(get_db)):
+    row = _tracked_application(db, school_id, payload, download=True)
+    if not row.letter_pdf:
+        raise HTTPException(404, "No current admission letter.", headers={"Cache-Control": "no-store"})
+    return Response(bytes(row.letter_pdf), media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="admission-{payload.reference}.pdf"',
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })

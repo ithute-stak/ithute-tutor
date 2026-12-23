@@ -1574,7 +1574,10 @@ def test_school_intake_journey(workspace, monkeypatch, future):
         credentials = {"reference": aid, "email": address.upper()}
         receipt = client.post(track, json=credentials)
         assert receipt.headers["cache-control"] == "no-store"
-        assert set(receipt.json()) == {"school", "status", "label", "detail"}
+        assert set(receipt.json()) == {"school", "status", "label", "detail", "letter_available"}
+        assert not receipt.json()["letter_available"]
+        letter = public + "/letter"
+        assert client.post(letter, json=credentials).status_code == 404
         assert receipt.json()["status"] == "submitted"
         fail = client.post(track, json=dict(credentials, email="other@example.org"))
         assert fail.status_code == 404
@@ -1608,6 +1611,13 @@ def test_school_intake_journey(workspace, monkeypatch, future):
         assert client.put("/admissions/intake",headers=admin,json=changed).status_code==200
         assert client.get(public).json()["year"]["name"]=="2028"
         assert approve(aid).json()["status"]=="accepted"
+        assert client.post(track, json=credentials).json()["letter_available"]
+        original = client.post(letter, json=credentials)
+        assert original.headers["content-type"] == "application/pdf"
+        assert "no-store" in original.headers["cache-control"]
+        assert original.content.startswith(b"%PDF-")
+        assert client.post(letter, json=dict(credentials,email="another@example.org")).status_code==404
+        assert client.post(f"/admissions/public/{other}/letter", json=credentials).status_code==404
         url=f"/admissions/placement/{aid}"
         confirm=dict(school_id=str(sid),verified_guardian=True)
         assert client.post(url,headers=admin,json={**confirm,"class_id":str(uuid4())}).status_code==409
@@ -1635,6 +1645,7 @@ def test_school_intake_journey(workspace, monkeypatch, future):
         fid=client.get(docs,headers=admin).json()[0]["id"]
         assert client.put(docs+"/"+fid,headers=admin,json={"status":"verified"}).is_success
         assert approve(second).json()["status"]=="waitlisted"
+        assert client.post(letter, json=dict(credentials,reference=second)).status_code==404
         db.query(SchoolClass).filter_by(school_id=sid,class_id=room_id).update({"capacity":2})
         assert approve(second).json()["status"]=="accepted"
         from utils.admission_mail import deliver_status
@@ -1652,8 +1663,16 @@ def test_school_intake_journey(workspace, monkeypatch, future):
             "Submitted", "Under review", "Accepted", "Enrolled", "Submitted", "Under review", "Waiting list", "Accepted"]
         for message in messages:
             assert message["To"] == address
-            assert f"/apply?school={sid}&track=1" in message.get_content()
-            assert "Unreadable" not in message.get_content()
+            body = message.get_body().get_content()
+            assert f"/apply?school={sid}&track=1" in body
+            assert "Unreadable" not in body
+            files = list(message.iter_attachments())
+            assert len(files) == int(message["Subject"].endswith("Accepted"))
+            assert len(message.as_bytes()) <= 512 * 1024
+        attachment = next(messages[2].iter_attachments())
+        assert attachment.get_content_type()=="application/pdf"
+        assert attachment.get_payload(decode=True)==original.content
+        assert client.post(letter,json=credentials).content==original.content
         assert aid in messages[0].get_content()
         assert client.post(track, json=credentials).json()["status"] == "enrolled"
         sibling=client.post(f"/admissions/placement/{second}",headers=admin,json=confirm)
@@ -1666,6 +1685,8 @@ def test_school_intake_journey(workspace, monkeypatch, future):
         assert client.put("/admissions/intake", headers=admin, json=dict(setup,revision=3,enabled=False)).is_success
         assert client.get(public).status_code == 404
         closed = client.post(track, json=dict(credentials, reference=third))
+        assert client.post(letter,json=dict(credentials,reference=third)).status_code==404
+        assert client.post(letter,json=credentials).content==original.content
         assert closed.json()["status"] == "rejected" and "Staff only" not in closed.text
         with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as mail_db:
             for _ in range(3):

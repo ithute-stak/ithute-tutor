@@ -180,10 +180,15 @@ def decide_application(
         target = approval(db, application)
     record(db, context.school_id, context.user_id, "admissions.decision",
            {"application":str(application.id),"from":application.status,"to":target})
+    previous = application.status
     application.status = target
     application.notes = payload.notes if payload.notes is not None else application.notes
     application.reviewed_by = context.user_id
     application.reviewed_at = datetime.now(timezone.utc)
+    if target == "accepted" and previous != target and (application.intake or {}).get("consent"):
+        from routes.school_intake import issue_letter
+        db.flush()
+        issue_letter(db, application)
     db.commit()
     db.refresh(application)
     return application
