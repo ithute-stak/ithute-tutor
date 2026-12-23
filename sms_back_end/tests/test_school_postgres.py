@@ -2024,13 +2024,14 @@ def test_school_progression_policy(workspace, monkeypatch, basis):
 
     old, new = calendar(2027, 4), calendar(2028, None)
     terms = db.query(AcademicTerm).filter_by(academic_year_id=old.id).order_by(AcademicTerm.sequence).all()
-    subjects = [Subject(name=n) for n in ("English", "Mathematics", "Sesotho", "Science", "Life Skills", "Social Studies")]
-    grades = [Grade(name=n) for n in ("Grade-R", "Grade-1", "Grade-2", "Grade-12")]
+    prefix = uuid4().hex[:10] + "-"
+    subjects = [Subject(name=prefix+n) for n in ("English", "Mathematics", "Sesotho", "Science", "Life Skills", "Social Studies")]
+    grades = [Grade(name=prefix+n) for n in ("Grade-R", "Grade-1", "Grade-2", "Grade-12")]
     db.add_all(grades + subjects)
     db.flush()
     rooms = []
     for grade in grades:
-        room = Class(name="A", grade_id=grade.id)
+        room = Class(name=prefix+"A", grade_id=grade.id)
         db.add(room)
         db.flush()
         rooms.append(room.id)
