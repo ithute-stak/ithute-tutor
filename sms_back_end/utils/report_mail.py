@@ -141,6 +141,14 @@ def reminder_message(name,address,key):
     return message
 
 
+# Shared by the delivery worker and the manager dashboard. PostgreSQL greatest
+# ignores NULL values, so the first delay applies even without an email.
+NEXT_DUE = """greatest(
+    greatest(r.published_at,m.accepted_at) + interval '24 hours'*(d.style->>'first_days')::integer,
+    greatest(a.auto_last_at,a.requested_at,a.reminded_at) + interval '24 hours'*(d.style->>'interval_days')::integer
+)"""
+
+
 def deliver_automatic(db,sid,send):
     """Claim one due parent/report. Each relay attempt consumes one scheduled slot."""
     bind_school(db,sid)
@@ -155,10 +163,7 @@ def deliver_automatic(db,sid,send):
         AND r.published IS NOT NULL AND s.is_registered AND s.is_active
         AND (m.state IS NULL OR m.state IN ('sent','link')) AND a.state IS DISTINCT FROM 'queued'
         AND a.auto_count < (d.style->>'max_reminders')::integer
-        AND greatest(r.published_at,m.accepted_at)
-            + interval '24 hours'*(d.style->>'first_days')::integer <= now()
-        AND coalesce(greatest(a.auto_last_at,a.requested_at,a.reminded_at)
-            + interval '24 hours'*(d.style->>'interval_days')::integer <= now(),true)
+        AND """ + NEXT_DUE + """ <= now()
         ORDER BY a.published_at,a.student_id,a.guardian_id LIMIT 1 FOR UPDATE OF a SKIP LOCKED"""),
         dict(sid=sid)).first()
     if not item:

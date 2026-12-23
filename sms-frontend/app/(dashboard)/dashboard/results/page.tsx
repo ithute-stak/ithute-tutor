@@ -1,5 +1,6 @@
 "use client"
 
+import Link from "next/link"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import type { Assessment, AcademicTerm, ReportCard } from "@/api/academic"
@@ -74,6 +75,7 @@ function Results({school,manager}:{school:string,manager:boolean}){
   const selected=exams.find(e=>e.id===examId)
   return <main className="mx-auto w-full max-w-5xl space-y-5 p-5 text-sm">
     <h1 className="text-2xl font-semibold">Results and report cards</h1>
+    {manager&&<Link className="font-semibold text-primary underline" href="/dashboard/report-monitor">Report monitoring</Link>}
     {error&&<p role="alert">{error}</p>}
     <section className="rounded-xl border p-5">
       <label>Assessment<select className={select} value={examId} onChange={e=>setExam(e.target.value)}>

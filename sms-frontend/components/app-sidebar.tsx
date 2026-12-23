@@ -5,7 +5,7 @@ import {StudentNavigation} from "./student-navigation"
 import {TeacherNavigation} from "./teacher-navigation"
 import {ParentNavigation} from "./parent-navigation"
 import { NavMain } from "@/components/nav-main"
-import { ShieldCheck } from "lucide-react"
+import { ChartNoAxesCombined, ShieldCheck } from "lucide-react"
 import { NavSecondary } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
 import {
@@ -30,6 +30,9 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const teacher = workspace?.role==="teacher" || workspace?.role==="class_teacher"
   const family = workspace?.role==="parent" || workspace?.role==="guardian"
   const data = sidebarData(user)
+  if (workspace && (workspace.is_platform_admin || ["school_admin","principal","vice_principal"].includes(workspace.role))) {
+    data.navMain.find(item=>item.title==="Assessments & Results")?.items?.push({title:"Report monitoring",url:"/dashboard/report-monitor",icon:<ChartNoAxesCombined/>})
+  }
   if (workspace?.role === "school_admin" || workspace?.is_platform_admin) {
     data.navMain.unshift({title: "User management", url: "/dashboard/access", icon: <ShieldCheck />})
   }
