@@ -60,7 +60,7 @@ export function AdmissionForm({options,school,received}:{options:Intake,school:s
     e.preventDefault()
     if(busy)return
     const current=e.currentTarget
-    const fields=current.querySelectorAll<Field>("fieldset:not([hidden]) input,fieldset:not([hidden]) select")
+    const fields=current.querySelectorAll<Field>(":scope > fieldset:not([hidden]) :is(input, select)")
     for(const field of fields){
       if(field instanceof HTMLInputElement){
         if(field.type==="file")field.setCustomValidity(fileProblem(field.files?.[0]))
