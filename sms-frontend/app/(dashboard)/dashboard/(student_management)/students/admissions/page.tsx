@@ -1,5 +1,6 @@
 "use client"
 
+import { RecordTable } from "@/components/record-table"
 import * as React from "react"
 import {
   ArrowLeftRight,
@@ -362,7 +363,13 @@ export default function AdmissionsAndTransfersPage() {
 
         <div>
           <h3 className="mb-3 font-semibold">Published academic summary</h3>
-          {review.published_academic_summary.length === 0 ? <p className="text-sm text-muted-foreground">No published assessment results are available in the transfer packet.</p> : <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-b text-xs text-muted-foreground"><tr><th className="p-2">Date</th><th className="p-2">Subject</th><th className="p-2">Assessment</th><th className="p-2">Score</th><th className="p-2">%</th></tr></thead><tbody>{review.published_academic_summary.map((row, index) => <tr key={`${row.assessment_date}-${row.title}-${index}`} className="border-b"><td className="p-2">{row.assessment_date}</td><td className="p-2">{row.subject || "—"}</td><td className="p-2">{row.title}</td><td className="p-2">{row.is_absent ? "Absent" : row.score == null ? "—" : `${row.score}/${row.max_score}`}</td><td className="p-2">{row.percentage == null ? "—" : `${row.percentage}%`}</td></tr>)}</tbody></table></div>}
+          {review.published_academic_summary.length === 0 ? <p className="text-sm text-muted-foreground">No published assessment results are available in the transfer packet.</p> : <RecordTable name="Transfer results" rows={review.published_academic_summary} rowKey={(r,i)=>r.title+i} columns={[
+            {label:"Date",value:r=>r.assessment_date},
+            {label:"Subject",value:r=>r.subject},
+            {label:"Assessment",value:r=>r.title},
+            {label:"Score",value:r=>r.is_absent?"Absent":r.score==null?null:r.score+"/"+r.max_score},
+            {label:"%",value:r=>r.percentage,render:r=>r.percentage==null?"—":r.percentage+"%"},
+          ]}/>}
         </div>
 
         {review.transfer.status === "under_review" && <div className="grid gap-6 border-t pt-5 xl:grid-cols-2">
@@ -395,12 +402,25 @@ export default function AdmissionsAndTransfersPage() {
 
         <div>
           <h3 className="mb-3 font-semibold">Enrolment history</h3>
-          <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-b text-xs text-muted-foreground"><tr><th className="p-2">School</th><th className="p-2">Class</th><th className="p-2">Year / term</th><th className="p-2">Dates</th><th className="p-2">Status</th></tr></thead><tbody>{dossier.enrollments.map((row) => <tr key={row.id} className="border-b"><td className="p-2">{row.school}</td><td className="p-2">{row.class?.grade} {row.class?.name}</td><td className="p-2">{row.academic_year || "—"} / {row.term || "—"}</td><td className="p-2">{row.start_date || "—"} → {row.end_date || "Current"}</td><td className="p-2">{row.status}</td></tr>)}</tbody></table></div>
+          <RecordTable name="Enrolments" rows={dossier.enrollments} rowKey={r=>r.id} columns={[
+            {label:"School",value:r=>r.school},
+            {label:"Class",value:r=>[r.class?.grade,r.class?.name].filter(Boolean).join(" ")},
+            {label:"Year / term",value:r=>[r.academic_year,r.term].filter(Boolean).join(" / ")},
+            {label:"Dates",value:r=>(r.start_date||"—")+" → "+(r.end_date||"Current")},
+            {label:"Status",value:r=>r.status},
+          ]}/>
         </div>
 
         <div>
           <h3 className="mb-3 font-semibold">Published academic history</h3>
-          {dossier.academic_history.length === 0 ? <p className="text-sm text-muted-foreground">No published assessment records are available from the previous school history.</p> : <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-b text-xs text-muted-foreground"><tr><th className="p-2">School</th><th className="p-2">Term</th><th className="p-2">Subject</th><th className="p-2">Assessment</th><th className="p-2">Score</th><th className="p-2">%</th></tr></thead><tbody>{dossier.academic_history.map((row) => <tr key={`${row.assessment_id}-${row.school_id}`} className="border-b"><td className="p-2">{row.school}</td><td className="p-2">{row.academic_year} · {row.term}</td><td className="p-2">{row.subject}</td><td className="p-2">{row.title}</td><td className="p-2">{row.is_absent ? "Absent" : row.score == null ? "—" : `${row.score}/${row.max_score}`}</td><td className="p-2">{row.percentage == null ? "—" : `${row.percentage}%`}</td></tr>)}</tbody></table></div>}
+          {dossier.academic_history.length === 0 ? <p className="text-sm text-muted-foreground">No published assessment records are available from the previous school history.</p> : <RecordTable name="Academic history" rows={dossier.academic_history} rowKey={r=>r.assessment_id+"-"+r.school_id} columns={[
+            {label:"School",value:r=>r.school},
+            {label:"Term",value:r=>[r.academic_year,r.term].filter(Boolean).join(" · ")},
+            {label:"Subject",value:r=>r.subject},
+            {label:"Assessment",value:r=>r.title},
+            {label:"Score",value:r=>r.is_absent?"Absent":r.score==null?null:r.score+"/"+r.max_score},
+            {label:"%",value:r=>r.percentage,render:r=>r.percentage==null?"—":r.percentage+"%"},
+          ]}/>}
         </div>
 
         <div>

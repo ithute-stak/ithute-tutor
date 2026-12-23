@@ -624,7 +624,7 @@ export function StudentRegisterDialog({button}:props) {
                         </div>
 
                         {/* SUBMIT */}
-                        <DialogFooter>
+                        <DialogFooter className="mx-0 mb-0 flex-wrap rounded-xl">
                             <Button
                                 type="submit"
                                 disabled={loading || reserving || !form.admission_number}

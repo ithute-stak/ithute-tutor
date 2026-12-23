@@ -83,7 +83,7 @@ export default function TutorDashboardPage() {
     {portal?.portal === "student" && tutor && workspace && <>
       <LessonSearch key={workspace.school.id} id={workspace.school.id}/>
       <Plans plans={portal.study_plans}/>
-      <div className="grid gap-4 md:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card><CardHeader className="pb-2"><CardDescription>Weak topics</CardDescription><CardTitle className="text-3xl">{tutor.weak_topics.length}</CardTitle></CardHeader></Card>
         <Card><CardHeader className="pb-2"><CardDescription>Current assignments</CardDescription><CardTitle className="text-3xl">{tutor.assignments.length}</CardTitle></CardHeader></Card>
         <Card><CardHeader className="pb-2"><CardDescription>Mastery topics</CardDescription><CardTitle className="text-3xl">{tutor.mastery.length}</CardTitle></CardHeader></Card>

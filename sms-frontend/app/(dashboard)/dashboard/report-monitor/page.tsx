@@ -97,6 +97,8 @@ function Monitor({school,name}:{school:string;name:string}){
   }
   const [mobileFilters,toggleFilters]=useState(false)
   const [page,go]=useState(0)
+  const [size,resize]=useState(10)
+  const [sort,order]=useState("next_at")
   useEffect(()=>{
     const controller=new AbortController()
     api.get<Overview>("/api/academic/report-monitor",{headers:{"X-School-ID":school},signal:controller.signal})
@@ -109,7 +111,12 @@ function Monitor({school,name}:{school:string;name:string}){
   const terms=new Map(rows.map(r=>[r.term_id,termName(r)]))
   const scope=rows.filter(r=>(!room||(r.room_id||"none")===room)&&(!term||r.term_id===term)
     &&[r.number,r.learner,r.parent,r.email].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
-  const shown=scope.filter(filters[status][1]).sort((a,b)=>(a.next_at||"z").localeCompare(b.next_at||"z"))
+  const shown=scope.filter(filters[status][1]).sort((a,b)=>{
+    if(sort==="learner")return a.learner.localeCompare(b.learner)
+    if(sort==="parent")return (a.parent||"").localeCompare(b.parent||"")
+    if(sort==="attempts")return (b.auto_count||0)-(a.auto_count||0)
+    return (a.next_at||"z").localeCompare(b.next_at||"z")
+  })
   const count=new Set(scope.map(r=>r.term_id+r.student_id)).size
   return <main className="mx-auto w-full min-w-0 max-w-7xl space-y-5 p-4 text-sm md:p-7">
     <header className="flex flex-wrap items-center justify-between gap-3">
@@ -142,6 +149,17 @@ function Monitor({school,name}:{school:string;name:string}){
       </div>
       <section className="tutor-panel overflow-hidden rounded-2xl border">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <select aria-label="Reports per page" className="rounded-lg border bg-background px-2" value={size}
+            onChange={e=>{resize(Number(e.target.value));go(0)}}>
+            {[10,20,50,100].map(n=><option key={n} value={n}>{n} rows</option>)}
+          </select>
+          <select aria-label="Sort reports" className="rounded-lg border bg-background px-2" value={sort}
+            onChange={e=>{order(e.target.value);go(0)}}>
+            <option value="next_at">Next reminder</option><option value="learner">Learner name</option>
+            <option value="parent">Parent name</option><option value="attempts">Most attempts</option>
+          </select>
+        </div>
         <p className="text-sm"><strong>{shown.length} matching {shown.length===1?"record":"records"}</strong> · {count} {count===1?"report":"reports"} in scope</p>
         <div className="flex flex-wrap gap-2">
           {(["xlsx","pdf"] as const).map(kind=><Button key={kind} variant="outline" size="sm"
@@ -151,14 +169,14 @@ function Monitor({school,name}:{school:string;name:string}){
         </div>
       </div>
         {!shown.length&&<p className="p-6">{!rows.length?"No published report cards yet. Publish a reviewed report in Results to begin tracking.":"No reports match these filters."}</p>}
-        {shown.slice(page*20,page*20+20).map(r=><Details key={r.student_id+r.term_id+r.guardian} r={r} limit={data.limit}/>)}
+        {shown.slice(page*size,(page+1)*size).map(r=><Details key={r.student_id+r.term_id+r.guardian} r={r} limit={data.limit}/>)}
       </section>
       <details className="text-xs leading-relaxed text-muted-foreground">
         <summary className="font-medium text-primary">About activity counts and exports</summary>
         <p>Exports include every matching row across pages and its reminder history. Each linked parent is counted separately.</p>
       <p className="text-xs text-muted-foreground">Counts use the latest published copy for each learner and term. Email acceptance does not confirm inbox delivery. Views and downloads cover Tutor only. Earlier copies may have totals without a detailed history.</p>
       </details>
-      {shown.length>20&&<div className="flex items-center justify-between"><Button disabled={!page} onClick={()=>go(page-1)}>Previous</Button> Page {page+1} of {Math.ceil(shown.length/20)}<Button disabled={(page+1)*20>=shown.length} onClick={()=>go(page+1)}>Next</Button></div>}
+      {shown.length>size&&<div className="flex items-center justify-between"><Button disabled={!page} onClick={()=>go(page-1)}>Previous</Button> Page {page+1} of {Math.ceil(shown.length/size)}<Button disabled={(page+1)*size>=shown.length} onClick={()=>go(page+1)}>Next</Button></div>}
     </>}
   </main>
 }

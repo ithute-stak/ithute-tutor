@@ -200,3 +200,38 @@
 }
 .tutor-content :where(main,header,section,article) { overflow-wrap: anywhere; }
 .tutor-content #monitor-filters input { min-height: 2.625rem; }
+
+/* Keep form controls within their grid track, even with long names or dates. */
+:is(.tutor-content, [data-slot="sidebar-inset"] > main, [data-slot="dialog-content"], [data-slot="alert-dialog-content"]) :where(.grid > *, fieldset, label, form, select, textarea, input, [data-slot="select-trigger"]) {
+  min-width: 0;
+  max-width: 100%;
+}
+:is(.tutor-content, [data-slot="sidebar-inset"] > main, [data-slot="dialog-content"], [data-slot="alert-dialog-content"]) :where(select, [data-slot="select-trigger"]) {
+  text-overflow: ellipsis;
+}
+:is(.tutor-content, [data-slot="sidebar-inset"] > main, [data-slot="dialog-content"], [data-slot="alert-dialog-content"]) [data-slot="button"]:not([data-size*="icon"]) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 2.5rem;
+  padding-block: .5rem;
+  line-height: 1.3;
+}
+:is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) {
+  width: min(100% - 1.5rem, 100%);
+  max-height: calc(100dvh - 1.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  grid-template-columns: minmax(0,1fr);
+  overflow-wrap: anywhere;
+}
+[data-slot="dialog-header"] { padding-inline-end: 1.75rem; }
+[data-slot="dialog-close"] { z-index: 20; background:var(--card); color:var(--foreground); }
+@media (max-width: 640px) {
+  :is(.tutor-content, [data-slot="sidebar-inset"] > main, [data-slot="dialog-content"]) :where(.p-8, .p-6, .p-5) { padding: 1rem; }
+  [data-slot="dialog-content"] :where(.px-8, .px-6) { padding-inline: 1rem; }
+  :is(.tutor-content, [data-slot="sidebar-inset"] > main, [data-slot="dialog-content"]) :where(form, fieldset) > .flex:not(.flex-col) { flex-wrap:wrap; }
+  :is([data-slot="dialog-content"], [data-slot="sidebar-inset"] > main) :where(input, textarea, select) { font-size:1rem; }
+  :is(.tutor-content, [data-slot="sidebar-inset"] > main, [data-slot="dialog-content"]) [data-slot="button"]:not([data-size*="icon"]) { min-height:2.75rem; }
+}

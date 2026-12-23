@@ -128,7 +128,7 @@ export function TeacherRegisterDialog() {
                             Account Details
                         </h3>
 
-                        <div className="grid grid-cols-2 gap-4">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                             <div className="space-y-1">
                                 <Label>Username</Label>
                                 <Input
@@ -149,7 +149,7 @@ export function TeacherRegisterDialog() {
                                 />
                             </div>
 
-                            <div className="col-span-2 space-y-1">
+                            <div className="sm:col-span-2 space-y-1">
                                 <Label>Password</Label>
                                 <Input
                                     type="password"
@@ -168,7 +168,7 @@ export function TeacherRegisterDialog() {
                             Personal Details
                         </h3>
 
-                        <div className="grid grid-cols-2 gap-4">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 
                             <div className="space-y-1">
                                 <Label>First Name</Label>
@@ -212,7 +212,7 @@ export function TeacherRegisterDialog() {
                             </div>
 
                             {/* ✅ NEW FIELD */}
-                            <div className="col-span-2 space-y-1">
+                            <div className="sm:col-span-2 space-y-1">
                                 <Label>National ID</Label>
                                 <Input
                                     value={form.user.person.national_id??""}
@@ -226,7 +226,7 @@ export function TeacherRegisterDialog() {
                     </div>
 
                     {/* ================= SUBMIT ================= */}
-                    <DialogFooter>
+                    <DialogFooter className="mx-0 mb-0 flex-wrap rounded-xl">
                         <Button
                             type="submit"
                             disabled={loading}

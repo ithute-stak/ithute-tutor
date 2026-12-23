@@ -1,112 +1,34 @@
-// components/school-fee/FeeConfigTable.tsx
+"use client"
 
-'use client'
-
-import * as React from 'react'
-
-import {
-    Table,
-    TableBody,
-    TableHead,
-    TableHeader,
-    TableRow,
-} from '@/components/ui/table'
-
-import { SchoolFeeConfigurationRead } from '@/types/finance/schoolFeeConfiguration'
-import {FeeConfigRow} from "@/app/(dashboard)/dashboard/settings/_components/feeConfigRaw";
-
+import {useState} from "react"
+import {useAppData} from "@/provider/dataProvider"
+import {RecordTable} from "@/components/record-table"
+import {Button} from "@/components/ui/button"
+import type {SchoolFeeConfigurationRead as Config} from "@/types/finance/schoolFeeConfiguration"
+import {FeeConfigActions} from "./feeConfigAction"
+import {FeePlansExpanded} from "./feePlanExpanded"
 
 interface Props {
-    configurations: SchoolFeeConfigurationRead[]
-
-    onEdit: (
-        item: SchoolFeeConfigurationRead
-    ) => void
-
-    onDelete: (
-        item: SchoolFeeConfigurationRead
-    ) => void
-
-    onAddPlan: (
-        item: SchoolFeeConfigurationRead
-    ) => void
+  configurations:Config[]
+  onEdit:(row:Config)=>void
+  onDelete:(row:Config)=>void
+  onAddPlan:(row:Config)=>void
 }
 
-export function FeeConfigTable({
-                                   configurations,
-                                   onEdit,
-                                   onDelete,
-                                   onAddPlan,
-                               }: Props) {
-    const [expandedRows, setExpandedRows] =
-        React.useState<string[]>([])
-
-    const toggleRow = (id: string) => {
-        setExpandedRows((prev) =>
-            prev.includes(id)
-                ? prev.filter(
-                    (item) => item !== id
-                )
-                : [...prev, id]
-        )
-    }
-
-    return (
-        <Table>
-
-            {/* ================= HEADER ================= */}
-
-            <TableHeader>
-                <TableRow>
-                    <TableHead className="w-12" />
-
-                    <TableHead>
-                        School
-                    </TableHead>
-
-                    <TableHead>
-                        Structure
-                    </TableHead>
-
-                    <TableHead>
-                        Academic Year
-                    </TableHead>
-
-                    <TableHead>
-                        Partial
-                    </TableHead>
-
-                    <TableHead>
-                        Late
-                    </TableHead>
-
-                    <TableHead className="text-right">
-                        Actions
-                    </TableHead>
-                </TableRow>
-            </TableHeader>
-
-            {/* ================= BODY ================= */}
-
-            <TableBody>
-                {configurations.map((item) => (
-                    <FeeConfigRow
-                        key={item.id}
-                        item={item}
-                        expanded={
-                            expandedRows.includes(
-                                item.id
-                            )
-                        }
-                        onToggle={() =>
-                            toggleRow(item.id)
-                        }
-                        onEdit={onEdit}
-                        onDelete={onDelete}
-                        onAddPlan={onAddPlan}
-                    />
-                ))}
-            </TableBody>
-        </Table>
-    )
+export function FeeConfigTable({configurations,...actions}:Props){
+  const [open,expand]=useState<string[]>([])
+  const {schools}=useAppData()
+  return <RecordTable name="Fee configurations" rows={configurations} rowKey={r=>r.id}
+    expanded={r=>open.includes(r.id)&&<FeePlansExpanded feeConfigId={r.id}/>}
+    columns={[
+      {label:"School",value:r=>schools.find(s=>s.id===r.school_id)?.name},
+      {label:"Structure",value:r=>r.fee_structure},
+      {label:"Academic year",value:r=>r.year_start+" – "+r.year_end},
+      {label:"Partial payments",value:r=>r.allow_partial_payments?"Enabled":"Disabled"},
+      {label:"Late payments",value:r=>r.allow_late_payments?"Enabled":"Disabled"},
+      {label:"Plans",render:r=><Button type="button" variant="outline" aria-expanded={open.includes(r.id)}
+        onClick={()=>expand(ids=>ids.includes(r.id)?ids.filter(id=>id!==r.id):[...ids,r.id])}>
+        {open.includes(r.id)?"Hide":"View"} plans</Button>},
+      {label:"Actions",render:r=><FeeConfigActions item={r} {...actions}/>},
+    ]}/>
 }
