@@ -6,6 +6,8 @@ import { failure } from "@/components/school-services"
 import * as React from "react"
 import { BookOpen, Bus, CalendarDays, Loader2, Package, Plus } from "lucide-react"
 
+import { Dialog, DialogTrigger } from "@/components/ui/dialog"
+import { CustomDialogContent } from "@/components/ui/custom-dialog"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -30,6 +32,8 @@ export default function OperationsPage() {
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [eventOpen, setEventOpen] = React.useState(false)
+  const [eventError, setEventError] = React.useState("")
   const [eventForm, setEventForm] = React.useState({ title: "", description: "", category: "school", starts_at: "", ends_at: "", audience: "all" })
   const [bookForm, setBookForm] = React.useState({ title: "", author: "", isbn: "", category: "", copies_total: 1 })
   const [routeForm, setRouteForm] = React.useState({ name: "", driver_name: "", driver_phone: "", vehicle_registration: "" })
@@ -51,14 +55,54 @@ export default function OperationsPage() {
 
   return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}<div className="flex flex-wrap gap-2">{tabs.filter(([k])=>k==="calendar"||k==="library"||(k==="transport"?transport:inventory)).map(([key, label, icon, count]) => <Button key={key} variant={tab === key ? "default" : "outline"} onClick={() => setTab(key)}>{icon}<span className="ml-2">{label} ({count})</span></Button>)}</div>
 
-  {tab === "calendar" && <TaskViews label="School calendar tasks" tasks={[
-    { label: "School calendar", icon: "list", content: <>
-      <Card><CardHeader><CardTitle>School calendar</CardTitle></CardHeader><CardContent className="space-y-3">{events.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{new Date(item.starts_at).toLocaleString()} · {item.audience}</div></div>)}{events.length === 0 && <div className="text-sm text-muted-foreground">No events.</div>}</CardContent></Card>
-    </> },
-    { label: "Add event", icon: "add", available: Boolean(manager), content: <>
-      {manager && <Card><CardHeader><CardTitle>Add event</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Title</Label><Input value={eventForm.title} onChange={(e) => setEventForm((v) => ({ ...v, title: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Starts</Label><Input type="datetime-local" value={eventForm.starts_at} onChange={(e) => setEventForm((v) => ({ ...v, starts_at: e.target.value }))} /></div><Button disabled={saving || !eventForm.title || !eventForm.starts_at} onClick={() => void run(() => addCalendarEvent({ ...eventForm, starts_at: new Date(eventForm.starts_at).toISOString(), ends_at: eventForm.ends_at ? new Date(eventForm.ends_at).toISOString() : null }))}><Plus className="mr-2 h-4 w-4" />Add event</Button></CardContent></Card>}
-    </> },
-  ]}/>}
+  {tab === "calendar" && <Card>
+    <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+      <CardTitle>School calendar</CardTitle>
+      {manager && <Dialog open={eventOpen} onOpenChange={open=>{
+        if(saving)return
+        setEventError("")
+        setEventOpen(open)
+      }}>
+        <DialogTrigger asChild><Button type="button"><Plus/>Add event</Button></DialogTrigger>
+        <CustomDialogContent title="Create School Event" className="sm:max-w-lg">
+          <form className="space-y-4" onSubmit={async e=>{
+            e.preventDefault()
+            if(saving || !eventForm.title.trim() || !eventForm.starts_at)return
+            setSaving(true)
+            setEventError("")
+            try {
+              await addCalendarEvent({
+                ...eventForm,
+                starts_at: new Date(eventForm.starts_at).toISOString(),
+                ends_at: eventForm.ends_at ? new Date(eventForm.ends_at).toISOString() : null,
+              })
+              setEventOpen(false)
+              setEventForm(v=>({...v,title:"",starts_at:""}))
+              await refresh()
+            } catch(err) {
+              setEventError(err instanceof Error ? err.message : "Unable to save")
+            } finally {
+              setSaving(false)
+            }
+          }}>
+            <div className="grid gap-1.5">
+              <Label htmlFor="event-title">Title</Label>
+              <Input id="event-title" required disabled={saving} value={eventForm.title} onChange={e=>setEventForm({...eventForm,title:e.target.value})}/>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="event-start">Starts</Label>
+              <Input id="event-start" required disabled={saving} type="datetime-local" value={eventForm.starts_at} onChange={e=>setEventForm({...eventForm,starts_at:e.target.value})}/>
+            </div>
+            {eventError && <p role="alert" className="text-destructive">{eventError}</p>}
+            <Button className="w-full" disabled={saving || !eventForm.title.trim() || !eventForm.starts_at}>
+              {saving ? "Saving…" : "Save event"}
+            </Button>
+          </form>
+        </CustomDialogContent>
+      </Dialog>}
+    </CardHeader>
+    <CardContent className="space-y-3">{events.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{new Date(item.starts_at).toLocaleString()} · {item.audience}</div></div>)}{events.length === 0 && <div className="text-sm text-muted-foreground">No events.</div>}</CardContent>
+  </Card>}
 
   {tab === "library" && <TaskViews label="Library catalogue tasks" tasks={[
     { label: "Library catalogue", icon: "list", content: <>
