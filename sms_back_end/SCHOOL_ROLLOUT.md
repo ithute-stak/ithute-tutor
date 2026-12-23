@@ -215,3 +215,13 @@ Approval events retain the verifier, response and time. If all classes fill befo
 acceptance, the school must make a new offer when space becomes available.
 Guardian activation links expire after 24 hours. Use the existing invitation
 renewal action if necessary. Active guardian accounts keep their credentials.
+
+### Named admission registers
+
+Run the migration through tutor20270112_registers and apply the existing runtime grants before releasing the API, then release the web client. The new admission_registers table uses forced school row-level security. The migration creates no registers and does not modify school_intakes, existing school links, submissions or tracking references.
+
+In Student admissions → Admission registers, a school administrator, principal or vice principal can create, preview and save a register or copy an existing one as a closed draft. Choose the academic year, eligible grades, evidence, extra questions and optional rules. An enabled register is available only during the inclusive school-local window, with a valid school, year and eligible classes. Each open register has its own link. The school link also offers open registers. Online intake still controls the original general application. Close that intake separately when the only available applications should be named ones.
+
+Age is measured on the first day of the academic year. A register limit counts submissions, including rejected applications, and does not reserve seats. Existing placement capacity checks remain separate. Duplicate learner protection still applies across the school. The original identity, contact, consent and evidence controls remain required. The current upload limits are one to four documents of up to 2 MB each. Extra questions allow text, date and single choice with optional help and required flags. Use only questions necessary for admissions.
+
+Each application records its answers, register identity, revision and definition. Later edits do not rewrite these snapshots. Reuse the application search to filter by register name. To pause intake disable the register and retain its definition. Avoid downgrading the migration when registers exist, since that would drop their definitions.

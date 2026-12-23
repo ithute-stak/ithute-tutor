@@ -1,5 +1,6 @@
 "use client"
 
+import {RegisterEditor} from "@/components/register-editor"
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
@@ -13,7 +14,7 @@ import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
 import type {AdmissionApplication} from "@/api/admissions"
 
-type Application=AdmissionApplication & {intake?:{academic_year?:string,source:string,nationality:string,gender:string}}
+type Application=AdmissionApplication & {intake?:{register_name?:string,definition?:{questions:{label:string}[]},answers?:string[],academic_year?:string,source:string,nationality:string,gender:string}}
 type Evidence={id:string,label:string,kind:string,status:string,reason?:string}
 type Placement={start?:string,scheduled?:boolean,year?:string,rooms?:{id:string,name:string,free:number}[],room?:string,number?:string,status?:string,setup?:string}
 const statuses=["submitted","under_review","waitlisted","accepted","rejected","declined","enrolled"]
@@ -49,12 +50,13 @@ function Desk({school,admin}:{school:string,admin:boolean}){
   },[school,revision])
   const app=rows.find(r=>r.id===selected)
   const visible=rows.filter(r=>(!filter||r.status===filter)&&
-    [r.applicant_first_name+" "+r.applicant_last_name,r.guardian_name,r.id,r.guardian_email].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+    [r.applicant_first_name+" "+r.applicant_last_name,r.guardian_name,r.id,r.guardian_email,r.intake?.register_name??""].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
   if(filter==="waitlisted")visible.reverse()
   function update(message:string){
     setNotice(message)
     refresh(v=>v+1)
   }
+  const online=Boolean((options?.enabled&&options.year)||options?.registers?.some(r=>r.active))
   const split=visible.length>0
   const openForm=()=>{setTab("New application");setNotice("")}
   return <main className="@container/admissions space-y-4">
@@ -65,19 +67,22 @@ function Desk({school,admin}:{school:string,admin:boolean}){
       </div>
       {options&&<div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
         <span className="inline-flex items-center gap-2 rounded-full bg-black/20 px-3 py-1.5">
-          <span className={"size-2 rounded-full "+(options.enabled&&options.year?"bg-ithute-mint":"bg-ithute-gold")}/>
-          {options.enabled&&options.year?"Online applications open":"Online applications closed"}
+          <span className={"size-2 rounded-full "+(online?"bg-ithute-mint":"bg-ithute-gold")}/>
+          {online?"Online applications open":"Online applications closed"}
         </span>
         <span>{rows.length} {rows.length===1?"application":"applications"} · {rows.filter(r=>r.status==="waitlisted").length} waiting</span>
       </div>}
     </header>
-    <nav aria-label="Student admissions" className="grid grid-cols-2 gap-1 rounded-xl border bg-card p-1.5 @min-[34rem]/admissions:flex">
-      {["Register","New application","Online intake"].map(t=>
-        <Button key={t} className="h-10 px-2 text-xs min-[380px]:text-sm sm:px-4" variant={tab===t?"default":"ghost"} aria-pressed={tab===t} onClick={()=>{setTab(t);if(t==="Register")select("");setNotice("")}}>{t}</Button>)}
-      <Button asChild variant="outline" className="h-10 @min-[34rem]/admissions:ml-auto"><Link href="/dashboard/students/admissions">Transfers</Link></Button>
+    <nav aria-label="Student admissions" className="grid grid-cols-2 gap-1 rounded-xl border bg-card p-1.5 @min-[44rem]/admissions:flex">
+      {["Register","New application","Online intake",...(admin?["Admission registers"]:[])].map(t=>
+        <Button key={t} className="min-h-11 h-auto whitespace-normal px-2 text-xs min-[380px]:text-sm sm:px-4" variant={tab===t?"default":"ghost"} aria-pressed={tab===t} onClick={()=>{setTab(t);if(t==="Register")select("");setNotice("")}}>{t}</Button>)}
+      <Button asChild variant="outline" className="h-10 @min-[44rem]/admissions:ml-auto"><Link href="/dashboard/students/admissions">Transfers</Link></Button>
     </nav>
     {error&&<p role="alert">{error} <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p>}
     {notice&&<p role="status" className="rounded-lg bg-muted p-3">{notice}</p>}
+    {options&&admin&&tab==="Admission registers"&&<FormDialog title="Admission registers" onDismiss={()=>setTab("Register")} feedback={notice}>
+      <RegisterEditor school={school} options={options} save={o=>{setOptions(o);setNotice("Register saved.")}}/>
+    </FormDialog>}
     {options&&tab==="Online intake"&&<FormDialog title="Online intake" onDismiss={()=>setTab("Register")} feedback={notice}><Settings school={school} options={options} admin={admin} save={o=>{setOptions(o);setNotice("Intake settings saved.")}}/></FormDialog>}
     {options&&tab==="New application"&&<FormDialog title="New application" onDismiss={()=>setTab("Register")}><AdmissionForm options={options} school={school}
       received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></FormDialog>}
@@ -110,7 +115,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
           {visible.map((r,i)=><button type="button" key={r.id} onClick={()=>{select(r.id);setNotice("")}}
             className={"block w-full break-words rounded-xl border p-3 text-left "+(selected===r.id?"border-primary bg-muted":"hover:bg-muted")}>
             <strong>{filter==="waitlisted"&&!search?"#"+(i+1)+" · ":""}{r.applicant_first_name} {r.applicant_last_name}</strong>
-            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span className="rounded-md bg-secondary px-2 py-1 font-medium text-secondary-foreground capitalize">{title(r.status)}</span>{r.created_at?.slice(0,10)} · {r.intake?.academic_year}</p>
+            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span className="rounded-md bg-secondary px-2 py-1 font-medium text-secondary-foreground capitalize">{title(r.status)}</span>{r.created_at?.slice(0,10)} · {r.intake?.academic_year} {r.intake?.register_name}</p>
           </button>)}
         </div>}
       </section>}
@@ -145,10 +150,10 @@ function Settings({school,options,admin,save}:{school:string,options:Intake,admi
     <p>{options.years.length?"New applications keep the selected year. Future places are reserved until the year starts.":"Add an academic year under School Configurations before opening applications."}</p>
     <label className="block">Required documents · one per line, up to four
       <textarea className={control} rows={5} disabled={!admin} value={list} onChange={e=>setList(e.target.value)}/></label>
-    <label className="flex gap-2"><input disabled={!admin} type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>Open online applications</label>
+    <label className="flex gap-2"><input disabled={!admin} type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>Open the general intake</label>
     {admin&&<Button disabled={busy||(enabled&&!year)} onClick={submit}>Save intake settings</Button>}
     {error&&<p role="alert" className="text-destructive">{error}</p>}
-    {options.enabled&&options.year&&<label className="block">Share this school’s application link<Input readOnly value={link} onClick={e=>e.currentTarget.select()}/></label>}
+    {options.enabled&&options.year&&<label className="block">General application link<Input readOnly value={link} onClick={e=>e.currentTarget.select()}/></label>}
   </fieldset>
 }
 
@@ -204,6 +209,10 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     <p>{app.intake?.academic_year||place?.year} {place?.start&&(" · "+(place.scheduled?"Reserved until ":"Enrolment start ")+place.start)}</p>
     <p>{app.date_of_birth} · {options.grades.find(g=>g.id===app.desired_grade_id)?.name} · {title(app.status)}</p>
     <p className="break-all">{app.guardian_name} · {app.guardian_phone} · {app.guardian_email}</p>
+    {app.intake?.register_name&&<section className="space-y-2 rounded-xl border p-3 [overflow-wrap:anywhere]">
+      <h3 className="font-semibold">{app.intake.register_name}</h3>
+      {app.intake.definition?.questions.map((q,i)=><p key={i}><strong>{q.label}</strong><br/>{app.intake?.answers?.[i]||"—"}</p>)}
+    </section>}
     {app.notes&&<p className="break-words">{app.notes}</p>}
     {app.status!=="enrolled"&&<label className="block">Review note or reason for rejection<Input value={reason} maxLength={300} onChange={e=>setReason(e.target.value)}/></label>}
     <TaskViews key={app.status} label="Application review" tasks={[
