@@ -18,7 +18,7 @@ type Statement={
 type Active=Profile & {
   currency:string, statement:Statement, schedule:Slot[], attendance:Record<string,number>
   attendance_days:{date:string,status:string}[]
-  reports:{id:string,name:string,start:string,average:number|null,grade?:string,
+  reports:{available?:boolean,id:string,name:string,start:string,average:number|null,grade?:string,
     subjects:{subject_id:string,subject:string,percentage:number|null,grade?:string}[]}[]
   results:{id:string,subject:string,term:string,title:string,date:string,score:number|null,maximum:number,absent:boolean,excused:boolean}[]
   lessons:{id:string,title:string,summary:string,body:string}[]
@@ -72,9 +72,9 @@ export function AcademicView({child,tab}:{child:AcademicRecords,tab:string}){
       {t.subjects.map(s=><div className="flex justify-between gap-2" key={s.subject_id}>
         <span>{s.subject}</span><b>{s.percentage==null?"Incomplete":s.percentage+"%"} {s.grade}</b>
       </div>)}
-      <SchoolDownload
+      {t.available===false?<p className={muted}>Report awaiting publication</p>:<SchoolDownload
       url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id}
-      label={t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>
+      label={t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>}
     </section>)}
     {!child.results.length&&<p className={muted}>No published results yet.</p>}
     {child.results.map(r=><div className={row} key={r.id}><div><strong>{r.subject} · {r.title}</strong><p className={muted}>{r.term} · {date(r.date)}</p></div>

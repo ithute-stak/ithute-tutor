@@ -675,6 +675,7 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     assert my_portal(db,learner)["reports"][0]["id"]==term.id
     with pytest.raises(HTTPException, match="locked"):
         upsert_assessment_result(exam.id, score, db, staff)
+    exercise_report_review(db, ctx, learner, staff, classes_assignment, term, a)
     from routes import quiz
     monkeypatch.setattr(quiz,"notify_user",lambda *args,**kwargs:None)
     online = create_assessment(test.model_copy(update={"title":"Online","assessment_type":"quiz"}), db, staff)
@@ -2138,6 +2139,17 @@ def test_school_progression_policy(workspace, monkeypatch, basis):
         template="summary", report_title="Senior results", report_note="")
     saved = ac.save_configuration(cfg, db, ctx)
     assert saved.rules.weights["exam"] == 50
+    from routes.report_review import class_position
+    room = db.get(Class, rooms[1])
+    def place(index):
+        return class_position(db, sid, room, terms[-1].id, pupils[index].student_id)
+    assert place(0) == "1 of 2 ranked" and place(1) == "2 of 2 ranked"
+    with db.begin_nested() as transaction:
+        db.query(AssessmentResult).filter_by(school_id=sid, student_id=pupils[1].student_id).update({"score": 90})
+        assert place(0) == place(1) == "1 of 2 ranked"
+        db.query(AssessmentResult).filter_by(school_id=sid, student_id=pupils[1].student_id).update({"score": None})
+        assert place(0) == "1 of 1 ranked" and place(1) == "Incomplete"
+        transaction.rollback()
     by_id = {r["student"]: r for r in end.workspace(db, ctx)["learners"]}
     assert [by_id[p.student_id]["recommendation"] for p in pupils] == ["Eligible", "Review", "Review"]
     assert [by_id[p.student_id]["mean"] for p in pupils] == [75, 66.5, 70]
@@ -2215,3 +2227,57 @@ def test_grade_report_validation_and_inheritance():
             GradeRules(grades=[dict(minimum=m, label=n) for m, n in bands])
     with pytest.raises(ValidationError):
         GradeRules(report=dict(report_title="Test", report_note="", template="invalid"))
+
+
+def exercise_report_review(db, ctx, learner, staff, assignment, term, other):
+    from base64 import b64encode, b64decode
+    from io import BytesIO
+    from PIL import Image
+    from routes import report_review as rr
+    from routes.portal import my_portal
+    from utils.school_context import SchoolContext
+
+    uid = learner.user_id
+    image = BytesIO()
+    Image.new("RGB", (50, 30), "navy").save(image, format="PNG")
+    logo = b64encode(image.getvalue()).decode()
+    style = rr.save_style(rr.Style(reviewed=True, logo=logo, attendance=True, position=True), db, ctx)
+    assert rr.get_style(db, SchoolContext(other.id, "school_admin", ctx.user_id)).logo == ""
+    with pytest.raises(HTTPException, match="class teacher"):
+        rr.get_draft(uid, term.id, db, staff)
+    assignment.is_class_teacher = True
+    db.flush()
+    teacher = rr.Sign(comment="Good work", name="Teacher", image=logo)
+    principal = rr.Sign(comment="Well done", name="Principal", image=logo)
+    with pytest.raises(HTTPException, match="Principal"):
+        rr.edit(uid, term.id, rr.Edit(revision=0, teacher=teacher, principal=principal), db, staff)
+    rr.edit(uid, term.id, rr.Edit(revision=0, teacher=teacher), db, staff)
+    old = rr.preview(uid, term.id, db, ctx)
+    rr.edit(uid, term.id, rr.Edit(revision=1, teacher=teacher, principal=principal), db, ctx)
+    assert rr.get_draft(uid, term.id, db, staff)["principal"] is None
+    with pytest.raises(HTTPException, match="changed"):
+        rr.publish(uid, term.id, rr.Approval(preview=old["preview"]), db, ctx)
+    with pytest.raises(HTTPException, match="awaiting"):
+        rr.ac.report_pdf(uid, term.id, db, learner)
+    assert not my_portal(db, learner)["reports"][0]["available"]
+    preview = rr.preview(uid, term.id, db, ctx)
+    rr.publish(uid, term.id, rr.Approval(preview=preview["preview"]), db, ctx)
+    assert my_portal(db, learner)["reports"][0]["available"]
+    assert rr.ac.report_pdf(uid, term.id, db, learner).body == b64decode(preview["pdf"])
+    rr.edit(uid, term.id, rr.Edit(revision=3, teacher=rr.Sign(comment="Private correction")), db, staff)
+    assert rr.ac.report_pdf(uid, term.id, db, learner).body == b64decode(preview["pdf"])
+    with pytest.raises(HTTPException, match="restricted"):
+        rr.ac.report_pdf(uid, term.id, db, staff)
+    rr.save_style(rr.Style(revision=style.revision), db, ctx)
+
+
+def test_report_artwork_and_permissions():
+    from routes import report_review as rr
+    from pydantic import ValidationError
+    from utils.school_context import SchoolContext
+    for bad in [dict(logo="not an image"), dict(primary="white"), dict(accent="#12")]:
+        with pytest.raises(ValidationError):
+            rr.Style(**bad)
+    for role in ("teacher", "class_teacher", "student", "guardian"):
+        with pytest.raises(HTTPException):
+            rr.managers(SchoolContext(uuid4(), role, uuid4()))

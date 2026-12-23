@@ -874,6 +874,10 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
     if school_id is not None and school_id != context.school_id:
         raise HTTPException(409, "School changed. Reopen the selected school.")
     card = report_card(student_id, term_id, db, context)
+    from routes.report_review import download
+    published = download(db, context, student_id, term_id)
+    if published is not None:
+        return published
     person = db.get(Person, student_id)
     name = f"{person.first_name} {person.last_name}" if person else card["student"]
     year = _year(db, context.school_id, card["academic_year_id"])
