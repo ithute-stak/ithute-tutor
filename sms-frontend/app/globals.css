@@ -129,3 +129,56 @@
     @apply font-sans;
   }
 }
+
+/* Workspace geometry is shared by staff, family and learner pages. */
+@layer components {
+  [data-sidebar="content"] { scrollbar-width: thin; scrollbar-color: var(--sidebar-border) transparent; }
+  .tutor-content > main {
+    width: 100%;
+    min-width: 0;
+    padding: 0;
+    scroll-margin-top: 5rem;
+  }
+  .tutor-content :where(input, select, textarea, [id]) { scroll-margin-top: 5rem; }
+  .tutor-content :where(select, input:not([type="checkbox"],[type="radio"],[type="hidden"]), textarea) {
+    color-scheme: light;
+  }
+  .dark .tutor-content :where(select, input, textarea) { color-scheme: dark; }
+  .tutor-content main > section.rounded-xl.border,
+  .tutor-panel {
+    background-color: var(--card);
+    box-shadow: 0 2px 4px #102c3505, 0 6px 16px #102c3503;
+  }
+  .tutor-content :where(button:not(:disabled),summary,select) { cursor: pointer; }
+  .tutor-content :where(a, summary, select, button):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  .tutor-content :where(h1,h2,h3) { text-wrap: balance; letter-spacing: -.02em; }
+}
+.tutor-content > main { padding: 0; }
+.tutor-content :where(select:not([multiple]), input[type="date"]) { min-height: 2.625rem; }
+@media (max-width: 640px) {
+  .tutor-content :where([data-slot="button"]:not([data-size*="icon"]),select,input:not([type="checkbox"],[type="radio"],[type="hidden"])) { min-height: 2.75rem; }
+  .tutor-content :where(input,textarea,select) { font-size: 1rem; }
+}
+.dashboard-actions > :is(button,a) { min-height: 2.6rem; border-radius: .7rem; padding-inline: 1rem; }
+.dashboard-actions > button:not(:first-of-type) {
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+.dashboard-actions > button:not(:first-of-type):hover { background: var(--accent); }
+.dashboard-actions > a { margin-inline-start: auto; }
+@media(max-width: 640px) {
+  .dashboard-actions { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .dashboard-actions > :is(button,a) { margin:0; width:100%; padding-inline:.25rem; font-size:.8125rem; }
+}
+[data-sidebar="menu-button"][data-active="true"] {
+  background: var(--sidebar-primary);
+  color: var(--sidebar-primary-foreground);
+  font-weight: 650;
+}
+.tutor-content :where(main,header,section,article) { overflow-wrap: anywhere; }
+.tutor-content #monitor-filters input { min-height: 2.625rem; }

@@ -18,7 +18,6 @@ import {
     BrainIcon,
     WrenchIcon,
     BriefcaseBusinessIcon,
-    UserPlusIcon,
     HeartPulseIcon,
 } from "lucide-react";
 import {UserAuthResponse} from "@/types/user";
@@ -34,11 +33,10 @@ export const sidebarData = (user: UserAuthResponse | null): SidebarData => ({
         { title: "Dashboard", url: "/dashboard", icon: <LayoutDashboardIcon /> },
         { title: "Ithute Tutor", url: "/dashboard/tutor", icon: <BrainIcon /> },
         {
-            title: "Student Management",
+            title: "Students",
             icon: <UsersIcon />,
             items: [
                 { title: "All Students", url: "/dashboard/students", icon: <UserIcon /> },
-                { title: "Applications", url: "/dashboard/admissions", icon: <UserPlusIcon /> },
                 { title: "Student admissions", url: "/dashboard/admissions", icon: <ClipboardCheckIcon /> },
                 { title: "School transfers", url: "/dashboard/students/admissions", icon: <ClipboardCheckIcon /> },
                 { title: "Attendance", url: "/dashboard/students/attendance", icon: <CalendarIcon /> },
@@ -46,7 +44,7 @@ export const sidebarData = (user: UserAuthResponse | null): SidebarData => ({
             ],
         },
         {
-            title: "Employee Management",
+            title: "Staff",
             icon: <GraduationCapIcon />,
             items: [
                 { title: "All Teachers", url: "/dashboard/teachers", icon: <UserIcon /> },
@@ -58,8 +56,8 @@ export const sidebarData = (user: UserAuthResponse | null): SidebarData => ({
             title: "Academics",
             icon: <BookOpenIcon />,
             items: [
-                { title: "Academic Center", url: "/dashboard/academics", icon: <GraduationCapIcon /> },
-                { title: "Learning Center", url: "/dashboard/learning", icon: <BookOpenIcon /> },
+                { title: "Academic centre", url: "/dashboard/academics", icon: <GraduationCapIcon /> },
+                { title: "Learning centre", url: "/dashboard/learning", icon: <BookOpenIcon /> },
                 { title: "Shared Learning Library", url: "/dashboard/learning-library", icon: <BookOpenIcon /> },
                 { title: "Classes & Courses", url: "/dashboard/course", icon: <BookOpenIcon /> },
                 { title: "Subjects", url: "/dashboard/subjects", icon: <FileTextIcon /> },
@@ -72,7 +70,7 @@ export const sidebarData = (user: UserAuthResponse | null): SidebarData => ({
             items: [
                 { title: "Assessments", url: "/dashboard/exams", icon: <ClipboardListIcon /> },
                 { title: "Online Quizzes", url: "/dashboard/quiz", icon: <ClipboardCheckIcon /> },
-                { title: "Results & Report Cards", url: "/dashboard/results", icon: <FileTextIcon /> },
+                { title: "Results & report cards", url: "/dashboard/results", icon: <FileTextIcon /> },
             ],
         },
         {

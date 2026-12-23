@@ -7,7 +7,7 @@ import { registrationLabel } from "@/components/registration-review"
 import { SchoolDownload } from "@/components/school-download"
 import Link from "next/link"
 import { Campus } from "@/app/(auth)/login/_components/login_left"
-import { GraduationCap, Presentation, BookOpen, ClipboardCheck, ArrowUpRight, CheckCircle2, Circle, RefreshCw } from "lucide-react"
+import { CalendarDays, ChartNoAxesCombined, UserRoundPlus, ChevronDown, Wallet, Settings2, Users, GraduationCap, Presentation, BookOpen, ClipboardCheck, ArrowUpRight, CheckCircle2, Circle, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 import api from "@/lib/axios-setup"
@@ -31,15 +31,40 @@ type Portal = (Overview | {portal: "parent"; children: Learner[]; scheduled?:{na
   | {portal: "staff"}) & {notices?:Notice[]; schedule?:Slot[]}
 
 function Metrics({items}: {items: [string, number, typeof GraduationCap][]}) {
-  return <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-    {items.map(([name, count, Icon]) => <div className="rounded-xl border bg-card p-4 shadow-xs lg:p-5" key={name}>
-      <div className="flex flex-col-reverse items-start justify-between gap-2 sm:flex-row sm:items-center lg:flex-col-reverse lg:items-start xl:flex-row xl:items-center">
+  const colors=["bg-secondary text-primary","bg-sky-500/10 text-chart-2","bg-amber-500/15 text-chart-3","bg-violet-500/10 text-chart-4"]
+  return <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+    {items.map(([name,count,Icon],i)=><div key={name} className="tutor-panel flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:gap-4 sm:p-5">
+      <span className={"w-fit rounded-xl p-3 "+colors[i]}><Icon className="size-5" aria-hidden/></span>
+      <div className="flex flex-col-reverse gap-1">
         <p className="text-sm font-medium text-muted-foreground">{name}</p>
-        <span className="rounded-lg bg-secondary p-2 text-primary"><Icon className="size-5" aria-hidden="true"/></span>
+        <p className="text-3xl leading-none font-semibold tracking-tight tabular-nums">{count.toLocaleString()}</p>
       </div>
-      <p className="mt-2 text-3xl font-semibold tabular-nums">{count.toLocaleString()}</p>
     </div>)}
   </div>
+}
+
+const shortcuts=[
+  ["Student admissions","admissions",UserRoundPlus],
+  ["Class register","students/attendance",ClipboardCheck],
+  ["Timetable","timetable",CalendarDays],
+  ["Results","results",GraduationCap],
+  ["Report monitoring","report-monitor",ChartNoAxesCombined],
+  ["Payments","payments",Wallet],
+  ["User management","access",Users],
+  ["School settings","settings",Settings2],
+] as const
+
+function QuickActions(){
+  return <section className="tutor-panel rounded-2xl border p-4 sm:p-5">
+    <h2 className="mb-4 text-lg font-semibold">Quick access</h2>
+    <div className="grid grid-cols-2 gap-2 sm:gap-3">
+      {shortcuts.map(([label,to,Icon])=><Link key={to} href={"/dashboard/"+to}
+        className="group flex min-w-0 flex-col gap-2 rounded-xl border px-3 py-3 text-sm font-medium transition-colors hover:border-primary/40 hover:bg-secondary sm:flex-row sm:items-center sm:gap-3">
+        <Icon className="size-5 shrink-0 text-primary"/>{label}
+        <ArrowUpRight className="ml-auto hidden size-4 text-muted-foreground group-hover:text-primary 2xl:block"/>
+      </Link>)}
+    </div>
+  </section>
 }
 
 function Learning({learner}: {learner: Learner}) {
@@ -76,11 +101,13 @@ function Setup({overview, profile}: {overview: Overview; profile: boolean}) {
     ["Teaching staff", overview.teachers > 0, "teachers"],
     ["Student enrolment", overview.active_students > 0, "students"],
   ]
-  return <section className="rounded-xl border bg-card p-5">
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">School setup</h2>
-      <span className="rounded-full bg-secondary px-3 py-1 text-xs font-semibold text-secondary-foreground">{items.filter(item => item[1]).length} of {items.length} complete</span></div>
+  const complete=items.filter(item=>item[1]).length
+  return <section className="tutor-panel rounded-2xl border p-4 sm:p-5">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold">School setup</h2>
+      <span className="rounded-full bg-secondary px-3 py-1 text-xs font-semibold text-secondary-foreground">{complete} of {items.length} complete</span></div>
+    <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-primary" style={{width:100*complete/items.length+"%"}}/></div>
     {items.map(([title, done, path]) => <Link key={path} href={"/dashboard/"+path}
-      className="flex items-center gap-3 border-t py-4 text-sm hover:text-primary">
+      className="flex items-center gap-3 border-b py-3 last:border-none text-sm hover:text-primary">
       {done ? <CheckCircle2 aria-label="Complete" className="size-5 text-primary"/> :
         <Circle aria-label="Pending" className="size-5 text-muted-foreground"/>}
       {title}<ArrowUpRight className="ml-auto size-4"/>
@@ -106,22 +133,27 @@ export default function Page() {
   const {school, role, is_platform_admin} = workspace
   const admin = is_platform_admin || role === "school_admin"
   return <main className="space-y-5">
-    <header className="ithute-cover relative isolate flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-2xl p-5 text-white sm:p-7">
-      <div className="pointer-events-none absolute right-36 bottom-0 -z-10 hidden w-60 xl:block"><Campus/></div>
-      <div className="min-w-0 xl:max-w-[50%]"><p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-ithute-mint uppercase before:h-0.5 before:w-6 before:bg-ithute-gold">{role.replaceAll("_"," ")}</p>
-        <h1 className="my-2 text-3xl font-bold wrap-anywhere tracking-tight">{school.name}</h1>
+    <header className="ithute-cover relative isolate flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-2xl p-5 text-white sm:min-h-48 sm:p-8">
+      <div className="pointer-events-none absolute right-0 bottom-0 -z-10 hidden w-[45%] max-w-72 [mask-image:linear-gradient(to_right,transparent,black_18%)] sm:block"><Campus/></div>
+      <div className="min-w-0 max-w-[85%] sm:max-w-[49%]"><p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-ithute-mint uppercase before:h-0.5 before:w-6 before:bg-ithute-gold">{role.replaceAll("_"," ")}</p>
+        <h1 className="my-2 text-3xl sm:text-4xl font-bold wrap-anywhere tracking-tight">{school.name}</h1>
         <p className="text-sm text-white/85">{registrationLabel(school.verification_status, school.is_registered)}
           {portal?.portal === "management" && portal.academic_year && " · " + portal.academic_year}</p></div>
-      <Button variant="secondary" onClick={() => void refreshWorkspace()}><RefreshCw/>Refresh</Button>
+      <Button aria-label="Refresh dashboard" title="Refresh dashboard" size="icon" variant="ghost"
+        className="absolute right-3 top-3 rounded-full border border-white/25 bg-black/35 hover:bg-white/20 hover:text-white"
+        onClick={()=>{setFailed(false);refresh(n=>n+1);void refreshWorkspace()}}><RefreshCw/></Button>
     </header>
     {failed ? <p role="alert">Could not load this workspace. Check your access and refresh.</p> : !portal ? <p role="status">Loading school records…</p> : null}
     {portal?.portal === "management" && <>
       <Metrics items={[["Enrolled students", portal.active_students, GraduationCap], ["Teachers", portal.teachers, Presentation],
         ["Classes", portal.classes, BookOpen], ["Awaiting marking", portal.pending_submissions, ClipboardCheck]]}/>
-      {admin && <div className="flex flex-wrap gap-3"><ClassRegisterDialog/><TeacherRegisterDialog/><StudentRegisterDialog/>{is_platform_admin ?
+      {admin && <div className="dashboard-actions flex flex-wrap items-center gap-2">
+        <StudentRegisterDialog/><TeacherRegisterDialog/><ClassRegisterDialog/>{is_platform_admin ?
         <Button variant="outline" asChild><Link href="/onboarding/school">Add school</Link></Button> :
         <Button variant="outline" asChild><Link href="/dashboard/school-profile">School registration</Link></Button>}</div>}
-      {admin && <Setup overview={portal} profile={!!school.address && !!(school.phone || school.email)}/>}
+      {admin && <div className="grid gap-5 xl:grid-cols-[1.35fr_1fr]">
+        <QuickActions/><Setup overview={portal} profile={!!school.address && !!(school.phone || school.email)}/>
+      </div>}
     </>}
     {portal?.portal === "teacher" && <Metrics items={[["Teaching assignments", portal.teaching_assignments.length, BookOpen],
       ["Recent work awaiting marking", portal.pending_marking.length, ClipboardCheck]]}/>}
@@ -134,7 +166,9 @@ export default function Page() {
     {portal?.portal === "parent" && (portal.children.length ? portal.children.map(child => <Learning key={child.student_id} learner={child}/>) :
       portal.scheduled?.length ? null : <p>No enrolled learners are linked to your account at this school.</p>)}
     {portal?.portal === "staff" && <p>Choose a school service from the navigation menu.</p>}
-    <div className="flex flex-wrap gap-3 rounded-xl border bg-card p-5">
+    <details open={!admin} className="tutor-panel group rounded-2xl border">
+      <summary className="flex items-center justify-between p-5 font-semibold">School services<ChevronDown className="size-5 group-open:rotate-180"/></summary>
+      <div className="flex flex-wrap gap-3 px-5 pb-5">
       {admin && <Button asChild><Link href="/dashboard/setup">Configure school</Link></Button>}
       {(admin || ["principal","vice_principal","registrar","teacher","class_teacher"].includes(role)) && <Button asChild><Link href="/dashboard/students/attendance">Class register</Link></Button>}
       {admin && <Button variant="outline" asChild><Link href="/dashboard/access">User management</Link></Button>}
@@ -153,6 +187,7 @@ export default function Page() {
         ? <Button variant="outline" asChild><Link href="/dashboard/operations">School operations</Link></Button> : null}
       <Button variant="outline" asChild><a href="/research/?view=school">Mobile school</a></Button>
     </div>
+    </details>
     {portal && <Notices key={school.id} id={school.id} manage={admin || ["principal","vice_principal"].includes(role)}
       items={portal.notices} refresh={()=>refresh(n=>n+1)}/>}
   </main>

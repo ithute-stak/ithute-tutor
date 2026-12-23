@@ -55,9 +55,9 @@ function Planner({school,name}:{school:string,name:string}){
   },[school])
   const saved=history.find(h=>h.action==="year_end.preview" && h.plan.source===year?.source && h.plan.target===year?.target)
   return <main className="mx-auto max-w-7xl space-y-5 p-3 sm:p-6">
-    <header className="rounded-2xl bg-gradient-to-br from-[#10263e] to-[#126c75] p-6 text-white">
+    <header className="rounded-2xl ithute-cover p-5 text-white sm:p-7">
       <div className="flex items-center gap-2 text-sm text-teal-100"><GraduationCap/>{name}</div>
-      <h1 className="my-2 text-2xl font-bold">Academic year-end</h1>
+      <h1 className="my-2 text-2xl font-bold sm:text-3xl">Academic year-end</h1>
       <p className="text-sm">Allocate classes, review exceptions and confirm one rollover for the whole school.</p>
     </header>
     {error && <div role="alert" className={panel}>{error}</div>}
