@@ -17,8 +17,9 @@ def assignment_query(db, context):
     ).outerjoin(AcademicTerm, AcademicTerm.id == TeachingAssignment.term_id).filter(
         Teacher.school_id == context.school_id, Teacher.user_id == context.user_id,
         TeachingAssignment.school_id == context.school_id, TeachingAssignment.is_active.is_(True),
-        AcademicYear.is_current.is_(True), AcademicYear.is_closed.is_(False),
-        or_(TeachingAssignment.term_id.is_(None), AcademicTerm.is_current.is_(True))
+        AcademicYear.school_id == context.school_id, AcademicYear.is_current.is_(True), AcademicYear.is_closed.is_(False),
+        or_(TeachingAssignment.term_id.is_(None), (AcademicTerm.school_id == context.school_id) &
+            AcademicTerm.is_current.is_(True) & AcademicTerm.is_closed.is_(False))
     )
 
 
