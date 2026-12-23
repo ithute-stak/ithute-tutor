@@ -2303,7 +2303,7 @@ def exercise_report_review(db, ctx, learner, staff, assignment, term, other):
     with pytest.raises(HTTPException,match="changed"):
         bulk.publish(room,term.id,batch,db,ctx)
     exercise_activity(db,ctx,room,term.id,uid,learner)
-    rr.save_style(rr.Style(revision=style.revision), db, ctx)
+    rr.save_style(rr.Style(revision=rr.get_style(db,ctx).revision), db, ctx)
     with pytest.raises(HTTPException,match="Enable"):
         bulk.roster(room,term.id,db,ctx)
 
@@ -2381,3 +2381,54 @@ def exercise_activity(db,ctx,room,term,uid,learner):
     assert track.remind(room,term,track.Selection(keys=[latest["key"]]),db,ctx)["queued"]==1
     rr.ac.report_pdf(uid,term,db,parent)
     assert not deliver_reminder(db,sid,box.append) and len(box)==1
+    from utils.report_mail import deliver_automatic
+    previous = rr.get_style(db,ctx)
+    schedule = rr.save_style(previous.model_copy(update=dict(automatic=True,first_days=2,interval_days=4,max_reminders=2)),db,ctx)
+    assert not deliver_automatic(db,sid,box.append)
+    # Give this new publication its own timestamp within the test's outer transaction.
+    db.execute(text("DELETE FROM tutor_report_activity WHERE student_id=:uid"),dict(uid=uid))
+    rr.save_pdf(db,ctx,uid,term,b"%PDF-test","test")
+    db.commit()
+    assert not deliver_automatic(db,sid,box.append)
+    def age(days):
+        for table in ("tutor_report_review","tutor_report_activity"):
+            db.execute(text(f"""UPDATE {table} SET published_at=now()-interval '24 hours'*:days
+                WHERE student_id=:uid AND term_id=:term"""),dict(uid=uid,term=term,days=days))
+        db.commit()
+    age(1)
+    assert not deliver_automatic(db,sid,box.append)
+    age(2)
+    assert deliver_automatic(db,sid,box.append)
+    assert len(box)==2 and box[-1]["To"]==email and not list(box[-1].iter_attachments())
+    assert not deliver_automatic(db,sid,box.append)
+    def since(days):
+        db.execute(text("""UPDATE tutor_report_activity SET auto_last_at=now()-interval '24 hours'*:days,
+            reminded_at=now()-interval '24 hours'*:days WHERE student_id=:uid"""),dict(uid=uid,days=days))
+        db.commit()
+    since(3)
+    assert not deliver_automatic(db,sid,box.append)
+    since(4)
+    assert deliver_automatic(db,sid,box.append)
+    assert activity()["automatic_count"]==2
+    since(8)
+    assert not deliver_automatic(db,sid,box.append)
+    schedule = rr.save_style(schedule.model_copy(update={"max_reminders":3}),db,ctx)
+    def offline(message):
+        raise RuntimeError("test relay offline")
+    with pytest.raises(RuntimeError,match="offline"):
+        deliver_automatic(db,sid,offline)
+    assert activity()["automatic_state"]=="failed" and activity()["automatic_count"]==3
+    schedule = rr.save_style(schedule.model_copy(update={"automatic":False}),db,ctx)
+    assert not db.scalar(text("SELECT auto_address FROM tutor_report_activity WHERE student_id=:uid"),dict(uid=uid))
+    rr.save_style(schedule.model_copy(update={"automatic":True,"max_reminders":4}),db,ctx)
+    since(5)
+    assert not deliver_automatic(db,sid,box.append)
+
+
+def test_school_reminder_fields():
+    from routes.report_review import Style
+    from pydantic import ValidationError
+    assert not Style().automatic
+    for data in [dict(first_days=0),dict(interval_days=-1),dict(max_reminders=31),dict(interval_days=2.5)]:
+        with pytest.raises(ValidationError):
+            Style(**data)

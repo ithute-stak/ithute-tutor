@@ -212,7 +212,7 @@ function PublishedReports({school,path,title}:{school:string;path:string;title:s
   </div>
 }
 
-type Activity={key:string;learner:string;number:string;parent:string;address?:string;mail?:string;accepted?:string;opened?:string;downloaded?:string;confirmed?:string;reminder?:string;reminded?:string;cooldown:boolean;eligible:boolean}
+type Activity={automatic_count?:number;automatic_last?:string;automatic_state?:string;key:string;learner:string;number:string;parent:string;address?:string;mail?:string;accepted?:string;opened?:string;downloaded?:string;confirmed?:string;reminder?:string;reminded?:string;cooldown:boolean;eligible:boolean}
 const time=(value?:string)=>value?new Date(value).toLocaleString("en-GB",{dateStyle:"short",timeStyle:"short"}):"—"
 function ActivityList({items,busy,send}:{items:Activity[];busy:boolean;send:(keys:string[])=>void}){
   const [pending,filter]=useState(false)
@@ -241,6 +241,7 @@ function ActivityList({items,busy,send}:{items:Activity[];busy:boolean;send:(key
           <div><dt>Downloaded</dt><dd>{time(a.downloaded)}</dd></div>
           <div><dt>Reminder</dt><dd>{a.reminder||"—"} {a.reminded&&time(a.reminded)} {a.cooldown&&"· 24h limit"}</dd></div>
         </dl>
+        {!!a.automatic_count&&<p className="text-xs">Automatic attempts · {a.automatic_count} · Last attempt {time(a.automatic_last)} · {a.automatic_state}</p>}
       </div>)}
     </div>
   </div>

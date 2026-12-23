@@ -87,6 +87,9 @@ def deliver_reports(send):
             for _ in range(25):
                 if not deliver_reminder(db,sid,send):
                     break
+            for _ in range(25):
+                if not deliver_automatic(db,sid,send):
+                    break
 
 
 def deliver_reminder(db,sid,send):
@@ -106,14 +109,7 @@ def deliver_reminder(db,sid,send):
             and item.published_at==item.current_stamp
             and not (item.opened_at or item.downloaded_at or item.confirmed_at)):
         key = digest(f"{sid}:{item.student_id}:{item.term_id}:{item.guardian_id}:{item.requested_at}")
-        message = EmailMessage()
-        message["From"] = "Ithute Tutor <tutor@ithute.co.ls>"
-        message["To"] = address
-        message["Message-ID"] = f"<reminder-{key}@tutor.ithute.co.ls>"
-        message["Subject"] = "Reminder to review a school report"
-        link = settings.TUTOR_FRONTEND_URL.rstrip("/")+"/dashboard?family=results"
-        message.set_content(f"{item.name}\n\nPlease sign in and open Results to review your learner’s report. "
-                            f"If you already read the attachment, you can confirm receipt in Tutor.\n{link}")
+        message = reminder_message(item.name,address,key)
         try:
             send(message)
             state = "sent"
@@ -127,6 +123,67 @@ def deliver_reminder(db,sid,send):
         AND guardian_id=:guardian AND published_at=:stamp"""),
         dict(state=state,sid=sid,student=item.student_id,term=item.term_id,
              guardian=item.guardian_id,stamp=item.published_at))
+    db.commit()
+    if error:
+        raise error
+    return True
+
+
+def reminder_message(name,address,key):
+    message = EmailMessage()
+    message["From"] = "Ithute Tutor <tutor@ithute.co.ls>"
+    message["To"] = address
+    message["Message-ID"] = f"<reminder-{key}@tutor.ithute.co.ls>"
+    message["Subject"] = "Reminder to review a school report"
+    link = settings.TUTOR_FRONTEND_URL.rstrip("/")+"/dashboard?family=results"
+    message.set_content(f"{name}\n\nPlease sign in and open Results to review your learner’s report. "
+                        f"If you already read the attachment, you can confirm receipt in Tutor.\n{link}")
+    return message
+
+
+def deliver_automatic(db,sid,send):
+    """Claim one due parent/report. Each relay attempt consumes one scheduled slot."""
+    bind_school(db,sid)
+    item = db.execute(text("""SELECT a.*,s.name FROM tutor_report_activity a
+        JOIN tutor_report_review r USING(school_id,student_id,term_id,published_at)
+        JOIN tutor_report_style d USING(school_id)
+        JOIN schools s ON s.id=a.school_id
+        LEFT JOIN tutor_report_mail m USING(school_id,student_id,term_id,published_at,guardian_id)
+        WHERE a.school_id=:sid AND a.auto_address IS NOT NULL
+        AND a.confirmed_at IS NULL AND a.opened_at IS NULL AND a.downloaded_at IS NULL
+        AND (d.style->>'automatic')::boolean AND (d.style->>'reviewed')::boolean
+        AND r.published IS NOT NULL AND s.is_registered AND s.is_active
+        AND (m.state IS NULL OR m.state IN ('sent','link')) AND a.state IS DISTINCT FROM 'queued'
+        AND a.auto_count < (d.style->>'max_reminders')::integer
+        AND greatest(r.published_at,m.accepted_at)
+            + interval '24 hours'*(d.style->>'first_days')::integer <= now()
+        AND coalesce(greatest(a.auto_last_at,a.requested_at,a.reminded_at)
+            + interval '24 hours'*(d.style->>'interval_days')::integer <= now(),true)
+        ORDER BY a.published_at,a.student_id,a.guardian_id LIMIT 1 FOR UPDATE OF a SKIP LOCKED"""),
+        dict(sid=sid)).first()
+    if not item:
+        return False
+    address = recipients(db,sid,item.student_id).get(item.guardian_id)
+    params = dict(sid=sid,student=item.student_id,term=item.term_id,guardian=item.guardian_id,
+                  stamp=item.published_at)
+    where = """WHERE school_id=:sid AND student_id=:student AND term_id=:term
+        AND guardian_id=:guardian AND published_at=:stamp"""
+    if not address or digest(address)!=item.auto_address:
+        db.execute(text("UPDATE tutor_report_activity SET auto_address=NULL,auto_status='cancelled' "+where),params)
+        db.commit()
+        return True
+    key = digest(f"auto:{sid}:{item.student_id}:{item.term_id}:{item.guardian_id}:{item.published_at}:{item.auto_count}")
+    state = "sent"
+    error = None
+    try:
+        send(reminder_message(item.name,address,key))
+    except Exception as exc:
+        state = "failed"
+        error = exc
+    db.execute(text("""UPDATE tutor_report_activity SET auto_count=auto_count+1,
+        auto_last_at=clock_timestamp(),auto_status=:state,
+        reminded_at=CASE WHEN :state='sent' THEN clock_timestamp() ELSE reminded_at END
+        """+where),dict(**params,state=state))
     db.commit()
     if error:
         raise error
