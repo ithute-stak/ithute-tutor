@@ -1653,7 +1653,7 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
     from fastapi.testclient import TestClient
     from database.multi_tenant_school_management.models.academic_core import AcademicYear
     from database.multi_tenant_school_management.models import SchoolClass, StudentEnrollment, ParentStudent
-    from routes import school_intake as intake
+    from routes.service import intake_calendar
     from utils.auth.local_school import activate
 
     db, _, (a, b), _ = workspace
