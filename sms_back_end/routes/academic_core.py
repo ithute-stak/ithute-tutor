@@ -1,3 +1,4 @@
+from collections import defaultdict
 from datetime import date, time
 from decimal import Decimal
 from typing import Literal
@@ -17,7 +18,7 @@ from database.multi_tenant_school_management.models.academic_core import (
     TimetableEntry,
 )
 from database.multi_tenant_school_management.models import (
-    Class,
+    Class, Grade,
     ParentStudent,
     School,
     SchoolClass,
@@ -692,13 +693,25 @@ def report_card(
             Assessment.school_id == context.school_id, Assessment.term_id == term.id,
             Assessment.class_id == enrollment.class_id, Assessment.is_published.is_(True)
         ).all()
+    if policy.promotion and policy.promotion.all_subjects:
+        expected = curriculum(db, context.school_id).get(db.get(Class, enrollment.class_id).grade_id, [])
     subject_results, overall = summarize_results(rows, expected, policy)
+    recommendation = promotion_outcome(policy, subject_results, overall)
+    progression_average = None
+    if policy.promotion and policy.promotion.basis == "annual":
+        terms = db.query(AcademicTerm).filter_by(school_id=context.school_id,
+            academic_year_id=term.academic_year_id).order_by(AcademicTerm.start_date).all()
+        recommendation = None
+        if term.id == terms[-1].id:
+            progression_average, recommendation = progression_scores(db, context.school_id, terms, policy,
+                {enrollment.class_id: db.get(Class, enrollment.class_id).grade_id}, student_id)(enrollment)
     for subject_result in subject_results:
         subject_result["grade"] = policy.grade(subject_result["percentage"])
     return {
         "template": policy.template,
         "signature": policy.signature,
-        "promotion": policy.recommendation([item["percentage"] for item in subject_results], overall),
+        "promotion": recommendation,
+        "annual_average": progression_average,
         "report_title": policy.report_title,
         "report_note": policy.report_note,
         "overall_grade": policy.grade(overall),
@@ -712,6 +725,62 @@ def report_card(
         "subjects": subject_results,
         "overall_percentage": overall,
     }
+
+
+def curriculum(db, sid):
+    subjects = {}
+    for grade, subject in db.query(SchoolGradeSubject.grade_id, Subject).join(
+        Subject, Subject.id == SchoolGradeSubject.subject_id
+    ).filter(SchoolGradeSubject.school_id == sid):
+        subjects.setdefault(grade, []).append(subject)
+    return subjects
+
+
+def promotion_outcome(policy, subjects, mean):
+    by_subject = {s["subject_id"]: s["percentage"] for s in subjects}
+    return policy.recommendation(list(by_subject.values()), mean, by_subject)
+
+
+def progression_scores(db, sid, terms, policy, room_grades, student_id=None):
+    """Use a single batch of published marks for the roster or a single report."""
+    ids = [term.id for term in terms]
+    expected, results = defaultdict(list), defaultdict(list)
+    filters = (Assessment.school_id == sid, Assessment.term_id.in_(ids), Assessment.is_published.is_(True))
+    full = policy.promotion and policy.promotion.all_subjects
+    courses = curriculum(db, sid) if full else {}
+    if not full:
+        for room, term, subject in db.query(Assessment.class_id, Assessment.term_id, Subject).join(
+            Subject, Subject.id == Assessment.subject_id
+        ).filter(*filters):
+            expected[room, term].append(subject)
+    query = db.query(AssessmentResult, Assessment, Subject).join(
+        Assessment, Assessment.id == AssessmentResult.assessment_id
+    ).join(Subject, Subject.id == Assessment.subject_id).filter(*filters, AssessmentResult.school_id == sid)
+    if student_id:
+        query = query.filter(AssessmentResult.student_id == student_id)
+    for row in query:
+        results[row[0].student_id, row[1].term_id].append(row)
+
+    def score(enrollment):
+        totals = defaultdict(list)
+        means = []
+        room = enrollment.class_id
+        for term in ids:
+            required = courses.get(room_grades[room], []) if full else expected[room, term]
+            subjects, mean = summarize_results(results[enrollment.student_id, term], required, policy)
+            if not policy.promotion:
+                return mean, None
+            if mean is None or any(s["percentage"] is None for s in subjects):
+                return None, "Incomplete"
+            means.append(Decimal(str(mean)))
+            for subject in subjects:
+                totals[subject["subject_id"]].append(Decimal(str(subject["percentage"])))
+        if any(len(values) != len(ids) for values in totals.values()):
+            return None, "Incomplete"
+        mean = float(round(sum(means) / len(ids), 2))
+        marks = {key: float(round(sum(values) / len(ids), 2)) for key, values in totals.items()}
+        return mean, policy.recommendation(list(marks.values()), mean, marks)
+    return score
 
 
 def summarize_results(rows, expected, policy):
@@ -809,6 +878,8 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
         lines.append((f'{subject["subject"]} ({subject["assessments_count"]} scored)',
                       percent(subject["percentage"], subject["grade"])))
     lines.append(("Mean across scored subjects", percent(card["overall_percentage"], card["overall_grade"])))
+    if card["annual_average"] is not None:
+        lines.append(("Annual average", percent(card["annual_average"], None)))
     if card["promotion"]:
         lines.append(("Promotion recommendation", card["promotion"]))
     if card["report_note"]:
@@ -862,6 +933,42 @@ def holidays(db: Session = Depends(get_db), context: SchoolContext = Depends(get
     return sorted(rules_for(db, context.school_id).holidays, key=lambda h: h.start)
 
 
+def progression_catalog(db, sid):
+    grades = db.query(Grade).join(Class, Class.grade_id == Grade.id).join(
+        SchoolClass, SchoolClass.class_id == Class.id
+    ).filter(SchoolClass.school_id == sid).order_by(Grade.name, Grade.id).all()
+    offered = {g.id: set() for g in grades}
+    names = {}
+    for grade, subject in db.query(SchoolGradeSubject.grade_id, Subject).join(
+        Subject, Subject.id == SchoolGradeSubject.subject_id
+    ).filter(SchoolGradeSubject.school_id == sid):
+        if grade in offered:
+            offered[grade].add(subject.id)
+            names[subject.id] = subject.name
+    common = set.intersection(*offered.values()) if offered else set()
+    return dict(grades=[dict(id=g.id, name=g.name) for g in grades],
+                subjects=[dict(id=k, name=names[k]) for k in sorted(common, key=names.get)],
+                minimum_courses=min(map(len, offered.values()), default=0))
+
+
+@router.get("/configuration/progression")
+def progression_options(db: Session = Depends(get_db),
+                        context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
+    return progression_catalog(db, context.school_id)
+
+
+def validate_progression(db, sid, rule):
+    if not rule or not (rule.compulsory or rule.grade_order or rule.all_subjects):
+        return
+    catalog = progression_catalog(db, sid)
+    if rule.grade_order and set(rule.grade_order) != {g["id"] for g in catalog["grades"]}:
+        raise HTTPException(422, "Include every grade in this school in progression order.")
+    if not set(rule.compulsory) <= {s["id"] for s in catalog["subjects"]}:
+        raise HTTPException(422, "Compulsory subjects must be offered in every grade.")
+    if rule.subjects > catalog["minimum_courses"]:
+        raise HTTPException(422, "The required pass count exceeds the subjects in a grade.")
+
+
 @router.get("/configuration", response_model=Configuration)
 def get_configuration(db: Session = Depends(get_db),
                       context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
@@ -882,6 +989,7 @@ def save_configuration(payload: Configuration, db: Session = Depends(get_db),
     if any(getattr(current.rules, key) != getattr(payload.rules, key) for key in
            set(type(current.rules).model_fields) - payload.rules.model_fields_set):
         raise HTTPException(409, "New settings are available. Reload before saving.")
+    validate_progression(db, school.id, payload.rules.promotion)
     updated = payload.model_dump(mode="json", exclude={"school_id"})
     updated["revision"] += 1
     school.settings_json = {**(school.settings_json or {}), KEY: updated}

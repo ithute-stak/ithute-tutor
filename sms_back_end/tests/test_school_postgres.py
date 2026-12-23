@@ -2000,3 +2000,116 @@ def test_admin_school_users(workspace):
     assert any(row["number"] == registered["number"] and row["placement"]["status"] == "active" for row in entries)
     with pytest.raises(HTTPException, match="full"):
         users.register(student.model_copy(update={"email":f"{uuid4()}@example.org","first_name":"Second"}), db, ctx)
+
+
+@pytest.mark.parametrize("basis", ["annual", "final"])
+def test_school_progression_policy(workspace, monkeypatch, basis):
+    from datetime import date
+    from database.multi_tenant_school_management.models import (
+        Class, Grade, Person, SchoolClass, SchoolGradeSubject, Student, StudentEnrollment, Subject)
+    from database.multi_tenant_school_management.models.academic_core import (
+        AcademicTerm, Assessment, AssessmentResult)
+    from routes import academic_core as ac, year_end as end
+    from utils.school_policy import Promotion
+
+    db, user, (other, school), _ = workspace
+    ctx = select_school(db, user, school)
+    sid = school.id
+    monkeypatch.setattr(end, "school_today", lambda *_: date(2028, 1, 1))
+
+    def calendar(year, current):
+        return ac.create_calendar(ac.CalendarCreate(name=str(year), start_date=date(year, 1, 1),
+            end_date=date(year, 12, 31), current_sequence=current, terms=[dict(name=f"Term {i+1}",
+            start_date=date(year, i*3+1, 1), end_date=date(year, i*3+3, 28)) for i in range(4)]), db, ctx)
+
+    old, new = calendar(2027, 4), calendar(2028, None)
+    terms = db.query(AcademicTerm).filter_by(academic_year_id=old.id).order_by(AcademicTerm.sequence).all()
+    subjects = [Subject(name=n) for n in ("English", "Mathematics", "Sesotho", "Science", "Life Skills", "Social Studies")]
+    grades = [Grade(name=n) for n in ("Grade-R", "Grade-1", "Grade-2", "Grade-12")]
+    db.add_all(grades + subjects)
+    db.flush()
+    rooms = []
+    for grade in grades:
+        room = Class(name="A", grade_id=grade.id)
+        db.add(room)
+        db.flush()
+        rooms.append(room.id)
+        db.add(SchoolClass(school_id=sid, class_id=room.id, capacity=10))
+        for subject in subjects:
+            db.add(SchoolGradeSubject(school_id=sid, grade_id=grade.id, subject_id=subject.id,
+                                      daily_credit_hours=1, weekly_credit_hours=5))
+    db.flush()
+    cfg = ac.get_configuration(db, ctx)
+    cfg.rules.weights = {"assignment": 20, "quiz": 10, "test": 20, "exam": 50}
+    cfg.rules.promotion = Promotion(average=50, pass_mark=50, subjects=4, basis=basis,
+        all_subjects=True, compulsory=[s.id for s in subjects[:3]], grade_order=[g.id for g in grades])
+    bad = cfg.model_copy(deep=True)
+    bad.rules.promotion.compulsory = [uuid4()]
+    with pytest.raises(HTTPException, match="Compulsory"):
+        ac.save_configuration(bad, db, ctx)
+    ac.save_configuration(cfg, db, ctx)
+    pupils = []
+    for room in (rooms[1], rooms[1], rooms[-1]):
+        uid = uuid4()
+        db.add(User(id=uid, school_id=sid, username=str(uid), email=f"{uid}@example.org", role="student"))
+        db.flush()
+        db.add(SchoolMembership(school_id=sid, user_id=uid, role="student"))
+        db.flush()
+        db.add(Person(id=uid, first_name="Test", last_name="Learner", gender="female",
+                      date_of_birth=date(2010, 1, 1), nationality="Mosotho"))
+        db.flush()
+        db.add(Student(id=uid, admission_number=uuid4().hex[:12], class_id=room))
+        db.flush()
+        pupils.append(StudentEnrollment(school_id=sid, student_id=uid, class_id=room,
+                                         academic_year_id=old.id, start_date=old.start_date))
+    db.add_all(pupils)
+    db.flush()
+    for term in terms:
+        for room in (rooms[1], rooms[-1]):
+            for subject in subjects:
+                for category in cfg.rules.weights:
+                    item = Assessment(id=uuid4(), school_id=sid, academic_year_id=old.id, term_id=term.id,
+                        subject_id=subject.id, class_id=room, title=category, assessment_type=category,
+                        assessment_date=term.end_date, max_score=100, weight=1, is_locked=True, is_published=True)
+                    db.add(item)
+                    db.flush()
+                    for i, pupil in enumerate(pupils):
+                        if pupil.class_id != room:
+                            continue
+                        score = (60 if term.sequence < 4 else 80) if i == 0 else 70
+                        if i == 1 and subject == subjects[2]:
+                            score = 49
+                        result = AssessmentResult(school_id=sid, assessment_id=item.id,
+                                                  student_id=pupil.student_id, score=score)
+                        db.add(result)
+    db.flush()
+    data = end.workspace(db, ctx)
+    by_id = {r["student"]: r for r in data["learners"]}
+    assert [by_id[p.student_id]["recommendation"] for p in pupils] == ["Eligible", "Review", "Eligible"]
+    assert by_id[pupils[0].student_id]["mean"] == (65 if basis == "annual" else 80)
+    card = ac.report_card(pupils[0].student_id, terms[-1].id, db, ctx)
+    assert card["annual_average"] == (65 if basis == "annual" else None)
+    assert card["promotion"] == "Eligible"
+    result.score = None
+    db.flush()
+    assert next(r for r in end.workspace(db, ctx)["learners"] if r["student"] == pupils[-1].student_id
+                )["recommendation"] == "Incomplete"
+    result.score = 70
+    db.flush()
+    plan = end.Plan(school_id=sid, source=old.id, target=new.id, decisions=[
+        end.Choice(enrollment=pupils[0].id, action="promote", destination=rooms[2]),
+        end.Choice(enrollment=pupils[1].id, action="repeat", destination=rooms[1]),
+        end.Choice(enrollment=pupils[2].id, action="graduate")])
+    for action, dest, error in [("graduate", None, "final grade"), ("promote", rooms[3], "next grade")]:
+        invalid = plan.model_copy(deep=True)
+        invalid.decisions[0] = end.Choice(enrollment=pupils[0].id, action=action, destination=dest)
+        with pytest.raises(HTTPException, match=error):
+            end.preview(invalid, db, ctx)
+    preview = end.preview(plan, db, ctx)
+    assert not preview["overrides"]
+    outcome = end.complete(end.Confirm(school_id=sid, preview=preview["preview"], confirm=True), db, ctx)
+    assert outcome["counts"] == {"promote": 1, "repeat": 1, "graduate": 1}
+    assert pupils[2].status == "graduated"
+    assert {r.student_id: r.class_id for r in db.query(StudentEnrollment).filter_by(
+        school_id=sid, is_current=True, academic_year_id=new.id)} == {
+            pupils[0].student_id: rooms[2], pupils[1].student_id: rooms[1]}

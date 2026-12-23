@@ -2,8 +2,11 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 
 const categories = ["assignment","quiz","test","project","practical","exam","other"]
+type Option={id:string;name:string}
+export type Catalog={grades:Option[];subjects:Option[];minimum_courses:number}
 export type AcademicRules = {
-  promotion: { average:number; pass_mark:number; subjects:number } | null
+  promotion: { average:number; pass_mark:number; subjects:number
+    compulsory:string[]; basis:"annual"|"final"; all_subjects:boolean; grade_order:string[] } | null
   weights: Record<string,number>
   template: "standard"|"detailed"|"summary"
   signature: string
@@ -22,20 +25,64 @@ export function invalidRules(r:AcademicRules){
 
 const section="space-y-3 rounded-2xl border bg-card p-5 text-sm min-w-0"
 const hint="text-muted-foreground"
-export function AcademicOptions({rules,change}:{rules:AcademicRules,change:(v:Partial<AcademicRules>)=>void}){
+export function AcademicOptions({rules,change,catalog}:{catalog:Catalog,rules:AcademicRules,change:(v:Partial<AcademicRules>)=>void}){
   const {promotion,numbering,holidays,weights}=rules
+  const order=promotion?.grade_order??[]
+  const names=Object.fromEntries(catalog.grades.map(g=>[g.id,g.name]))
+  function move(index:number,delta:number){
+    if(!promotion)return
+    const ids=[...order]
+    const [grade]=ids.splice(index,1)
+    ids.splice(index+delta,0,grade)
+    change({promotion:{...promotion,grade_order:ids}})
+  }
   const total=Object.values(weights).reduce((a,b)=>a+b,0)
   return <>
     <section className={section}>
       <h2 className="text-lg font-semibold">Promotion rules</h2>
-      <p className={hint}>Show a recommendation on term reports. Staff decide whether to move a learner to another class.</p>
+      <p className={hint}>Managers confirm each decision at year-end. Exceptions and incomplete results require a recorded reason.</p>
       <label className="flex items-center gap-2"><input type="checkbox" checked={!!promotion}
-        onChange={e=>change({promotion:e.target.checked?{average:50,pass_mark:50,subjects:1}:null})}/>Recommend promotion</label>
+        onChange={e=>change({promotion:e.target.checked?{average:50,pass_mark:50,subjects:1,compulsory:[],basis:"final",all_subjects:false,grade_order:[]}:null})}/>Recommend promotion</label>
       {promotion && <div className="grid gap-3 sm:grid-cols-3">
         {([["average","Mean required %"],["pass_mark","Subject pass %"],["subjects","Subjects to pass"]] as const).map(([key,label])=>
           <label key={key}>{label}<Input type="number" required min={key==="subjects"?1:0} max={100}
             value={promotion[key]} onChange={e=>change({promotion:{...promotion,[key]:Number(e.target.value)}})}/></label>)}
       </div>}
+      {promotion && <>
+        <label className="block">Year-end calculation
+          <select className="mt-1 block w-full rounded-md border bg-background p-2" value={promotion.basis}
+            onChange={e=>change({promotion:{...promotion,basis:e.target.value==="annual"?"annual":"final"}})}>
+            <option value="annual">Equal average of all terms</option>
+            <option value="final">Final term only</option>
+          </select>
+        </label>
+        <label className="flex gap-2"><input type="checkbox" checked={promotion.all_subjects}
+          onChange={e=>change({promotion:{...promotion,all_subjects:e.target.checked}})}/>
+          Require complete results for every subject offered in the grade</label>
+        <fieldset className="space-y-2 border-y py-3">
+          <legend className="font-medium">Compulsory subjects</legend>
+          <p className={hint}>Each selected subject must meet the subject pass mark. Only subjects offered in every grade appear here.</p>
+          <div className="grid gap-2 sm:grid-cols-2">{catalog.subjects.map(s=>
+            <label key={s.id} className="flex gap-2"><input type="checkbox" checked={promotion.compulsory.includes(s.id)}
+              onChange={e=>change({promotion:{...promotion,compulsory:e.target.checked?
+                [...promotion.compulsory,s.id]:promotion.compulsory.filter(id=>id!==s.id)}})}/>{s.name}</label>)}</div>
+          {promotion.compulsory.some(id=>!catalog.subjects.some(s=>s.id===id))&&
+            <Button type="button" variant="outline" onClick={()=>change({promotion:{...promotion,compulsory:[]}})}>Clear unavailable subject choices</Button>}
+        </fieldset>
+        <label className="flex gap-2"><input type="checkbox" disabled={!catalog.grades.length&&!order.length} checked={!!order.length}
+          onChange={e=>change({promotion:{...promotion,grade_order:e.target.checked?
+            [...catalog.grades].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})).map(g=>g.id):[]}})}/>
+          Enforce a grade sequence</label>
+        {order.length>0 && <>
+          <p className={hint}>Arrange grades from first to last. Learners repeat in the same grade, advance one grade or graduate from the last grade.</p>
+          <ol className="space-y-1">{order.map((id,i)=><li key={id} className="flex items-center gap-2 rounded-md bg-muted px-3 py-1">
+            <span className="flex-1">{i+1}. {names[id]??"Unavailable"} {i===order.length-1?"· Graduation":""}</span>
+            {([-1,1] as const).map(d=><Button type="button" size="sm" variant="outline" key={d}
+              disabled={i+d<0||i+d>=order.length} aria-label={"Move "+names[id]+(d<0?" up":" down")}
+              onClick={()=>move(i,d)}>{d<0?"↑":"↓"}</Button>)}
+          </li>)}</ol>
+        </>}
+      </>}
     </section>
     <section className={section}>
       <h2 className="text-lg font-semibold">Assessment weighting</h2>

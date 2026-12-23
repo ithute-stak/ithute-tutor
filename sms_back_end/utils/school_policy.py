@@ -29,6 +29,17 @@ class Promotion(Fields):
     average: Percent
     pass_mark: Percent
     subjects: int = Field(strict=True, ge=1, le=100)
+    compulsory: list[UUID] = Field(default_factory=list, max_length=100)
+    all_subjects: bool = Field(default=False, strict=True)
+    basis: Literal["final", "annual"] = "final"
+    grade_order: list[UUID] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def unique_choices(self):
+        for choices in (self.compulsory, self.grade_order):
+            if len(choices) != len(set(choices)):
+                raise ValueError("Choose each subject and grade only once.")
+        return self
 
 
 class Holiday(Fields):
@@ -99,12 +110,17 @@ class Rules(Fields):
             total += earned / possible * percent
         return total
 
-    def recommendation(self, scores, mean):
+    def recommendation(self, scores, mean, by_subject=None):
         if not self.promotion:
             return None
         rule = self.promotion
         if mean is None or None in scores or len(scores) < rule.subjects:
             return "Incomplete"
+        required = [(by_subject or {}).get(str(key)) for key in rule.compulsory]
+        if None in required:
+            return "Incomplete"
+        if any(score < rule.pass_mark for score in required):
+            return "Review"
         passed = sum(score >= rule.pass_mark for score in scores)
         return "Eligible" if mean >= rule.average and passed >= rule.subjects else "Review"
 
