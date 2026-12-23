@@ -2,6 +2,8 @@
 
 import {useEffect,useState} from "react"
 import Link from "next/link"
+import api from "@/lib/axios-setup"
+import {config} from "./portal-controls"
 import {SchoolTermPicker} from "./calendar-settings"
 import {RecordTable} from "./record-table"
 import {Button} from "./ui/button"
@@ -17,6 +19,28 @@ import {TeacherRegisterDialog} from "@/app/(dashboard)/dashboard/_components/_pe
 import StudentAttendanceDialog from "@/app/(dashboard)/dashboard/(student_management)/students/_components/student_attendance_register"
 
 const fullName=({user}:{user:UserRead})=>[user.person?.first_name,user.person?.last_name].filter(Boolean).join(" ")||user.username
+
+type Contact={teacher:string|null,email:string|null}
+
+function useTeacherEmails(school?:string){
+  const [contacts,setContacts]=useState<{school:string,emails:Map<string,string>}>()
+  useEffect(()=>{
+    if(!school)return
+    const controller=new AbortController()
+    api.get<{people:Contact[]}>("/api/workspace/users",{...config(school),signal:controller.signal})
+      .then(({data})=>{
+        if(controller.signal.aborted)return
+        const emails=new Map<string,string>()
+        for(const person of data.people){
+          if(person.teacher && person.email)emails.set(person.teacher,person.email)
+        }
+        setContacts({school,emails})
+      })
+      .catch(()=>{if(!controller.signal.aborted)setContacts(undefined)})
+    return ()=>controller.abort()
+  },[school])
+  return school && contacts?.school===school ? contacts.emails : undefined
+}
 
 function Overview({count}:{count:number}){
   const [stats,set]=useState<AttendanceKPI>()
@@ -39,8 +63,9 @@ export function PeopleDirectory({teachersOnly=false,overview=false}:{teachersOnl
   const {workspace}=useSchoolWorkspace()
   const {students,teachers,classes,grade}=useAppData()
   const {loading,error}=useAppSelector(s=>teachersOnly?s.teacher:s.students)
+  const admin=workspace?.is_platform_admin||workspace?.role==="school_admin"
+  const emails=useTeacherEmails(teachersOnly && admin ? workspace?.school.id : undefined)
   if(!workspace)return null
-  const admin=workspace.is_platform_admin||workspace.role==="school_admin"
   const manage=admin||["principal","vice_principal",...(teachersOnly?["hr_manager"]:["registrar","admissions_officer"])].includes(workspace.role)
   const grades=new Map(grade.map(g=>[g.id,g.name.replace(/^Grade-/,"Grade ")]))
   const rooms=new Map(classes.map(c=>[c.id,[grades.get(c.grade_id),c.name].filter(Boolean).join(" · ")]))
@@ -69,7 +94,8 @@ export function PeopleDirectory({teachersOnly=false,overview=false}:{teachersOnl
         error&&!records.length?<p role="alert" className="py-5">Could not load this directory. Check your access and refresh.</p>:
         teachersOnly?<RecordTable name="Teachers" rows={teachers} rowKey={r=>r.id} columns={[
           {label:"Teacher",value:fullName},
-          {label:"Email",value:r=>r.user.email},
+          {label:"Email",value:r=>emails?.get(r.id) ??
+            (r.user.email?.endsWith("@local.tutor.ithute.co.ls") ? null : r.user.email)},
           {label:"Role",value:r=>r.user.role?.replaceAll("_"," "),filter:true},
         ]}/>:<RecordTable name="Students" rows={students} rowKey={r=>r.id} columns={[
           {label:"Admission no.",value:r=>r.admission_number},
