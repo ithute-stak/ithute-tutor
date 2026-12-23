@@ -7,6 +7,7 @@ import {SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar} from "./ui/
 
 export const sections=[
   ["home","Overview",GraduationCap],
+  ["courses","Courses and credits",BookOpen],
   ["assignments","Assignments",NotebookPen],
   ["submissions","Submissions",FileCheck],
   ["quizzes","Online quizzes",ListChecks],

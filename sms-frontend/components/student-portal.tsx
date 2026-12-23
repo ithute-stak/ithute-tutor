@@ -12,6 +12,7 @@ import {Notices,Plans,type Notice} from "./family-hub"
 import {AcademicView,type AcademicRecords} from "./parent-portal"
 import {config,muted,panel} from "./portal-controls"
 import {sections,useSection} from "./student-navigation"
+import {MyCourses} from "./programmes"
 import {StudentPractice} from "./practice"
 import {StudentQuizzes} from "./student-quizzes"
 import {Assignment,Resource,Submitted,type Submission,type Task} from "./student-work"
@@ -30,7 +31,7 @@ function Overview({data}:{data:Student}){
   const remaining=data.assignments.filter(t=>!submitted.has(t.id))
   const summaries:Record<string,string>={
     assignments:remaining.length+" to submit",submissions:data.submissions.length+" submitted",
-    practice:"Review topics and check your answers",
+    courses:"Registration and credit transcript",practice:"Review topics and check your answers",
     quizzes:"View open quizzes",attendance:data.attendance_days.length+" days recorded",
     results:data.results.length+" published",timetable:"Weekly schedule",
     materials:data.lessons.length+" lessons",notices:(data.notices?.filter(n=>!n.is_read).length??0)+" unread"
@@ -124,6 +125,6 @@ export function StudentPortal({id,school}:{id:string,school:string}){
     </header>
     {tab!=="home"&&data&&!("status" in data)&&<h2 className="text-xl font-bold">{title}</h2>}
     {error?<p role="alert">{error} Refresh or contact your school office.</p>:!data?<p role="status">Loading your school records…</p>:
-      "status" in data?<ReservedPlace data={data}/>:<Contents key={tab==="practice"?revision:0} id={id} tab={tab} data={data} refresh={refresh}/>}
+      tab==="courses"?<MyCourses key={id+revision} school={id}/>:"status" in data?<ReservedPlace data={data}/>:<Contents key={tab==="practice"?revision:0} id={id} tab={tab} data={data} refresh={refresh}/>}
   </main>
 }

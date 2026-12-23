@@ -2831,6 +2831,75 @@ def test_programme_registration(workspace):
     assert db.execute(text("SELECT count(*) FROM subject_registrations")).scalar() == 2
     approve([],2,None)
     assert selected(db,e) is None
+    from database.multi_tenant_school_management.models import SchoolFeeConfiguration, FeePlan, FeeInvoice
+    config=SchoolFeeConfiguration(school_id=b.id, year_start=year.start_date, year_end=year.end_date, fee_structure="QUARTERLY")
+    db.add(config)
+    db.flush()
+    plan=FeePlan(feeConfig_id=config.id, grade_id=grade.id, name="Tuition",first_quarter=100,
+                 second_quarter=100,third_quarter=100,fourth_quarter=100)
+    db.add(plan)
+    db.flush()
+    learner = SchoolContext(b.id,"student",student.id)
+    assert not p.mine(db,learner)["places"][0]["options"]
+    policy=p.Policy(self_service=True,pass_mark=60,minimum=2,require_core=True,
+                    plan=plan.id,due=year.end_date,fixed=10,per_credit=3)
+    for invalid in [dict(prerequisite=c.id), dict(plan=uuid4()), dict(minimum=9),
+                    dict(opens=year.end_date,closes=year.start_date)]:
+        with pytest.raises(HTTPException):
+            p.save_course(c.model_copy(update={"policy":policy.model_copy(update=invalid)}),db,ctx)
+    course=p.save_course(c.model_copy(update={"policy":policy}),db,ctx)
+    choice=p.Approval(school_id=b.id,course=course.id,course_revision=course.revision,
+                      placement=e.id,revision=3,electives=[art.id])
+    stranger=SchoolContext(b.id,"student",user.id)
+    with pytest.raises(HTTPException):
+        p.request_course(choice,db,stranger)
+    ticket=p.Decision(school_id=b.id,**p.request_course(choice,db,learner))
+    assert selected(db,e) is None
+    with pytest.raises(HTTPException):
+        p.withdraw(ticket,db,stranger)
+    p.withdraw(ticket,db,learner)
+    ticket=p.Decision(school_id=b.id,**p.request_course(choice,db,learner))
+    assert p.review(ticket,False,db,ctx)["status"]=="declined"
+    ticket=p.Decision(school_id=b.id,**p.request_course(choice,db,learner))
+    p.review(ticket,True,db,ctx)
+    act=p.Action(school_id=b.id,placement=e.id,revision=4)
+    assert p.directory(db,ctx)["learners"][0]["request"]["status"]=="approved"
+    bill=p.invoice(act,db,ctx)
+    assert p.invoice(act,db,ctx)==bill
+    assert db.query(FeeInvoice).one().balance==25
+    from routes.finance_management.service.feeInvoice import editable_invoice
+    with pytest.raises(HTTPException):
+        editable_invoice(db, db.query(FeeInvoice).one().id, b.id)
+    with pytest.raises(HTTPException):
+        p.preview(act,db,ctx)
+    follow=p.save_course(p.Course(**{**data,"name":"Advanced","policy":p.Policy(prerequisite=course.id)}),db,ctx)
+    assert not p.eligible(db,b.id,student.id,follow)
+    exam.is_published=exam.is_locked=True
+    core=Assessment(school_id=b.id,academic_year_id=year.id,term_id=term.id,class_id=room.id,
+                    subject_id=subject.id,title="Core",assessment_date=year.start_date,max_score=10,
+                    is_published=True,is_locked=True)
+    db.add(core)
+    db.flush()
+    db.add(AssessmentResult(school_id=b.id,assessment_id=core.id,student_id=student.id,score=7))
+    db.commit()
+    result=p.preview(act,db,ctx)
+    assert result["earned"]==5 and result["passed"]
+    core_result=db.query(AssessmentResult).filter_by(assessment_id=core.id).one()
+    core_result.score=4
+    db.flush()
+    assert not p.preview(act,db,ctx)["passed"]
+    core_result.score=7
+    db.flush()
+    with pytest.raises(HTTPException):
+        p.award(p.Final(**act.model_dump(),preview={}),db,ctx)
+    p.award(p.Final(**act.model_dump(),preview=result),db,ctx)
+    assert p.eligible(db,b.id,student.id,follow)
+    assert not p.eligible(db,b.id,user.id,follow)
+    assert p.transcript(None,db,learner).body.startswith(b"%PDF")
+    with pytest.raises(HTTPException):
+        p.transcript(e.id,db,stranger)
+    with pytest.raises(HTTPException):
+        p.transcript(None,db,stranger)
     from database.session import bind_actor
     with SessionLocal(bind=db.get_bind(), join_transaction_mode="create_savepoint") as second:
         bind_actor(second, user.id)
@@ -2839,3 +2908,5 @@ def test_programme_registration(workspace):
             p.manage(other)
         assert not p.catalog(second, b.id)
         assert not second.execute(text("SELECT count(*) FROM subject_registrations")).scalar()
+        for table in ("course_bills","course_requests","course_awards"):
+            assert second.scalar(text(f"SELECT count(*) FROM {table}")) == 0
