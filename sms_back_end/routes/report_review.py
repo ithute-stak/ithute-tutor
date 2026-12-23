@@ -257,13 +257,18 @@ def save_pdf(db, context, student, term, pdf, token):
     return stamp
 
 
-def download(db, ctx, student, term):
+def download(db, ctx, student, term, inline=False):
     if not enabled(db, ctx.school_id):
         return None
     if not ctx.is_platform_admin and ctx.role not in (*ac.ACADEMIC_MANAGERS, "student", "prefect", "parent", "guardian"):
         raise HTTPException(403, "Published reports are restricted to families and academic managers.")
-    pdf = db.scalar(text(f"SELECT published FROM tutor_report_review WHERE {WHERE}"), keys(ctx.school_id, student, term))
+    row = db.execute(text(f"SELECT published,published_at FROM tutor_report_review WHERE {WHERE}"), keys(ctx.school_id, student, term)).first()
+    pdf = row.published if row else None
     if not pdf:
         raise HTTPException(404, "Report awaiting publication")
+    if ctx.role in ("parent","guardian") and not ctx.is_platform_admin:
+        from utils.report_activity import mark
+        mark(db,ctx,student,term,row.published_at,"open" if inline else "download")
+    disposition = "inline" if inline else "attachment"
     return Response(bytes(pdf), media_type="application/pdf", headers={"Cache-Control": "private, no-store",
-        "Content-Disposition": f'attachment; filename="report-{student}-{term}.pdf"'})
+        "Content-Disposition": f'{disposition}; filename="report-{student}-{term}.pdf"'})

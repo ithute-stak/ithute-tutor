@@ -121,7 +121,7 @@ export function ClassReports({school,terms}:{school:string;terms:AcademicTerm[]}
 }
 
 type Failed={key:string;learner:string;number:string;address:string}
-type Summary={total:number;count:number;failed:number;retries:Failed[]}
+type Summary={activity:Activity[];total:number;count:number;failed:number;retries:Failed[]}
 
 function PublishedReports({school,path,title}:{school:string;path:string;title:string}){
   const [data,show]=useState<Summary>()
@@ -142,14 +142,15 @@ function PublishedReports({school,path,title}:{school:string;path:string;title:s
   function options(){
     return {headers:{"X-School-ID":school},signal:controller.current.signal,timeout:120000}
   }
-  async function refresh(keys?:string[]){
-    if(keys&&!window.confirm("Queue "+keys.length+" failed emails again for the listed recipients?"))return
+  async function refresh(keys?:string[],remind=false){
+    if(remind&&keys&&!window.confirm("Send "+keys.length+" private reminder emails? Each contains a link to Tutor."))return
+    if(!remind&&keys&&!window.confirm("Queue "+keys.length+" failed emails again for the listed recipients?"))return
     setBusy(true);notify("");display("")
     let note=""
     try{
       if(keys){
-        const res=await api.post(path+"/retry",{keys},options())
-        note=res.data.queued+" queued for another delivery attempt. "
+        const res=await api.post(path+(remind?"/remind":"/retry"),{keys},options())
+        note=remind?res.data.queued+" reminders queued · "+res.data.skipped+" skipped":res.data.queued+" queued for another delivery attempt. "
         notify(note)
       }
       show((await api.get<Summary>(path+"/published",options())).data)
@@ -196,6 +197,7 @@ function PublishedReports({school,path,title}:{school:string;path:string;title:s
           <Button variant="outline" onClick={()=>display("")}>Close print preview</Button>
         </div>
       </div>}
+      {data.activity&&<ActivityList items={data.activity} busy={busy} send={keys=>refresh(keys,true)}/>}
       {!!data.failed&&<div className="space-y-2 border-t pt-3">
         <strong>Failed deliveries · {data.failed}</strong>
         {data.retries.map(f=><div key={f.key} className="flex flex-wrap items-center justify-between gap-2">
@@ -207,5 +209,39 @@ function PublishedReports({school,path,title}:{school:string;path:string;title:s
       </div>}
     </>}
     <p role="status">{busy?"Preparing…":message}</p>
+  </div>
+}
+
+type Activity={key:string;learner:string;number:string;parent:string;address?:string;mail?:string;accepted?:string;opened?:string;downloaded?:string;confirmed?:string;reminder?:string;reminded?:string;cooldown:boolean;eligible:boolean}
+const time=(value?:string)=>value?new Date(value).toLocaleString("en-GB",{dateStyle:"short",timeStyle:"short"}):"—"
+function ActivityList({items,busy,send}:{items:Activity[];busy:boolean;send:(keys:string[])=>void}){
+  const [pending,filter]=useState(false)
+  const waiting=items.filter(a=>!a.confirmed&&!a.opened&&!a.downloaded)
+  const eligible=waiting.filter(a=>a.eligible)
+  const visible=pending?waiting:items
+  return <div className="space-y-3 border-t pt-4">
+    <h4 className="font-semibold">Parent report activity</h4>
+    <p className="text-sm text-muted-foreground">Mail acceptance is not proof of inbox delivery. Receipt is confirmed by the parent. Opens and downloads cover Tutor activity only. Email attachments can be read offline.</p>
+    <p>{items.length} linked · {items.filter(a=>a.confirmed).length} confirmed · {items.filter(a=>a.opened).length} opened · {items.filter(a=>a.downloaded).length} downloaded · {waiting.length} awaiting activity</p>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <label><input type="checkbox" checked={pending} onChange={e=>filter(e.target.checked)}/> Awaiting activity only</label>
+      <Button size="sm" disabled={busy||!eligible.length} onClick={()=>send(eligible.map(a=>a.key))}>Remind eligible parents ({eligible.length})</Button>
+    </div>
+    <p className="text-xs">One reminder per parent and report every 24 hours. Retry failed deliveries separately.</p>
+    <div className="max-h-96 divide-y overflow-auto">
+      {visible.map(a=><div key={a.key} className="space-y-2 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 break-words"><b>{a.learner} · {a.number}</b><p>{a.parent} · {a.address||"No eligible email"}</p></div>
+          {a.eligible&&<Button disabled={busy} size="sm" variant="outline" onClick={()=>send([a.key])}>Send reminder</Button>}
+        </div>
+        <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-5">
+          <div><dt>Email</dt><dd>{a.mail==="sent"||a.mail==="link"?"Accepted "+time(a.accepted):a.mail||"No email recorded"}</dd></div>
+          <div><dt>Confirmed</dt><dd>{time(a.confirmed)}</dd></div>
+          <div><dt>Opened</dt><dd>{time(a.opened)}</dd></div>
+          <div><dt>Downloaded</dt><dd>{time(a.downloaded)}</dd></div>
+          <div><dt>Reminder</dt><dd>{a.reminder||"—"} {a.reminded&&time(a.reminded)} {a.cooldown&&"· 24h limit"}</dd></div>
+        </dl>
+      </div>)}
+    </div>
   </div>
 }

@@ -60,7 +60,8 @@ def summary(room: UUID, term: UUID, response: Response, db: Session = Depends(ge
     response.headers["Cache-Control"] = "private, no-store"
     rows,total = published(db,context,room,term)
     failures = failure_list(db,context.school_id,term,rows)
-    return dict(total=total,count=len(rows),failed=sum(r["delivery"].get("failed",0) for r in rows),
+    from routes.report_tracking import activity
+    return dict(total=total,count=len(rows),activity=activity(db,context.school_id,term,rows),failed=sum(r["delivery"].get("failed",0) for r in rows),
                 retries=[{k:f[k] for k in ("key","learner","number","address")} for f in failures])
 
 
