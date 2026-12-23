@@ -2,6 +2,7 @@
 import sys
 from database.session import SessionLocal
 from utils.auth.recovery import deliver_one
+from utils.auth.invitations import deliver_invitation
 from utils.admission_mail import deliver_pending
 
 
@@ -20,5 +21,9 @@ if __name__ == "__main__":
     with SessionLocal() as db:
         for _ in range(25):
             if not deliver_one(db, relay):
+                break
+    for _ in range(25):
+        with SessionLocal() as db:
+            if not deliver_invitation(db, relay):
                 break
     deliver_pending(relay)

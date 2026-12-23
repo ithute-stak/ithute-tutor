@@ -31,7 +31,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const family = workspace?.role==="parent" || workspace?.role==="guardian"
   const data = sidebarData(user)
   if (workspace?.role === "school_admin" || workspace?.is_platform_admin) {
-    data.navMain.unshift({title: "Staff access", url: "/dashboard/access", icon: <ShieldCheck />})
+    data.navMain.unshift({title: "User management", url: "/dashboard/access", icon: <ShieldCheck />})
   }
   if (user?.role === "super_admin") {
     data.navMain.unshift({title: "School directory", url: "/platform", icon: <ShieldCheck />})

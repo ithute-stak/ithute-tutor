@@ -1882,3 +1882,64 @@ def test_school_reset(workspace):
         assert submit() == 401
         assert login(old) == 401
         assert login(new) == 200
+
+
+def test_admin_school_users(workspace):
+    from fastapi import Response
+    from routes import school_users as users
+    from routes.school_setup import configure, Setup, options
+    from database.multi_tenant_school_management.models import Grade, Subject
+    from utils.auth.invitations import deliver_invitation
+    from utils.school_context import SchoolContext
+    from utils.school_date import school_today
+    db, actor, (other, school), _ = workspace
+    ctx = select_school(db, actor, school)
+    sid = school.id
+    with pytest.raises(HTTPException):
+        users.admins(SchoolContext(sid, "teacher", actor.id))
+    db.add_all([Grade(name=uuid4().hex), Subject(name=uuid4().hex)])
+    db.flush()
+    catalog = options(db, ctx)
+    today = school_today(db, sid)
+    dates = dict(start_date=today.replace(month=1, day=1), end_date=today.replace(month=12, day=31))
+    configure(Setup(school_id=sid, calendar=dict(name="Year", **dates, terms=[dict(name="First", **dates)]),
+        classes=[dict(grade_id=catalog["grades"][0]["id"], name=uuid4().hex, capacity=1,
+                      subjects=[catalog["subjects"][0]["id"]])]), db, ctx)
+    data = users.directory(Response(), db, ctx)
+    def profile(role, **kwargs):
+        return users.Registration(school_id=sid, role=role, first_name=role, last_name="Test",
+            email=f"{uuid4()}@example.org", date_of_birth="2001-03-04", gender="female",
+            nationality="Mosotho", **kwargs)
+    teacher = profile("teacher", send=True)
+    with pytest.raises(HTTPException, match="School changed"):
+        users.register(teacher.model_copy(update={"school_id": other.id}), db, ctx)
+    key = users.register(teacher, db, ctx)["id"]
+    with pytest.raises(HTTPException, match="unique"):
+        users.register(teacher, db, ctx)
+    invite = users.Invitation(school_id=sid, email=teacher.email)
+    with pytest.raises(HTTPException, match="wait"):
+        users.invite(key, invite, db, ctx)
+    with pytest.raises(HTTPException, match="School user not found"):
+        users.invite(key, users.Invitation(school_id=other.id, email=teacher.email), db,
+                     SchoolContext(other.id, "school_admin", actor.id))
+    sent = []
+    assert deliver_invitation(db, sent.append)
+    assert sent[0]["To"] == teacher.email and "/login#invite=" in sent[0].get_content()
+    assert not deliver_invitation(db, sent.append)
+    pause = users.Access(school_id=sid, active=False, expected_active=True, reason="Temporary leave")
+    users.access(key, pause, db, ctx)
+    with pytest.raises(HTTPException, match="Access changed"):
+        users.access(key, pause, db, ctx)
+    with pytest.raises(HTTPException, match="active"):
+        users.invite(key, invite, db, ctx)
+    assert db.scalar(text("SELECT invite_digest IS NULL FROM tutor_local_accounts WHERE email=:email"),
+                     {"email":teacher.email})
+    users.access(key, pause.model_copy(update={"active":True, "expected_active":False}), db, ctx)
+    student = profile("student", class_id=data["rooms"][0]["id"], year_id=data["years"][0]["id"])
+    registered = users.register(student, db, ctx)
+    assert registered["number"] and not registered["queued"]
+    entries = users.directory(Response(), db, ctx)["people"]
+    assert any(row["teacher"] and row["active"] for row in entries)
+    assert any(row["number"] == registered["number"] and row["placement"]["status"] == "active" for row in entries)
+    with pytest.raises(HTTPException, match="full"):
+        users.register(student.model_copy(update={"email":f"{uuid4()}@example.org","first_name":"Second"}), db, ctx)
