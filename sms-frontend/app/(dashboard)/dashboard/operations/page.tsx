@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { OperationsRegister } from "@/components/operations-register"
 import { failure } from "@/components/school-services"
 import * as React from "react"
@@ -50,15 +51,55 @@ export default function OperationsPage() {
 
   return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}<div className="flex flex-wrap gap-2">{tabs.filter(([k])=>k==="calendar"||k==="library"||(k==="transport"?transport:inventory)).map(([key, label, icon, count]) => <Button key={key} variant={tab === key ? "default" : "outline"} onClick={() => setTab(key)}>{icon}<span className="ml-2">{label} ({count})</span></Button>)}</div>
 
-  {workspace && tab!=="calendar" && (tab==="library"?library:tab==="transport"?transport:inventory) &&
-    <OperationsRegister key={workspace.school.id+tab} school={workspace.school.id} mode={tab} refresh={refresh}
-      options={tab==="library"?books.map(b=>({id:b.id,name:b.title})):tab==="transport"?routes:assets.map(a=>({...a,name:a.asset_code+" · "+a.name}))}/>}
-  {tab === "calendar" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]"><Card><CardHeader><CardTitle>School calendar</CardTitle></CardHeader><CardContent className="space-y-3">{events.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{new Date(item.starts_at).toLocaleString()} · {item.audience}</div></div>)}{events.length === 0 && <div className="text-sm text-muted-foreground">No events.</div>}</CardContent></Card>{manager && <Card><CardHeader><CardTitle>Add event</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Title</Label><Input value={eventForm.title} onChange={(e) => setEventForm((v) => ({ ...v, title: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Starts</Label><Input type="datetime-local" value={eventForm.starts_at} onChange={(e) => setEventForm((v) => ({ ...v, starts_at: e.target.value }))} /></div><Button disabled={saving || !eventForm.title || !eventForm.starts_at} onClick={() => void run(() => addCalendarEvent({ ...eventForm, starts_at: new Date(eventForm.starts_at).toISOString(), ends_at: eventForm.ends_at ? new Date(eventForm.ends_at).toISOString() : null }))}><Plus className="mr-2 h-4 w-4" />Add event</Button></CardContent></Card>}</div>}
+  {tab === "calendar" && <TaskViews label="School calendar tasks" tasks={[
+    { label: "School calendar", icon: "list", content: <>
+      <Card><CardHeader><CardTitle>School calendar</CardTitle></CardHeader><CardContent className="space-y-3">{events.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{new Date(item.starts_at).toLocaleString()} · {item.audience}</div></div>)}{events.length === 0 && <div className="text-sm text-muted-foreground">No events.</div>}</CardContent></Card>
+    </> },
+    { label: "Add event", icon: "add", available: Boolean(manager), content: <>
+      {manager && <Card><CardHeader><CardTitle>Add event</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Title</Label><Input value={eventForm.title} onChange={(e) => setEventForm((v) => ({ ...v, title: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Starts</Label><Input type="datetime-local" value={eventForm.starts_at} onChange={(e) => setEventForm((v) => ({ ...v, starts_at: e.target.value }))} /></div><Button disabled={saving || !eventForm.title || !eventForm.starts_at} onClick={() => void run(() => addCalendarEvent({ ...eventForm, starts_at: new Date(eventForm.starts_at).toISOString(), ends_at: eventForm.ends_at ? new Date(eventForm.ends_at).toISOString() : null }))}><Plus className="mr-2 h-4 w-4" />Add event</Button></CardContent></Card>}
+    </> },
+  ]}/>}
 
-  {tab === "library" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]"><Card><CardHeader><CardTitle>Library catalogue</CardTitle></CardHeader><CardContent className="space-y-3">{books.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{item.author || "Unknown author"} · {item.copies_available}/{item.copies_total} available</div></div>)}</CardContent></Card>{library && <Card><CardHeader><CardTitle>Add book</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Title</Label><Input value={bookForm.title} onChange={(e) => setBookForm((v) => ({ ...v, title: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Author</Label><Input value={bookForm.author} onChange={(e) => setBookForm((v) => ({ ...v, author: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Copies</Label><Input type="number" min={0} value={bookForm.copies_total} onChange={(e) => setBookForm((v) => ({ ...v, copies_total: Number(e.target.value) }))} /></div><Button disabled={saving || !bookForm.title} onClick={() => void run(() => addLibraryBook(bookForm))}>Add book</Button></CardContent></Card>}</div>}
+  {tab === "library" && <TaskViews label="Library catalogue tasks" tasks={[
+    { label: "Library catalogue", icon: "list", content: <>
+      <Card><CardHeader><CardTitle>Library catalogue</CardTitle></CardHeader><CardContent className="space-y-3">{books.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{item.author || "Unknown author"} · {item.copies_available}/{item.copies_total} available</div></div>)}</CardContent></Card>
+    </> },
+    { label: "Loans and returns", icon: "review", available: Boolean(workspace && library), content: <>
+      {workspace &&
+        <OperationsRegister key={workspace.school.id+tab} school={workspace.school.id} mode={tab} refresh={refresh}
+          options={books.map(b=>({id:b.id,name:b.title}))}/>}
+    </> },
+    { label: "Add book", icon: "add", available: Boolean(library), content: <>
+      {library && <Card><CardHeader><CardTitle>Add book</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Title</Label><Input value={bookForm.title} onChange={(e) => setBookForm((v) => ({ ...v, title: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Author</Label><Input value={bookForm.author} onChange={(e) => setBookForm((v) => ({ ...v, author: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Copies</Label><Input type="number" min={0} value={bookForm.copies_total} onChange={(e) => setBookForm((v) => ({ ...v, copies_total: Number(e.target.value) }))} /></div><Button disabled={saving || !bookForm.title} onClick={() => void run(() => addLibraryBook(bookForm))}>Add book</Button></CardContent></Card>}
+    </> },
+  ]}/>}
 
-  {tab === "transport" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]"><Card><CardHeader><CardTitle>Transport routes</CardTitle></CardHeader><CardContent className="space-y-3">{routes.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.name}</div><div className="mt-1 text-xs text-muted-foreground">{item.driver_name || "Driver not assigned"} · {item.vehicle_registration || "Vehicle not assigned"}</div></div>)}</CardContent></Card><Card><CardHeader><CardTitle>Add route</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Route name</Label><Input value={routeForm.name} onChange={(e) => setRouteForm((v) => ({ ...v, name: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Driver</Label><Input value={routeForm.driver_name} onChange={(e) => setRouteForm((v) => ({ ...v, driver_name: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Vehicle</Label><Input value={routeForm.vehicle_registration} onChange={(e) => setRouteForm((v) => ({ ...v, vehicle_registration: e.target.value }))} /></div><Button disabled={saving || !routeForm.name} onClick={() => void run(() => addTransportRoute(routeForm))}>Add route</Button></CardContent></Card></div>}
+  {tab === "transport" && <TaskViews label="Transport routes tasks" tasks={[
+    { label: "Transport routes", icon: "list", content: <>
+      <Card><CardHeader><CardTitle>Transport routes</CardTitle></CardHeader><CardContent className="space-y-3">{routes.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.name}</div><div className="mt-1 text-xs text-muted-foreground">{item.driver_name || "Driver not assigned"} · {item.vehicle_registration || "Vehicle not assigned"}</div></div>)}</CardContent></Card>
+    </> },
+    { label: "Passengers", icon: "review", available: Boolean(workspace && transport), content: <>
+      {workspace &&
+        <OperationsRegister key={workspace.school.id+tab} school={workspace.school.id} mode={tab} refresh={refresh}
+          options={routes}/>}
+    </> },
+    { label: "Add route", icon: "add", content: <>
+      <Card><CardHeader><CardTitle>Add route</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Route name</Label><Input value={routeForm.name} onChange={(e) => setRouteForm((v) => ({ ...v, name: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Driver</Label><Input value={routeForm.driver_name} onChange={(e) => setRouteForm((v) => ({ ...v, driver_name: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Vehicle</Label><Input value={routeForm.vehicle_registration} onChange={(e) => setRouteForm((v) => ({ ...v, vehicle_registration: e.target.value }))} /></div><Button disabled={saving || !routeForm.name} onClick={() => void run(() => addTransportRoute(routeForm))}>Add route</Button></CardContent></Card>
+    </> },
+  ]}/>}
 
-  {tab === "assets" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]"><Card><CardHeader><CardTitle>Asset register</CardTitle></CardHeader><CardContent className="space-y-3">{assets.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.name}</div><div className="mt-1 text-xs text-muted-foreground">{item.asset_code} · Qty {item.quantity} · {item.location || "No location"}</div></div>)}</CardContent></Card><Card><CardHeader><CardTitle>Add asset</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Asset code</Label><Input value={assetForm.asset_code} onChange={(e) => setAssetForm((v) => ({ ...v, asset_code: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Name</Label><Input value={assetForm.name} onChange={(e) => setAssetForm((v) => ({ ...v, name: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Quantity</Label><Input type="number" min={0} value={assetForm.quantity} onChange={(e) => setAssetForm((v) => ({ ...v, quantity: Number(e.target.value) }))} /></div><Button disabled={saving || !assetForm.asset_code || !assetForm.name} onClick={() => void run(() => addAsset(assetForm))}>Add asset</Button></CardContent></Card></div>}
+  {tab === "assets" && <TaskViews label="Asset register tasks" tasks={[
+    { label: "Asset register", icon: "list", content: <>
+      <Card><CardHeader><CardTitle>Asset register</CardTitle></CardHeader><CardContent className="space-y-3">{assets.map((item) => <div key={item.id} className="rounded-lg border p-3"><div className="font-medium">{item.name}</div><div className="mt-1 text-xs text-muted-foreground">{item.asset_code} · Qty {item.quantity} · {item.location || "No location"}</div></div>)}</CardContent></Card>
+    </> },
+    { label: "Stock count", icon: "review", available: Boolean(workspace && inventory), content: <>
+      {workspace &&
+        <OperationsRegister key={workspace.school.id+tab} school={workspace.school.id} mode={tab} refresh={refresh}
+          options={assets.map(a=>({...a,name:a.asset_code+" · "+a.name}))}/>}
+    </> },
+    { label: "Add asset", icon: "add", content: <>
+      <Card><CardHeader><CardTitle>Add asset</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Asset code</Label><Input value={assetForm.asset_code} onChange={(e) => setAssetForm((v) => ({ ...v, asset_code: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Name</Label><Input value={assetForm.name} onChange={(e) => setAssetForm((v) => ({ ...v, name: e.target.value }))} /></div><div className="grid gap-1.5"><Label>Quantity</Label><Input type="number" min={0} value={assetForm.quantity} onChange={(e) => setAssetForm((v) => ({ ...v, quantity: Number(e.target.value) }))} /></div><Button disabled={saving || !assetForm.asset_code || !assetForm.name} onClick={() => void run(() => addAsset(assetForm))}>Add asset</Button></CardContent></Card>
+    </> },
+  ]}/>}
   </div>
 }

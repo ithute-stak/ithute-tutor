@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useEffect,useState,type FormEvent} from "react"
 import {ArrowLeft,RefreshCw} from "lucide-react"
 import {RecordTable} from "./record-table"
@@ -95,40 +96,54 @@ function Manage({user,id,data,run}:Props & {user:Account}){
   const placement=user.placement
   const canInvite=user.active&&["not invited","invited","expired"].includes(user.state)
   const room=placement&&data.rooms.find(i=>i.id===placement.room)
-  return <div className="grid items-start gap-4 lg:grid-cols-2">
+  return <div className="space-y-4">
     <section className={panel}>
       <div><h2 className="text-xl font-semibold">{user.name}</h2>
         <p className={muted}>{user.role.replaceAll("_"," ")} · {user.email||"No local email"} {user.number&&" · "+user.number}</p></div>
       <div className="flex flex-wrap gap-2"><span className="rounded-lg bg-secondary px-3 py-2">{user.active?"Access enabled":"Suspended"}</span>
         <span className="rounded-lg border px-3 py-2 capitalize">{user.state}</span></div>
-      {canInvite&&<form className="space-y-3 border-t pt-4" onSubmit={e=>{
-        const v=values(e)
-        run(()=>api.post(base+"/"+user.id+"/invite",{email:v.email,school_id:id},config(id)),"Activation email queued.")
-      }}>
-        <label>Personal login email<input name="email" className={field} type="email" defaultValue={user.email??""} readOnly={!!user.email} required/></label>
-        <p className={muted}>Confirm this private email belongs to the account holder. A new link replaces the previous one and expires in 24 hours.</p>
-        <Button>{user.state==="not invited"?"Send activation link":"Resend activation link"}</Button>
-      </form>}
-      {user.state==="activated"&&<p className={muted}>For a new password, use Forgot password on the school login page.</p>}
-      <form className="space-y-3 border-t pt-4" onSubmit={e=>{
-        const v=values(e)
-        run(()=>api.patch(base+"/"+user.id,{school_id:id,expected_active:user.active,active:!user.active,reason:v.reason},config(id)),user.active?"School access suspended.":"School access restored.")
-      }}>
-        <label>Reason for access change<input name="reason" className={field} required minLength={3} maxLength={400}/></label>
-        <Button variant={user.active?"destructive":"outline"}>{user.active?"Suspend access":"Restore access"}</Button>
-      </form>
-    </section>
-    {user.teacher&&<Teaching user={user} id={id} data={data} run={run}/>}
-    {placement&&<section className={panel}>
-      <h3 className="text-lg font-semibold">{name(data.rooms,placement.room)} · {name(data.years,placement.year)}</h3>
-      <p className={muted}>{placement.status} · Starts {placement.start}</p>
-      <p>Subjects · {data.subjects.filter(s=>s.grade===room?.grade).map(s=>s.name).join(", ")||"None configured"}</p>
-      {placement.status==="active"&&<form className="space-y-3" onSubmit={e=>{
-        const v=values(e)
-        run(()=>api.post("/api/workspace/register/"+placement.room+"/move",{enrollment:placement.id,destination:v.destination},config(id)),"Class changed.")
-      }}><label>New class<select name="destination" required className={field}><option value="">Select class</option>
-        <Options items={data.rooms.filter(r=>r.id!==placement.room)}/></select></label><Button>Move student</Button></form>}
-    </section>}
+      </section>
+      <TaskViews label="Account management" tasks={[
+        { label: "Classes and subjects", icon: "people", available: Boolean(user.teacher), content: <>
+          {user.teacher&&<Teaching user={user} id={id} data={data} run={run}/>}
+        </> },
+        { label: "Class placement", icon: "people", available: Boolean(placement), content: <>
+          {placement&&<section className={panel}>
+            <h3 className="text-lg font-semibold">{name(data.rooms,placement.room)} · {name(data.years,placement.year)}</h3>
+            <p className={muted}>{placement.status} · Starts {placement.start}</p>
+            <p>Subjects · {data.subjects.filter(s=>s.grade===room?.grade).map(s=>s.name).join(", ")||"None configured"}</p>
+            {placement.status==="active"&&<form className="space-y-3" onSubmit={e=>{
+              const v=values(e)
+              run(()=>api.post("/api/workspace/register/"+placement.room+"/move",{enrollment:placement.id,destination:v.destination},config(id)),"Class changed.")
+            }}><label>New class<select name="destination" required className={field}><option value="">Select class</option>
+              <Options items={data.rooms.filter(r=>r.id!==placement.room)}/></select></label><Button>Move student</Button></form>}
+          </section>}
+        </> },
+        { label: "Activation", icon: "document", available: Boolean(canInvite||user.state==="activated"), content: <>
+          <section className={panel}>
+          {canInvite&&<form className="space-y-3 border-t pt-4" onSubmit={e=>{
+            const v=values(e)
+            run(()=>api.post(base+"/"+user.id+"/invite",{email:v.email,school_id:id},config(id)),"Activation email queued.")
+          }}>
+            <label>Personal login email<input name="email" className={field} type="email" defaultValue={user.email??""} readOnly={!!user.email} required/></label>
+            <p className={muted}>Confirm this private email belongs to the account holder. A new link replaces the previous one and expires in 24 hours.</p>
+            <Button>{user.state==="not invited"?"Send activation link":"Resend activation link"}</Button>
+          </form>}
+          {user.state==="activated"&&<p className={muted}>For a new password, use Forgot password on the school login page.</p>}
+          </section>
+        </> },
+        { label: "Account access", icon: "settings", content: <>
+          <section className={panel}>
+          <form className="space-y-3 border-t pt-4" onSubmit={e=>{
+              const v=values(e)
+              run(()=>api.patch(base+"/"+user.id,{school_id:id,expected_active:user.active,active:!user.active,reason:v.reason},config(id)),user.active?"School access suspended.":"School access restored.")
+            }}>
+              <label>Reason for access change<input name="reason" className={field} required minLength={3} maxLength={400}/></label>
+              <Button variant={user.active?"destructive":"outline"}>{user.active?"Suspend access":"Restore access"}</Button>
+            </form>
+          </section>
+        </> },
+      ]}/>
   </div>
 }
 

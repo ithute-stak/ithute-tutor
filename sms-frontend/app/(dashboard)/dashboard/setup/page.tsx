@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { useEffect, useState, type FormEvent } from "react"
 import Link from "next/link"
 import { toast } from "sonner"
@@ -91,13 +92,21 @@ export default function SetupPage(){
   const {id,name} = workspace.school
   return <main key={id} className="mx-auto w-full max-w-4xl space-y-6 p-4 md:p-8">
     <h1 className="text-2xl font-semibold">{name} · School setup</h1>
-    <nav className="flex flex-wrap gap-4 text-sm underline">
-      <Link href="/dashboard/school-profile">Contacts and branding</Link>
-      <Link href="/dashboard/academics">Academic calendar</Link>
-      <Link href="/dashboard/access">User management</Link>
-      <Link href="/dashboard/students/attendance">Class register</Link>
-    </nav>
-    <Configure id={id}/>
-    <ServicesPanel id={id}/>
+    <TaskViews label="Setup tasks" tasks={[
+      { label: "Academic setup", icon: "calendar", content: <>
+        <Configure id={id}/>
+      </> },
+      { label: "School services", icon: "settings", content: <>
+        <ServicesPanel id={id}/>
+      </> },
+      { label: "Related tools", icon: "overview", content: <>
+        <nav className="grid gap-3 sm:grid-cols-2 [&>a]:rounded-xl [&>a]:border [&>a]:bg-card [&>a]:p-5 [&>a:hover]:bg-accent">
+          <Link href="/dashboard/school-profile">Contacts and branding</Link>
+          <Link href="/dashboard/academics">Academic calendar</Link>
+          <Link href="/dashboard/access">User management</Link>
+          <Link href="/dashboard/students/attendance">Class register</Link>
+        </nav>
+      </> },
+    ]}/>
   </main>
 }
