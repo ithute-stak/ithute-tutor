@@ -38,7 +38,7 @@ class AdmissionApplication(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('draft','submitted','under_review','accepted','waitlisted','rejected','enrolled','declined')",
+            "status IN ('draft','submitted','under_review','accepted','waitlisted','rejected','enrolled','declined','expired','withdrawn')",
             name="ck_admission_application_status",
         ),
         UniqueConstraint("school_id", "enrolled_student_id", name="uq_admission_school_student"),

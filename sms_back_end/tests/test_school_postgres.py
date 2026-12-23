@@ -2600,3 +2600,105 @@ def test_separate_admission_registers(workspace, monkeypatch):
     with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as alternate:
         bind_school(alternate, other)
         assert alternate.scalar(text("SELECT count(*) FROM admission_registers")) == 0
+
+
+def test_applicant_workflow(workspace, monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+    from routes import applicant as flow
+    from database.session import bind_school
+
+    db,user,(a,b),_=workspace
+    app,admin,clock,year,_,grade,_,connection=intake_workspace(workspace,monkeypatch,True)
+    app.include_router(flow.router)
+    sid=b.id
+    base="/admissions/applicant"
+    portal=f"{base}/{sid}"
+    public=f"/admissions/public/{sid}"
+    time=[datetime(2026,12,23,7,tzinfo=timezone.utc)]
+    monkeypatch.setattr(flow,"now",lambda:time[0])
+
+    def process():
+        messages=[]
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as session:
+            flow.process(session,sid,messages.append)
+        return messages
+
+    with TestClient(app,client=("192.0.2.87",5050)) as client:
+        assert not client.get(portal+"/options").json()["portal"]
+        policy=dict(school_id=str(sid),revision=0,portal=True,draft_days=7,withdrawals=True,
+                    interviews=True,pass_mark=60,offer_days=2)
+        assert client.put(base+"/settings",headers=admin,json=policy).status_code==200
+        assert client.put(base+"/settings",headers=admin,json=policy).status_code==409
+        setup=dict(school_id=str(sid),enabled=True,checklist=["Record"],revision=0,academic_year_id=str(year.id))
+        assert client.put("/admissions/intake",headers=admin,json=setup).status_code==200
+        email="family@example.org"
+
+        def login(address):
+            assert client.post(portal+"/code",json={"email":address}).is_success
+            msg=process()[0]
+            code=msg.get_content().split("Sign-in code: ")[1].split()[0]
+            data=dict(email=address,code=code)
+            result=client.post(portal+"/verify",json=data)
+            assert result.is_success,result.text
+            assert client.post(portal+"/verify",json=data).status_code==400
+            return {"X-Applicant-Session":result.json()["token"]}
+
+        family=login(email)
+        other=login("second@example.org")
+        data=dict(intake_revision=1,revision=0,fields={"applicant_first_name":"Sample"})
+        draft=client.put(portal+"/draft",headers=family,json=data)
+        assert draft.is_success,draft.text
+        saved=draft.json()
+        assert client.get(portal+"/home",headers=other).json()["drafts"]==[]
+        assert client.get(portal+"/home",headers=family).json()["drafts"][0]["data"]["fields"]==data["fields"]
+        assert client.put(portal+"/draft",headers=other,json={**data,**saved}).status_code==409
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as second:
+            bind_school(second,a.id)
+            for table in ["applicant_access","applicant_policy","applicant_drafts"]:
+                assert second.scalar(text(f"SELECT count(*) FROM {table}"))==0
+        form=dict(applicant_first_name="Sample",applicant_last_name="Test",date_of_birth="2020-01-01",
+                  gender="other",nationality="Mosotho",guardian_name="Sample Parent",guardian_email=email,
+                  guardian_phone="50000000",desired_grade_id=str(grade),revision=1,consent=True,
+                  academic_year_id=str(year.id))
+        def submit(**fields):
+            response=client.post(public,headers=family,data={"details":json.dumps(dict(form,**fields))},
+                                 files={"documents":("record.pdf",b"%PDF-1.4 test")})
+            assert response.status_code==201,response.text
+            return response.json()["reference"]
+        aid=submit(draft_id=saved["id"],draft_revision=saved["revision"])
+        sibling=submit(applicant_first_name="Sibling")
+        assert not client.get(portal+"/home",headers=family).json()["drafts"]
+        assert not client.get(portal+"/home",headers=other).json()["applications"]
+        doc=client.get("/admissions/file/"+aid,headers=admin).json()[0]
+        assert client.put(f"/admissions/file/{aid}/"+doc["id"],headers=admin,json={"status":"verified"}).is_success
+
+        def approve():
+            return client.put(f"/admissions/applications/{aid}/decision",headers=admin,
+                              json={"status":"accepted","verified_guardian":True})
+        assert approve().status_code==409
+        slot=dict(start="2026-12-23T10:00",minutes=20,venue="Room 1",panel=[str(user.id)])
+        meeting=client.put(base+"/interview/"+aid,headers=admin,json=slot)
+        assert meeting.is_success,meeting.text
+        assert client.put(base+"/interview/"+sibling,headers=admin,json=slot).status_code==409
+        assert client.post(portal+"/withdraw/"+sibling,headers=other).status_code==409
+        assert client.post(portal+"/withdraw/"+sibling,headers=family).is_success
+        assert "Room 1" in process()[0].get_content()
+        time[0]+=timedelta(hours=2)
+        def score(value):
+            return client.put(base+"/score/"+aid,headers=admin,json=dict(interview=meeting.json()["id"],score=value))
+        assert score(50).is_success
+        assert approve().status_code==409
+        assert score(80).is_success
+        assert approve().is_success
+        query=dict(reference=aid,email=email)
+        assert client.post(public+"/track",json=query).json()["deadline"]
+        time[0]+=timedelta(days=2)
+        assert client.post(public+"/track",json=query).json()["status"]=="expired"
+        assert client.post(public+"/letter",json=query).status_code==404
+        assert client.post(public+"/offer/code",json=query).status_code==409
+        process()
+        assert client.post(public+"/track",json=query).json()["status"]=="expired"
+        assert client.post(portal+"/logout",headers=family).is_success
+        assert client.get(portal+"/home",headers=family).status_code==401

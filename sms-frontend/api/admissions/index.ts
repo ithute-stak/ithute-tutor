@@ -1,6 +1,6 @@
 import api from "@/lib/axios-setup"
 
-export type AdmissionStatus = "draft" | "submitted" | "under_review" | "accepted" | "waitlisted" | "rejected" | "enrolled"
+export type AdmissionStatus = "draft" | "submitted" | "under_review" | "accepted" | "waitlisted" | "rejected" | "declined" | "withdrawn" | "expired" | "enrolled"
 
 export type AdmissionApplication = {
   id: string
@@ -38,6 +38,6 @@ export async function createAdmissionApplication(payload: AdmissionInput) {
   return (await api.post<AdmissionApplication>("/api/admissions/applications", payload, { withCredentials: true })).data
 }
 
-export async function decideAdmissionApplication(id: string, status: Exclude<AdmissionStatus, "draft" | "submitted">, notes?: string) {
+export async function decideAdmissionApplication(id: string, status: Exclude<AdmissionStatus, "draft" | "submitted" | "withdrawn" | "expired" | "declined">, notes?: string) {
   return (await api.put<AdmissionApplication>(`/api/admissions/applications/${id}/decision`, { status, notes: notes || null }, { withCredentials: true })).data
 }

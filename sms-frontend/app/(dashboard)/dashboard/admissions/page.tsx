@@ -1,5 +1,6 @@
 "use client"
 
+import {ApplicantSettings,Interview,type Meeting} from "@/components/applicant-management"
 import {RegisterEditor} from "@/components/register-editor"
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
@@ -14,10 +15,10 @@ import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
 import type {AdmissionApplication} from "@/api/admissions"
 
-type Application=AdmissionApplication & {intake?:{register_name?:string,definition?:{questions:{label:string}[]},answers?:string[],academic_year?:string,source:string,nationality:string,gender:string}}
+type Application=AdmissionApplication & {intake?:{interview?:Meeting,offer_until?:string,register_name?:string,definition?:{questions:{label:string}[]},answers?:string[],academic_year?:string,source:string,nationality:string,gender:string}}
 type Evidence={id:string,label:string,kind:string,status:string,reason?:string}
 type Placement={start?:string,scheduled?:boolean,year?:string,rooms?:{id:string,name:string,free:number}[],room?:string,number?:string,status?:string,setup?:string}
-const statuses=["submitted","under_review","waitlisted","accepted","rejected","declined","enrolled"]
+const statuses=["submitted","under_review","waitlisted","accepted","rejected","declined","expired","withdrawn","enrolled"]
 const title=(s:string)=>s.replaceAll("_"," ")
 const headers=(school:string)=>({"X-School-ID":school})
 
@@ -73,13 +74,14 @@ function Desk({school,admin}:{school:string,admin:boolean}){
         <span>{rows.length} {rows.length===1?"application":"applications"} · {rows.filter(r=>r.status==="waitlisted").length} waiting</span>
       </div>}
     </header>
-    <nav aria-label="Student admissions" className="grid grid-cols-2 gap-1 rounded-xl border bg-card p-1.5 @min-[44rem]/admissions:flex">
-      {["Register","New application","Online intake",...(admin?["Admission registers"]:[])].map(t=>
+    <nav aria-label="Student admissions" className="grid grid-cols-2 gap-1 rounded-xl border bg-card p-1.5 @min-[44rem]/admissions:flex @min-[44rem]/admissions:flex-wrap">
+      {["Register","New application","Online intake",...(admin?["Admission registers","Applicant settings"]:[])].map(t=>
         <Button key={t} className="min-h-11 h-auto whitespace-normal px-2 text-xs min-[380px]:text-sm sm:px-4" variant={tab===t?"default":"ghost"} aria-pressed={tab===t} onClick={()=>{setTab(t);if(t==="Register")select("");setNotice("")}}>{t}</Button>)}
       <Button asChild variant="outline" className="h-10 @min-[44rem]/admissions:ml-auto"><Link href="/dashboard/students/admissions">Transfers</Link></Button>
     </nav>
     {error&&<p role="alert">{error} <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p>}
     {notice&&<p role="status" className="rounded-lg bg-muted p-3">{notice}</p>}
+    {options&&admin&&tab==="Applicant settings"&&<FormDialog title="Applicant settings" onDismiss={()=>setTab("Register")}><ApplicantSettings school={school}/></FormDialog>}
     {options&&admin&&tab==="Admission registers"&&<FormDialog title="Admission registers" onDismiss={()=>setTab("Register")} feedback={notice}>
       <RegisterEditor school={school} options={options} save={o=>{setOptions(o);setNotice("Register saved.")}}/>
     </FormDialog>}
@@ -214,9 +216,10 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
       {app.intake.definition?.questions.map((q,i)=><p key={i}><strong>{q.label}</strong><br/>{app.intake?.answers?.[i]||"—"}</p>)}
     </section>}
     {app.notes&&<p className="break-words">{app.notes}</p>}
-    {app.status!=="enrolled"&&<label className="block">Review note or reason for rejection<Input value={reason} maxLength={300} onChange={e=>setReason(e.target.value)}/></label>}
+    {app.status==="accepted"&&app.intake?.offer_until&&<p>Respond before {new Date(app.intake.offer_until).toLocaleString()} (your time)</p>}
+    {app.status!=="withdrawn"&&app.status!=="enrolled"&&<label className="block">Review note or reason for rejection<Input value={reason} maxLength={300} onChange={e=>setReason(e.target.value)}/></label>}
     <TaskViews key={app.status} label="Application review" tasks={[
-      { label: "Decision", icon: "review", available: Boolean(app.status!=="enrolled"), content: <>
+      { label: "Decision", icon: "review", available: Boolean(app.status!=="enrolled"&&app.status!=="withdrawn"), content: <>
         {admin&&app.intake&&reviewing&&ready&&<label className="flex items-start gap-2 rounded-xl bg-secondary p-3">
           <input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
           I verified the learner’s identity, the guardian’s authority and their email. Allow this guardian to accept or decline online and enrol automatically on acceptance.
@@ -230,6 +233,7 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
           </>}
         </div>
       </> },
+      { label: "Interview", icon: "calendar", available: Boolean(app.intake&&reviewing), content: <Interview school={school} id={app.id} meeting={app.intake?.interview} update={update}/> },
       { label: "Documents", icon: "document", available: Boolean(app.intake), content: <>
         {app.intake&&<h3 className="font-semibold">Supporting documents</h3>}
         {docs.map(d=><div key={d.id} className="space-y-2 rounded-lg border p-3">
