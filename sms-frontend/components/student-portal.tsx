@@ -10,6 +10,7 @@ import {Notices,Plans,type Notice} from "./family-hub"
 import {AcademicView,type AcademicRecords} from "./parent-portal"
 import {config,muted,panel} from "./portal-controls"
 import {sections,useSection} from "./student-navigation"
+import {StudentPractice} from "./practice"
 import {StudentQuizzes} from "./student-quizzes"
 import {Assignment,Resource,Submitted,type Submission,type Task} from "./student-work"
 import {failure} from "./school-services"
@@ -20,13 +21,14 @@ type Student=AcademicRecords & {
   assignments:Task[],submissions:Submission[],study_plans:StudyPlan[]
   lessons:{id:string,title:string,subject_id:string,summary?:string,body?:string,resource_url?:string}[]
 }
-const learningTabs=["assignments","submissions","quizzes","materials"]
+const learningTabs=["assignments","submissions","quizzes","materials","practice"]
 
 function Overview({data}:{data:Student}){
   const submitted=new Set(data.submissions.map(s=>s.assignment_id))
   const remaining=data.assignments.filter(t=>!submitted.has(t.id))
   const summaries:Record<string,string>={
     assignments:remaining.length+" to submit",submissions:data.submissions.length+" submitted",
+    practice:"Review topics and check your answers",
     quizzes:"View open quizzes",attendance:data.attendance_days.length+" days recorded",
     results:data.results.length+" published",timetable:"Weekly schedule",
     materials:data.lessons.length+" lessons",notices:(data.notices?.filter(n=>!n.is_read).length??0)+" unread"
@@ -53,6 +55,7 @@ function Contents({id,tab,data,refresh}:{id:string,tab:string,data:Student,refre
   if(tab==="home")return <Overview data={data}/>
   if(!data.learning&&learningTabs.includes(tab))return <p className={panel}>Online learning is disabled for this school.</p>
   if(tab==="notices")return data.notices?.length?<Notices id={id} manage={false} items={data.notices} refresh={refresh}/>:<p>No school announcements yet.</p>
+  if(tab==="practice")return <StudentPractice key={data.student_id} id={id} student={data.student_id} subjects={data.subjects}/>
   if(tab==="quizzes")return <StudentQuizzes id={id} refresh={refresh}/>
   if(tab==="materials")return <TaskViews label="Learning materials" tasks={[
     { label: "Lessons", icon: "list", content: <>
@@ -119,6 +122,6 @@ export function StudentPortal({id,school}:{id:string,school:string}){
     </header>
     {tab!=="home"&&data&&!("status" in data)&&<h2 className="text-xl font-bold">{title}</h2>}
     {error?<p role="alert">{error} Refresh or contact your school office.</p>:!data?<p role="status">Loading your school records…</p>:
-      "status" in data?<ReservedPlace data={data}/>:<Contents id={id} tab={tab} data={data} refresh={refresh}/>}
+      "status" in data?<ReservedPlace data={data}/>:<Contents key={tab==="practice"?revision:0} id={id} tab={tab} data={data} refresh={refresh}/>}
   </main>
 }

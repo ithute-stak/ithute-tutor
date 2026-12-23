@@ -1,8 +1,8 @@
 "use client"
 
-import {Bell, BookOpen, CalendarDays, ChartColumn, ClipboardCheck, GraduationCap, ListChecks, FileCheck, NotebookPen} from "lucide-react"
+import {Brain, Bell, BookOpen, CalendarDays, ChartColumn, ClipboardCheck, GraduationCap, ListChecks, FileCheck, NotebookPen} from "lucide-react"
 import Link from "next/link"
-import {useSearchParams} from "next/navigation"
+import {usePathname, useSearchParams} from "next/navigation"
 import {SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar} from "./ui/sidebar"
 
 export const sections=[
@@ -10,6 +10,7 @@ export const sections=[
   ["assignments","Assignments",NotebookPen],
   ["submissions","Submissions",FileCheck],
   ["quizzes","Online quizzes",ListChecks],
+  ["practice","Practice",Brain],
   ["attendance","Attendance",ClipboardCheck],
   ["results","Results",ChartColumn],
   ["timetable","Timetable",CalendarDays],
@@ -18,7 +19,8 @@ export const sections=[
 ] as const
 
 export function useSection(){
-  const key=useSearchParams().get("learn")
+  const path=usePathname()
+  const key=useSearchParams().get("learn") ?? (path==="/dashboard/tutor"?"practice":"home")
   return sections.find(([id])=>id===key)??sections[0]
 }
 
