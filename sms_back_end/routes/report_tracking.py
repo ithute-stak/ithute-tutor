@@ -40,7 +40,7 @@ def activity(db,sid,term,rows):
     if not rows:
         return []
     events = db.execute(text("""SELECT p.student_id,p.parent_id,u.username,m.state AS mail,m.accepted_at,
-        m.address_digest,a.confirmed_at,a.opened_at,a.downloaded_at,a.reminded_at,a.state,
+        m.address_digest,a.confirmed_at,a.opened_at,a.downloaded_at,a.reminded_at,a.state,a.auto_count,a.auto_last_at,a.auto_status,
         coalesce(greatest(a.requested_at,a.reminded_at)+interval '24 hours' > now(),false) AS cooldown
         FROM parent_students p JOIN users u ON u.id=p.parent_id
         JOIN tutor_report_review r ON r.school_id=p.school_id AND r.student_id=p.student_id
@@ -71,6 +71,7 @@ def activity(db,sid,term,rows):
             number=learner["number"],parent=event.username,address=address if valid else None,
             mail=event.mail,accepted=event.accepted_at,confirmed=event.confirmed_at,opened=event.opened_at,
             downloaded=event.downloaded_at,reminder=event.state,reminded=event.reminded_at,
+            automatic_count=event.auto_count or 0,automatic_last=event.auto_last_at,automatic_state=event.auto_status,
             cooldown=event.cooldown,eligible=bool(allowed)))
     return result
 

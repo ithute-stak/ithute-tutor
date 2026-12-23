@@ -7,7 +7,7 @@ import {config,field,muted,panel} from "./portal-controls"
 import {failure} from "./school-services"
 import api from "@/lib/axios-setup"
 
-type Style={reviewed:boolean;revision:number;primary:string;accent:string;logo:string;attendance:boolean;position:boolean}
+type Style={automatic:boolean;first_days:number;interval_days:number;max_reminders:number;reviewed:boolean;revision:number;primary:string;accent:string;logo:string;attendance:boolean;position:boolean}
 type Sign={comment:string;name:string;image:string}
 type Draft={revision:number;teacher:Sign;principal:Sign|null;published:string|null;reviewed:boolean}
 type Preview={url:string;token:string}
@@ -60,6 +60,12 @@ export function ReportDesign({school,name}:{school:string,name:string}){
   const [busy,pending]=useState(false)
   if(!saved)return <p>{message||"Loading report settings…"}</p>
   const style=saved
+  const schedule=[
+    ["first_days","First reminder after (days)",365],
+    ["interval_days","Repeat every (days)",365],
+    ["max_reminders","Maximum automatic attempts",30]
+  ] as const
+  const invalid=schedule.some(([key,,max])=>!Number.isInteger(style[key])||style[key]<1||style[key]>max)
   function change(fields:Partial<Style>){set(old=>old&&({...old,...fields}));notify("Unsaved changes")}
   async function save(){
     pending(true)
@@ -85,11 +91,26 @@ export function ReportDesign({school,name}:{school:string,name:string}){
     <p className={muted}>Positions use published term averages for learners with complete subject results. Equal averages share a place.</p>
     <div className="space-y-2 rounded-lg bg-muted p-4">
       <label className="flex gap-2 font-semibold"><input type="checkbox" checked={style.reviewed}
-        onChange={e=>change({reviewed:e.target.checked})}/>Require reviewed publication</label>
+        onChange={e=>change({reviewed:e.target.checked,automatic:e.target.checked&&style.automatic})}/>Require reviewed publication</label>
       <p>When enabled, families can only download reports published by a manager, including for earlier terms. Marks remain visible separately. When off, families receive automatically generated reports without private comments or artwork.</p>
     </div>
     <p className={muted}>Upload PNG or JPEG files up to 800 KB and four megapixels. Set grade layouts in School rules. Preview individual reports in Results.</p>
-    <Button onClick={save}>Save report settings</Button>
+    <div className="space-y-3 rounded-lg border p-4">
+      <label className="flex gap-2 font-semibold"><input type="checkbox" checked={style.automatic} disabled={!style.reviewed}
+        onChange={e=>change({automatic:e.target.checked})}/>Automatic email reminders</label>
+      {!style.reviewed&&<p className={muted}>Enable reviewed publication to schedule reminders.</p>}
+      <p className={muted}>Applies to newly published reports for linked, activated parents. Opening, downloading or confirming the report stops reminders. Turning this off ends existing schedules.</p>
+      <div className="grid gap-3 md:grid-cols-3">
+        {schedule.map(([key,label,max])=><label key={key}>{label}
+          <input type="number" className={field} min={1} max={max} step={1} value={style[key]||""}
+            onChange={e=>change({[key]:Number(e.target.value)})}/>
+          <span className={muted}>1–{max}</span></label>)}
+      </div>
+      {invalid?<p role="alert">Enter whole numbers within the ranges shown.</p>:style.automatic&&
+        <p>First reminder after {style.first_days} day(s), then every {style.interval_days} day(s), up to {style.max_reminders} attempts per parent and report.</p>}
+      <p className={muted}>The first delay starts at publication or when the original email is accepted, whichever is later. Failed automatic attempts count toward the limit. Manual reminders restart the interval without using an automatic attempt.</p>
+    </div>
+    <Button disabled={invalid} onClick={save}>Save report settings</Button>
     <p role="status">{message}</p>
   </fieldset>
 }

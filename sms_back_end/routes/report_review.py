@@ -50,6 +50,10 @@ def artwork(value):
 class Style(Fields):
     revision: int = Field(ge=0, default=0)
     reviewed: bool = False
+    automatic: bool = False
+    first_days: int = Field(default=3, ge=1, le=365, strict=True)
+    interval_days: int = Field(default=7, ge=1, le=365, strict=True)
+    max_reminders: int = Field(default=3, ge=1, le=30, strict=True)
     primary: str = Field(default="#103347", pattern="^#[0-9a-fA-F]{6}$")
     accent: str = Field(default="#19bda5", pattern="^#[0-9a-fA-F]{6}$")
     attendance: bool = False
@@ -99,13 +103,20 @@ def get_style(db: Session = Depends(get_db), context: SchoolContext = Depends(ma
 def save_style(payload: Style, db: Session = Depends(get_db), context: SchoolContext = Depends(managers)):
     sid = context.school_id
     lock_school(db, sid)
-    if get_style(db, context).revision != payload.revision:
+    if payload.automatic and not payload.reviewed:
+        raise HTTPException(422, "Automatic reminders require reviewed publication.")
+    previous = get_style(db, context)
+    if previous.revision != payload.revision:
         raise HTTPException(409, "Report settings changed. Reload before saving.")
     saved = payload.model_copy(update={"revision": payload.revision+1})
     db.execute(text("""INSERT INTO tutor_report_style VALUES (:sid,:rev,CAST(:data AS jsonb))
         ON CONFLICT (school_id) DO UPDATE SET style=excluded.style,revision=excluded.revision"""),
         dict(sid=sid, rev=saved.revision, data=saved.model_dump_json()))
-    record(db, sid, context.user_id, "reports.style", dict(revision=saved.revision, reviewed=saved.reviewed))
+    if previous.automatic and not saved.automatic:
+        db.execute(text("""UPDATE tutor_report_activity SET auto_address=NULL
+            WHERE school_id=:sid AND auto_address IS NOT NULL"""),dict(sid=sid))
+    record(db, sid, context.user_id, "reports.style", saved.model_dump(include={
+        "revision","reviewed","automatic","first_days","interval_days","max_reminders"}))
     db.commit()
     return saved
 
@@ -253,6 +264,13 @@ def save_pdf(db, context, student, term, pdf, token):
         ON CONFLICT (school_id,student_id,term_id) DO UPDATE SET published=excluded.published,
         published_by=excluded.published_by,published_at=now(),revision=tutor_report_review.revision+1 RETURNING published_at"""),
         dict(**keys(sid, student, term), pdf=pdf, actor=context.user_id))
+    if get_style(db,context).automatic:
+        from utils.report_mail import digest, recipients
+        for guardian,address in recipients(db,sid,student).items():
+            db.execute(text("""INSERT INTO tutor_report_activity
+                (school_id,student_id,term_id,guardian_id,published_at,auto_address)
+                VALUES (:sid,:student,:term,:guardian,:stamp,:address)"""),
+                dict(**keys(sid,student,term),guardian=guardian,stamp=stamp,address=digest(address)))
     record(db, sid, context.user_id, "reports.publish", dict(student=str(student), term=str(term), version=token))
     return stamp
 
