@@ -1,17 +1,18 @@
 import * as React from "react"
 
-const MOBILE_BREAKPOINT = 768
+// A phone rotated sideways still needs the drawer, even above the md breakpoint.
+const MOBILE_QUERY = "(width < 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 540px)"
 
 export function useIsMobile() {
   const [isMobile, setIsMobile] = React.useState<boolean | undefined>(undefined)
 
   React.useEffect(() => {
-    const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`)
+    const mql = window.matchMedia(MOBILE_QUERY)
     const onChange = () => {
-      setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
+      setIsMobile(mql.matches)
     }
     mql.addEventListener("change", onChange)
-    setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
+    onChange()
     return () => mql.removeEventListener("change", onChange)
   }, [])
 
