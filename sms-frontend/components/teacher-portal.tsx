@@ -7,7 +7,8 @@ import api from "@/lib/axios-setup"
 import {Notices,type Notice,type Slot} from "./family-hub"
 import {Assignments} from "./teacher-assignments"
 import {useSection} from "./teacher-navigation"
-import {Attendance,Assessments,config,field,muted,panel,type Course} from "./teacher-records"
+import {Attendance,Assessments,type Course} from "./teacher-records"
+import {config,field,muted,panel} from "./portal-controls"
 
 type Home={today:string,learning:boolean,teaching_assignments:Course[],schedule:(Slot & {assignment_id:string})[],
   pending_marking:{class_id:string,subject_id:string}[],notices?:Notice[]}

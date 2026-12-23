@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import {StudentNavigation} from "./student-navigation"
 import {TeacherNavigation} from "./teacher-navigation"
 import {ParentNavigation} from "./parent-navigation"
 import { NavMain } from "@/components/nav-main"
@@ -25,6 +26,7 @@ import {useSchoolWorkspace} from "@/provider/school_workspace_provider";
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { user } = useAppSelector((state) => state.auth);
   const { workspace, loading } = useSchoolWorkspace();
+  const learner = workspace?.role==="student" || workspace?.role==="prefect"
   const teacher = workspace?.role==="teacher" || workspace?.role==="class_teacher"
   const family = workspace?.role==="parent" || workspace?.role==="guardian"
   const data = sidebarData(user)
@@ -68,14 +70,14 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        {!loading && workspace && ((family || teacher) ?
-          <React.Suspense>{teacher?<TeacherNavigation/>:<ParentNavigation/>}</React.Suspense> : <>
+        {!loading && workspace && ((family || teacher || learner) ?
+          <React.Suspense>{learner?<StudentNavigation/>:teacher?<TeacherNavigation/>:<ParentNavigation/>}</React.Suspense> : <>
         <NavMain items={data.navMain} />
         <NavSecondary items={data.navSecondary} className="mt-auto" />
         </>)}
       </SidebarContent>
       <SidebarFooter className="border-t border-sidebar-border">
-        {family || teacher ? <span className="truncate px-2 text-sm">{data.user.email}</span> : <NavUser user={data.user} />}
+        {family || teacher || learner ? <span className="truncate px-2 text-sm">{data.user.email}</span> : <NavUser user={data.user} />}
       </SidebarFooter>
     </Sidebar>
   )

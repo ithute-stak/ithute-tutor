@@ -645,7 +645,19 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
         class_id=dest, subject_id=assignment.subject_id, title="Practice", instructions="Show working"), db, staff)
     lms.publish_assignment(task.id, db, staff)
     lms.submit_assignment(task.id, lms.SubmissionCreate(answer_text="Step one"), db, learner)
-    assert lms.list_assignments(dest, db, staff) == [task]
+    draft = lms.create_assignment(lms.AssignmentCreate(
+        class_id=dest, subject_id=assignment.subject_id, title="Draft", instructions="Unreleased"), db, staff)
+    for role in ("student", "prefect"):
+        view = my_portal(db, SchoolContext(b.id, role, student.id))
+        assert view["portal"] == "student" and view["admission_number"] == number
+        assert view["assignments"] == [task] and view["submissions"][0].answer_text == "Step one"
+        assert view["submissions"][0].student_id == student.id
+        assert view["subjects"][str(assignment.subject_id)]
+        assert view["results"][0]["score"] == 45 and "statement" not in view
+        assert view["attendance_days"] == [{"date": today, "status": "late"}]
+    with pytest.raises(HTTPException, match="active enrolment"):
+        my_portal(db, SchoolContext(b.id, "student", user.id))
+    assert set(lms.list_assignments(dest, db, staff)) == {task, draft}
     assert lms.list_submissions(task.id, db, staff)[0]["learner"] == "Test student"
     assert len(my_portal(db, staff)["pending_marking"]) == 1
     classes_assignment.is_active = False
@@ -671,6 +683,9 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     question = quiz.add_quiz_question(online.id,quiz.QuizQuestionCreate(
         prompt="Half of ten",topic_key="Fractions",correct_answer="5",points=50),db,staff)
     quiz.open_quiz(online.id,db,ctx)
+    assert quiz.available_quizzes(db, learner)[0]["id"] == online.id
+    safe = quiz.get_quiz(online.id, db, learner)["questions"][0]
+    assert "correct_answer" not in safe and "explanation" not in safe
     attempt=quiz.start_attempt(online.id,db,learner)
     assert quiz.start_attempt(online.id,db,learner).id==attempt.id
     config = get_configuration(db, ctx)

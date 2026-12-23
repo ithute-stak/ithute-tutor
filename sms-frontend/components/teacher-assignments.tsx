@@ -4,7 +4,8 @@ import {useState,type FormEvent} from "react"
 import api from "@/lib/axios-setup"
 import {Button} from "./ui/button"
 import {failure} from "./school-services"
-import {config,field,muted,panel,Load,useList,type Scope} from "./teacher-records"
+import {type Scope} from "./teacher-records"
+import {config,field,muted,panel,Load,useList} from "./portal-controls"
 
 type Task={id:string,subject_id:string,title:string,instructions:string,status:string,due_at?:string,max_score:number}
 type Answer={id:string,learner:string,attempt_no:number,answer_text?:string,attachment_url?:string,status:string,score?:number,feedback?:string}
