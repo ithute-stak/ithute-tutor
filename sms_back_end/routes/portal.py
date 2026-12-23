@@ -11,7 +11,7 @@ from database.multi_tenant_school_management.models.tutor_completion import Assi
 from database.session import get_db
 from database.multi_tenant_school_management.models import StudentAttendance, FeeInvoice, School
 from database.multi_tenant_school_management.models.academic_core import AcademicTerm
-from sqlalchemy import func
+from sqlalchemy import func, text
 from database.multi_tenant_school_management.models import Notification, Subject
 from database.multi_tenant_school_management.models.academic_core import TimetableEntry
 from database.multi_tenant_school_management.models.tutor_completion import Lesson
@@ -141,8 +141,14 @@ def _academic_snapshot(db, context, student):
                        for r, a, subject, term in results]
     from routes.academic_core import report_enrollment, summarize_results
     from utils.school_policy import rules_for
+    from routes.report_review import enabled
+    reviewed = enabled(db, sid)
+    published = set(db.scalars(text("""SELECT term_id FROM tutor_report_review
+        WHERE school_id=:sid AND student_id=:student AND published IS NOT NULL"""),
+        {"sid": sid, "student": student})) if reviewed else set()
     defaults = rules_for(db, sid)
     for report in data["reports"]:
+        report["available"] = not reviewed or report["id"] in published
         policy = defaults
         if defaults.grade_rules:
             placement = report_enrollment(db, sid, student, db.get(AcademicTerm, report["id"]))

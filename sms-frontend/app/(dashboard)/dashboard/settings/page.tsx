@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import Link from "next/link"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
+import { ReportDesign } from "@/components/report-review"
 import { SchoolRules } from "@/components/school-rules"
 import { GraduationCap, ArrowUpRight, School, Users, BookOpen, CalendarDays, ClipboardList, FileText, Shield, Briefcase } from "lucide-react"
 import { Plus } from 'lucide-react'
@@ -56,7 +57,7 @@ function Workspace({id,name,manage,finance}:{id:string,name:string,manage:boolea
         return ()=>window.removeEventListener("hashchange",sync)
     },[])
     const sections=[...(manage?[["overview","Overview"]]:[]),["calendar","Calendar"],
-        ...(manage?[["rules","School rules"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
+        ...(manage?[["rules","School rules"],["reports","Report cards"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
     const active=sections.some(([key])=>key===hash)?hash:sections[0][0]
     return <main className="mx-auto max-w-7xl space-y-5 p-3 sm:p-6">
         <header className="rounded-2xl bg-gradient-to-br from-[#10263e] to-[#126c75] p-6 text-white">
@@ -79,6 +80,7 @@ function Workspace({id,name,manage,finance}:{id:string,name:string,manage:boolea
         </div>}
         <div hidden={active!=="calendar"}><CalendarSettings/></div>
         {manage && <div hidden={active!=="rules"}><SchoolRules school={id} name={name}/></div>}
+        {manage && active==="reports" && <ReportDesign school={id} name={name}/> }
         {active==="fees" && <FeeSettings school={id}/>}
     </main>
 }

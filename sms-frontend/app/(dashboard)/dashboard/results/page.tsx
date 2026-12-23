@@ -5,7 +5,7 @@ import { toast } from "sonner"
 import type { Assessment, AcademicTerm, ReportCard } from "@/api/academic"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { SchoolDownload } from "@/components/school-download"
+import { ReportReview } from "@/components/report-review"
 import { failure } from "@/components/school-services"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 import { useAppData } from "@/provider/dataProvider"
@@ -55,7 +55,7 @@ function Sheet({exam,school}:{exam:Assessment;school:string}){
   </fieldset>
 }
 
-function Results({school}:{school:string}){
+function Results({school,manager}:{school:string,manager:boolean}){
   const {students}=useAppData()
   const [exams,setExams]=useState<Assessment[]>([])
   const [examId,setExam]=useState("")
@@ -98,7 +98,7 @@ function Results({school}:{school:string}){
         {card.promotion && <p>Promotion recommendation · {card.promotion}</p>}
         {card.report_note && <p>{card.report_note}</p>}
         {card.signature && <p>{card.signature} _____________________</p>}
-        <SchoolDownload url={"/academic/report-cards/"+card.student_id+"/pdf?term_id="+card.term_id} label="Download report" filename={"report-"+card.student_id}/>
+        {manager&&<ReportReview key={card.student_id+card.term_id} school={school} student={card.student_id} term={card.term_id}/>}
       </article>}
     </section>
   </main>
@@ -109,5 +109,5 @@ export default function ResultsPage(){
   if(!workspace)return null
   if(!workspace.is_platform_admin&&!["school_admin","principal","vice_principal","teacher","class_teacher"].includes(workspace.role))
     return <a href="/dashboard">View your dashboard</a>
-  return <Results school={workspace.school.id} key={workspace.school.id}/>
+  return <Results manager={!!workspace.is_platform_admin||["school_admin","principal","vice_principal"].includes(workspace.role)} school={workspace.school.id} key={workspace.school.id}/>
 }

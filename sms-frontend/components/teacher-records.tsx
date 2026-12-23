@@ -1,6 +1,7 @@
 "use client"
 
 import {useState,type FormEvent} from "react"
+import {ReportReview} from "./report-review"
 import {Button} from "./ui/button"
 import {failure} from "./school-services"
 import api from "@/lib/axios-setup"
@@ -91,10 +92,18 @@ function MarkRow({id,test,mark}:{id:string,test:Exam,mark:Mark}){
   </form>
 }
 
-function Sheet({test,id}:{test:Exam,id:string}){
+function Sheet({test,id,reviewTerm}:{test:Exam,id:string,reviewTerm?:string}){
+  const [student,select]=useState("")
   const list=useList<Mark>(id,exams+"/"+test.id+"/results")
   if(!list.rows)return <Load {...list}/>
   return <>{test.is_locked&&<p>These marks are locked.</p>}{!list.rows.length&&<p>No learners on this register.</p>}
+    {reviewTerm&&<div className="space-y-3 rounded-xl border p-3">
+      <label>Class teacher report<select className={field} value={student} onChange={e=>select(e.target.value)}>
+        <option value="">Choose a learner to add comments</option>
+        {list.rows.map(m=><option key={m.id} value={m.id}>{m.name} · {m.number}</option>)}
+      </select></label>
+      {student&&<ReportReview key={student+reviewTerm} school={id} term={reviewTerm} student={student}/>}
+    </div>}
     {list.rows.map(mark=><MarkRow key={mark.id} id={id} mark={mark} test={test}/>)}</>
 }
 
@@ -118,7 +127,7 @@ function Tests({id,course,term,marks}:{id:string,course:Course,term:Term,marks:b
   if(!list.rows)return <Load {...list}/>
   if(marks)return test?<><label className="block">Assessment<select className={field} value={test.id} onChange={e=>select(e.target.value)}>
     {list.rows.map(t=><option key={t.id} value={t.id}>{t.title} · {t.assessment_date}</option>)}</select></label>
-    <Sheet key={test.id} test={test} id={id}/></>:<p>Create an assessment for this term first.</p>
+    <Sheet reviewTerm={course.is_class_teacher?term.id:undefined} key={test.id} test={test} id={id}/></>:<p>Create an assessment for this term first.</p>
   return <>
     <form onSubmit={create} className="grid gap-3 sm:grid-cols-2">
       <label>Assessment title<input className={field} name="title" required minLength={2} maxLength={160}/></label>

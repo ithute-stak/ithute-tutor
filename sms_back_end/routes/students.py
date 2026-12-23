@@ -246,6 +246,7 @@ def enrollment_history(
     ).order_by(StudentEnrollment.start_date.desc()).all()
 
 
+@router.get("", response_model=list[StudentRead], include_in_schema=False)
 @router.get("/", response_model=list[StudentRead])
 def read_students(
     db: Session = Depends(get_db),
