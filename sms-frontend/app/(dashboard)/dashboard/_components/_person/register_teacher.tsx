@@ -8,13 +8,11 @@ import { toast } from "sonner"
 
 import {
     Dialog,
-    DialogContent,
     DialogFooter,
-    DialogHeader,
-    DialogTitle,
     DialogTrigger,
 } from "@/components/ui/dialog"
 
+import { RegistrationDialog } from "./registration-dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
@@ -106,14 +104,8 @@ export function TeacherRegisterDialog() {
                 </Button>
             </DialogTrigger>
 
-            <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl">
-                <DialogHeader>
-                    <DialogTitle className="text-xl font-semibold">
-                        Teacher Registration
-                    </DialogTitle>
-                </DialogHeader>
-
-                <form onSubmit={handleSubmit} className="space-y-8">
+            <RegistrationDialog title="Teacher registration">
+                <form onSubmit={handleSubmit} className="space-y-5">
 
                     {/* ================= SCHOOL ================= */}
                     <div className="space-y-2">
@@ -130,8 +122,8 @@ export function TeacherRegisterDialog() {
 
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                             <div className="space-y-1">
-                                <Label>Username</Label>
-                                <Input
+                                <Label htmlFor="teacher-username">Username</Label>
+                                <Input id="teacher-username"
                                     value={form.user.username}
                                     onChange={(e) =>
                                         setUser("username", e.target.value)
@@ -140,8 +132,8 @@ export function TeacherRegisterDialog() {
                             </div>
 
                             <div className="space-y-1">
-                                <Label>Email</Label>
-                                <Input
+                                <Label htmlFor="teacher-email">Email</Label>
+                                <Input id="teacher-email" type="email"
                                     value={form.user.email}
                                     onChange={(e) =>
                                         setUser("email", e.target.value)
@@ -150,8 +142,8 @@ export function TeacherRegisterDialog() {
                             </div>
 
                             <div className="sm:col-span-2 space-y-1">
-                                <Label>Password</Label>
-                                <Input
+                                <Label htmlFor="teacher-password">Password</Label>
+                                <Input id="teacher-password"
                                     type="password"
                                     value={form.user.password}
                                     onChange={(e) =>
@@ -171,8 +163,8 @@ export function TeacherRegisterDialog() {
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 
                             <div className="space-y-1">
-                                <Label>First Name</Label>
-                                <Input
+                                <Label htmlFor="teacher-first-name">First Name</Label>
+                                <Input id="teacher-first-name"
                                     value={form.user.person.first_name}
                                     onChange={(e) =>
                                         setPerson("first_name", e.target.value)
@@ -181,8 +173,8 @@ export function TeacherRegisterDialog() {
                             </div>
 
                             <div className="space-y-1">
-                                <Label>Last Name</Label>
-                                <Input
+                                <Label htmlFor="teacher-last-name">Last Name</Label>
+                                <Input id="teacher-last-name"
                                     value={form.user.person.last_name}
                                     onChange={(e) =>
                                         setPerson("last_name", e.target.value)
@@ -191,8 +183,8 @@ export function TeacherRegisterDialog() {
                             </div>
 
                             <div className="space-y-1">
-                                <Label>Date of Birth</Label>
-                                <Input
+                                <Label htmlFor="teacher-date-of-birth">Date of Birth</Label>
+                                <Input id="teacher-date-of-birth"
                                     type="date"
                                     value={form.user.person.date_of_birth}
                                     onChange={(e) =>
@@ -202,8 +194,8 @@ export function TeacherRegisterDialog() {
                             </div>
 
                             <div className="space-y-1">
-                                <Label>Nationality</Label>
-                                <Input
+                                <Label htmlFor="teacher-nationality">Nationality</Label>
+                                <Input id="teacher-nationality"
                                     value={form.user.person.nationality}
                                     onChange={(e) =>
                                         setPerson("nationality", e.target.value)
@@ -213,8 +205,8 @@ export function TeacherRegisterDialog() {
 
                             {/* ✅ NEW FIELD */}
                             <div className="sm:col-span-2 space-y-1">
-                                <Label>National ID</Label>
-                                <Input
+                                <Label htmlFor="teacher-national-id">National ID</Label>
+                                <Input id="teacher-national-id"
                                     value={form.user.person.national_id??""}
                                     onChange={(e) =>
                                         setPerson("national_id", e.target.value)
@@ -236,7 +228,7 @@ export function TeacherRegisterDialog() {
                         </Button>
                     </DialogFooter>
                 </form>
-            </DialogContent>
+            </RegistrationDialog>
         </Dialog>
     )
 }
