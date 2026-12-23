@@ -1,11 +1,11 @@
 "use client"
 
 import {useRef, useState, type FormEvent} from "react"
-import {Search, X} from "lucide-react"
+import {Download, Search, X} from "lucide-react"
 import {isAxiosError} from "axios"
 import api from "@/lib/axios-setup"
 
-type Update = {school:string, status:string, label:string, detail:string}
+type Update = {school:string, status:string, label:string, detail:string, letter_available:boolean}
 
 export function ApplicationTracker({school,reference="",open=false}:{school:string,reference?:string,open?:boolean}){
   const dialog=useRef<HTMLDialogElement>(null)
@@ -45,6 +45,37 @@ export function ApplicationTracker({school,reference="",open=false}:{school:stri
     }
   }
 
+  async function download(form:HTMLFormElement|null){
+    if(!form||busy)return
+    const data=new FormData(form)
+    const reference=String(data.get("reference")).trim()
+    const controller=new AbortController()
+    request.current=controller
+    setBusy(true)
+    setError("")
+    try{
+      const response=await api.post<Blob>("/api/admissions/public/"+school+"/letter",
+        {reference,email:String(data.get("email")).trim()},
+        {signal:controller.signal,responseType:"blob"})
+      if(controller.signal.aborted)return
+      if(response.data.type!=="application/pdf")throw new Error()
+      const url=URL.createObjectURL(response.data)
+      const anchor=document.createElement("a")
+      anchor.href=url
+      anchor.download="admission-"+reference+".pdf"
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(()=>URL.revokeObjectURL(url),60000)
+    }catch(err){
+      if(controller.signal.aborted)return
+      if(isAxiosError(err)&&err.response?.status===404)setResult(undefined)
+      setError("Unable to download the letter. Check your status again or contact the school.")
+    }finally{
+      if(!controller.signal.aborted)setBusy(false)
+    }
+  }
+
   return <>
     <button type="button" onClick={()=>dialog.current?.showModal()}
       className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-secondary px-3 text-sm font-semibold text-secondary-foreground hover:underline">
@@ -73,11 +104,16 @@ export function ApplicationTracker({school,reference="",open=false}:{school:stri
             className="mt-2 block w-full rounded-lg border bg-background p-3 text-base font-normal"/>
         </label>
         <button disabled={busy} className="w-full rounded-xl bg-primary p-3 font-semibold text-primary-foreground disabled:opacity-60">
-          {busy?"Checking…":result?"Refresh status":"Check status"}
+          {busy&&result?"Downloading…":busy?"Checking…":result?"Refresh status":"Check status"}
         </button>
         {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
         {result&&<div role="status" className="space-y-1 rounded-xl bg-secondary p-4 text-sm text-secondary-foreground">
           <p>{result.school}</p><p className="text-xl font-bold">{result.label}</p><p>{result.detail}</p>
+          {result.letter_available&&<button type="button" disabled={busy}
+            onClick={event=>download(event.currentTarget.form)}
+            className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2 font-semibold text-primary-foreground disabled:opacity-60">
+            <Download size={18} aria-hidden/>Download admission letter (PDF)
+          </button>}
         </div>}
       </form>
     </dialog>

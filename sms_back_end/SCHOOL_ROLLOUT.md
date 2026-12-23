@@ -55,7 +55,7 @@ With Operations enabled, verify a librarian can issue and return a copy, a trans
 
 ## Subscription invoices
 
-The current migration head is tutor20270102_tracking. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
+The current migration head is tutor20270103_letters. No price is assumed. A platform administrator saves the package and enters the agreed service dates, amount in school currency and due date. The school admin can inspect the register. Confirm the intended tenant before issuing. Use one non-overlapping invoice per service period. Void an incorrect open invoice with a reason. Only record full payment after independently verifying settlement and entering its unique reference. Resolved entries are final. This register has no automatic charges, partial settlements, tax calculation, statutory documents or automatic changes to school access. Reconcile outstanding balances and backup restoration before enabling commercial billing.
 
 ## Post-restore verification
 
@@ -183,3 +183,14 @@ then handles up to 25 updates per school per run. Check the service result and
 the count of unsent admission_mail rows (sent_at IS NULL) within the selected school.
 Relay acceptance does not guarantee inbox delivery. An interruption between
 acceptance and commit can cause a retry with the same Message-ID.
+
+### Admission letters
+
+Install the updated scripts/tutor-recovery-relay.py on the host before activating
+the new API. The relay accepts messages up to 512 KiB including encoded PDFs.
+Apply tutor20270103_letters first. An approval and its PDF commit together for
+consented online and staff-assisted applications. Keep admission_mail records
+when archiving mail because they hold the original letters. Previous approvals
+are not backfilled. The tracking page requires the school, application reference
+and guardian email for each download. Reopening or waitlisting withdraws access,
+but cannot recall a previously emailed file. A fresh approval issues a new letter.

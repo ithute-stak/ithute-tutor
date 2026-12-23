@@ -7,7 +7,7 @@ with sp.Popen(["docker", "exec", "-i", "ithute-tutor-api", "python", "-m", "scri
     worker.stdin.flush()
     while header := worker.stdout.readline():
         size = int(header)
-        if not 0 < size < 16384:
+        if not 0 < size <= 512 * 1024:
             raise RuntimeError("Unexpected message length")
         data = worker.stdout.read(size)
         if len(data) != size:

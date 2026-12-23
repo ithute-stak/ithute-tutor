@@ -19,7 +19,11 @@ STATES = {
 def deliver_status(db, sid, send):
     bind_school(db, sid)
     row = db.execute(text("""
-        SELECT m.id, m.application_id, m.status, a.guardian_email, s.name
+        SELECT m.id, m.application_id, m.status, a.guardian_email, s.name, m.letter_pdf,
+               a.status IN ('accepted','enrolled') AND NOT EXISTS (
+                   SELECT 1 FROM admission_mail newer WHERE newer.school_id=m.school_id
+                   AND newer.application_id=m.application_id AND newer.status='accepted'
+                   AND newer.id>m.id) AS current_offer
         FROM admission_mail m JOIN admission_applications a
           ON a.id=m.application_id AND a.school_id=m.school_id
         JOIN schools s ON s.id=m.school_id
@@ -32,6 +36,11 @@ def deliver_status(db, sid, send):
     if not row:
         return False
     label, detail = STATES[row.status]
+    if row.letter_pdf and row.current_offer:
+        detail = "Your admission letter is attached. You can also download it from application tracking."
+    elif row.status == "accepted" and not row.current_offer:
+        detail = "This earlier decision has changed. Check the latest status before taking action."
+        label = "Decision updated"
     link = settings.TUTOR_FRONTEND_URL.rstrip("/") + f"/apply?school={sid}&track=1"
     message = EmailMessage()
     message["From"] = "Ithute Tutor <tutor@ithute.co.ls>"
@@ -44,6 +53,9 @@ def deliver_status(db, sid, send):
         f"Check the latest status with this reference and your guardian email address:\n{link}\n\n"
         "Keep this reference private. If you did not apply, please contact the school.\n",
         cte="quoted-printable")
+    if row.letter_pdf and row.current_offer:
+        message.add_attachment(bytes(row.letter_pdf), maintype="application", subtype="pdf",
+                               filename=f"admission-{row.application_id}.pdf")
     send(message)
     db.execute(text("UPDATE admission_mail SET sent_at=clock_timestamp() WHERE id=:id"), {"id": row.id})
     db.commit()
