@@ -110,12 +110,20 @@ Until configured, all weekdays are available within valid periods, leave has no 
 
 Verify with two school memberships in a test database. Save a distinctive grading scale and weekday selection in one, then switch to the other and verify its rules are unchanged. Confirm an old revision cannot overwrite a later edit. Check a report and PDF at a grade boundary, then verify the unconfigured school still shows percentages only. Do not test by saving example rules in live schools.
 
+### Versioned school rules
+
+In School Configurations → School rules, edit a task and choose Review changes. The comparison covers all the pending changes across grades. Apply immediately or choose a future date. One scheduled revision per school is supported. The server stores the school time zone with the change and resolves the active version on each policy read. Reload an open workspace after the effective date. Cancel a pending change before replacing it. Concurrent edits, cancellations and activation invalidate stale editors.
+
+Change history lists prior saves and schedules. Restore as draft loads the rules in use before the selected change. Discard outstanding edits first. Check any subject and grade references against the current catalogue, then review and save as a new revision. Prior events without snapshots are informational only. The existing access log holds school-scoped snapshots. No backfill, scheduled worker or new table is required.
+
+This versioning covers School rules including grade overrides. Fees, intake settings, term records and PDF artwork retain their own controls. It does not rewrite existing publications. A newly regenerated report uses the currently active rules. Deploy the backend before the web client. Before reverting to an older backend, cancel pending changes and export and convert the updated policy format, as older strict validators will reject the new fields.
+
 ### Academic options in School rules
 
 * Promotion is an advisory term result. The rounded mean must reach the school's target and enough reported subjects must reach its pass mark. Missing subject results, missing required categories or too few subjects give Incomplete. No enrolment is moved.
 * With category weighting off, each scored assessment retains its individual weight. When enabled, categories must total 100%. Within each category, score/max score is averaged using the individual assessment weights. Zero-weight categories are excluded. A subject without a scored item in every required category has no percentage. The overall mean uses scored subjects only.
 * Standard, detailed and summary layouts affect both the results view and PDF. The signature label adds a line for signing. Reports regenerated for past terms use current rules. Saved marks and previously downloaded files remain unchanged.
-* Named holiday ranges include both endpoints. The desktop Calendar lists them. They prevent new attendance and assessment entries, leaving prior records and recurring timetable slots intact.
+* Named holiday ranges include both endpoints. The desktop Calendar lists them. By default they prevent new attendance and assessment entries. Schools can independently disable either restriction under Attendance and exams. Existing records, weekday restrictions and recurring timetable slots are unaffected.
 * New student registration reserves a globally unique number for 30 minutes using an optional prefix, optional school-local calendar year and 4–10 random digits. The reservation is bound to the school. The default is year plus six digits. Existing identifiers, including transfers, are retained. Legacy direct API clients can supply an unused manual ID only under the default format. If the reservation expires, use Reserve another number before submitting.
 
 ### Academic year-end

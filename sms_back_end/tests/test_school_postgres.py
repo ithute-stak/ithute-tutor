@@ -2471,3 +2471,62 @@ def test_school_reminder_fields():
     for data in [dict(first_days=0),dict(interval_days=-1),dict(max_reminders=31),dict(interval_days=2.5)]:
         with pytest.raises(ValidationError):
             Style(**data)
+
+
+def test_policy_versions_per_school(workspace, monkeypatch):
+    from datetime import date, timedelta
+    from routes import academic_core as ac
+    from utils import school_policy as policy
+
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    today = date(2030, 1, 1)
+    tomorrow = today + timedelta(days=1)
+    monkeypatch.setattr(ac, "local_day", lambda zone: today)
+    monkeypatch.setattr(policy, "local_day", lambda zone: today)
+    original = ac.get_configuration(db, ctx)
+    update = ac.PolicyChange(**original.model_dump(), effective_on=tomorrow)
+    update.rules.leave_limit = 3
+    update.rules.holidays = [policy.Holiday(name="Break", start=tomorrow, end=tomorrow)]
+    update.rules.restrict_holiday_attendance = False
+    with pytest.raises(HTTPException, match="future"):
+        ac.save_configuration(update.model_copy(update={"effective_on": today}), db, ctx)
+    with pytest.raises(HTTPException, match="School changed"):
+        ac.save_configuration(update.model_copy(update={"school_id": a.id}), db, ctx)
+    scheduled = ac.save_configuration(update, db, ctx)
+    assert scheduled.pending.effective_on == tomorrow and scheduled.rules.leave_limit is None
+    with pytest.raises(HTTPException, match="Reload"):
+        ac.save_configuration(update, db, ctx)
+    from routes.workspace_access import history as access_history
+    from database.multi_tenant_school_management.schemas.school import SchoolResponse
+    assert "previous" not in access_history(db, b.id)[0]["details"]
+    assert policy.KEY not in SchoolResponse.model_validate(b).model_dump()["settings_json"]
+    with pytest.raises(HTTPException, match="Cancel the scheduled"):
+        ac.save_configuration(update.model_copy(update={"revision": scheduled.revision}), db, ctx)
+    cancel = ac.CancelPolicy(school_id=b.id, revision=scheduled.revision)
+    cancelled = ac.cancel_configuration(cancel, db, ctx)
+    assert not cancelled.pending and cancelled.rules.leave_limit is None
+    update.revision = cancelled.revision
+    scheduled = ac.save_configuration(update, db, ctx)
+    monkeypatch.setattr(policy, "local_day", lambda zone: tomorrow)
+    active = ac.get_configuration(db, ctx)
+    assert active.revision > scheduled.revision and not active.pending
+    assert policy.rules_for(db, b.id).leave_limit == 3
+    policy.check_attendance(db, b.id, tomorrow)
+    with pytest.raises(HTTPException, match="School holiday"):
+        active.rules.check_day(tomorrow)
+    with pytest.raises(HTTPException, match="Reload"):
+        ac.cancel_configuration(ac.CancelPolicy(school_id=b.id, revision=scheduled.revision), db, ctx)
+    history = ac.configuration_history(None, db, ctx)
+    assert len(history) == 3 and history[1]["action"] == "configuration.cancel"
+    active.rules = policy.Rules(**history[0]["details"]["previous"])
+    restored = ac.save_configuration(active, db, ctx)
+    assert restored.rules.leave_limit is None and restored.revision > active.revision
+    from database.session import bind_actor
+    with SessionLocal(bind=db.get_bind(), join_transaction_mode="create_savepoint") as second:
+        bind_actor(second, user.id)
+        other = select_school(second, user, a)
+        assert ac.configuration_history(None, second, other) == []
+        assert ac.get_configuration(second, other).revision == 0
+        with pytest.raises(HTTPException):
+            require_school_roles(*ac.ACADEMIC_MANAGERS)(other)

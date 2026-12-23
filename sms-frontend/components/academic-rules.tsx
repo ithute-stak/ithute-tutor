@@ -238,7 +238,7 @@ export function AcademicOptions({rules,change:update,catalog,attendance,leave}:{
   </section>}
       {task==="Holidays" && <section className={section+" xl:col-span-2"}>
     <h2 className="text-lg font-semibold">School holidays</h2>
-    <p className={hint}>Both dates are included. New attendance entries and assessments are blocked on these dates.</p>
+    <p className={hint}>Both dates are included. Choose which activities to block under Attendance and exams.</p>
     {holidays.map((h,i)=><div className="grid items-end gap-2 md:grid-cols-[1fr_1fr_1fr_auto]" key={i}>
       {(["name","start","end"] as const).map(key=><label className="min-w-0" key={key}>Holiday {key}
         <Input required maxLength={70} type={key==="name"?"text":"date"} min={key==="end"?h.start:undefined} value={h[key]}

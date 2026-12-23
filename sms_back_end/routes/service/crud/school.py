@@ -42,6 +42,8 @@ def get_schools(db: Session) -> list[School]:
 
 
 def update_school(db: Session, school: School, data: SchoolUpdate) -> School:
+    if "settings_json" in data.model_fields_set:
+        school = db.query(School).filter_by(id=school.id).populate_existing().with_for_update().one()
     for key, value in data.model_dump(exclude_unset=True).items():
         if key == "settings_json":
             if KEY in (value or {}):

@@ -84,7 +84,8 @@ def school_history(school_id: UUID, db: Session = Depends(get_db), user: User = 
 
 
 def history(db, school_id):
-    return db.execute(text("""SELECT action, actor_id, subject_id, created_at, details
+    return db.execute(text("""SELECT action, actor_id, subject_id, created_at,
+        CASE WHEN action LIKE 'configuration.%' THEN details - 'previous' ELSE details END AS details
         FROM tutor_access_log WHERE school_id=:school
         ORDER BY created_at DESC, id DESC LIMIT 50"""), {"school": school_id}).mappings().all()
 

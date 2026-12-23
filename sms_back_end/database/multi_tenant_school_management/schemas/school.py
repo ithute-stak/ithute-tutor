@@ -1,7 +1,7 @@
 from typing import Any, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import field_serializer, BaseModel, ConfigDict, EmailStr, Field
 
 from database.multi_tenant_school_management.models.enum.school_cat import SchoolCategory
 from database.multi_tenant_school_management.schemas.school_contact import SchoolContactResponse
@@ -58,6 +58,11 @@ class SchoolUpdate(BaseModel):
 
 
 class SchoolResponse(SchoolBase):
+    @field_serializer("settings_json")
+    def public_settings(self, value):
+        # Pending policies are available only through the manager endpoint.
+        return {k: v for k, v in value.items() if k != "tutor_policy_v1"}
+
     verification_status: str = "draft"
     id: UUID
     is_registered: bool = False

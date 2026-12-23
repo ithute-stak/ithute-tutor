@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, or_, func
+from sqlalchemy import text, and_, or_, func
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models.academic_core import (
@@ -29,7 +29,7 @@ from database.multi_tenant_school_management.models import (
     Teacher,
 )
 from database.session import get_db
-from utils.school_policy import Configuration, KEY, configuration, rules_for
+from utils.school_policy import Configuration, KEY, PolicyView, ScheduledRules, local_day, configuration, rules_for
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/academic", tags=["Academic Core"])
@@ -1002,23 +1002,68 @@ def validate_progression(db, sid, rules):
         raise HTTPException(422, "The required pass count exceeds the subjects in a grade.")
 
 
-@router.get("/configuration", response_model=Configuration)
+@router.get("/configuration", response_model=PolicyView)
 def get_configuration(db: Session = Depends(get_db),
                       context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
     return configuration(db.get(School, context.school_id))
 
 
-@router.put("/configuration", response_model=Configuration)
-def save_configuration(payload: Configuration, db: Session = Depends(get_db),
-                       context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
-    from routes.workspace_access import record
+class PolicyChange(Configuration):
+    pending: None = None
+    effective_on: date | None = None
 
+
+class CancelPolicy(BaseModel):
+    school_id: UUID
+    revision: int = Field(strict=True, ge=0)
+
+
+@router.get("/configuration/history")
+def configuration_history(before: int | None = None, db: Session = Depends(get_db),
+                          context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
+    return db.execute(text("""
+        SELECT actor_id, created_at, action, details FROM tutor_access_log
+        WHERE school_id=:sid AND action IN
+          ('configuration.update','configuration.schedule','configuration.cancel')
+          AND (CAST(:before AS integer) IS NULL OR (details->>'revision')::integer < :before)
+        ORDER BY (details->>'revision')::integer DESC LIMIT 10
+    """), {"sid": context.school_id, "before": before}).mappings().all()
+
+
+def locked_policy(payload, db, context):
     if payload.school_id != context.school_id:
         raise HTTPException(409, "School changed. Reload the school configuration.")
     school = db.query(School).filter_by(id=context.school_id).populate_existing().with_for_update().one()
     current = configuration(school)
     if payload.revision != current.revision:
-        raise HTTPException(409, "Another administrator saved changes. Reload before editing.")
+        raise HTTPException(409, "Rules changed. Reload before editing.")
+    return school, current
+
+
+@router.post("/configuration/cancel", response_model=PolicyView)
+def cancel_configuration(payload: CancelPolicy, db: Session = Depends(get_db),
+                         context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
+    from routes.workspace_access import record
+    school, current = locked_policy(payload, db, context)
+    if not current.pending:
+        raise HTTPException(409, "No scheduled changes remain.")
+    updated = dict(revision=current.revision + 1, rules=current.rules.model_dump(mode="json"))
+    school.settings_json = {**school.settings_json, KEY: updated}
+    record(db, school.id, context.user_id, "configuration.cancel",
+           {"revision": updated["revision"], "effective_on": current.pending.effective_on.isoformat()})
+    result = configuration(school)
+    db.commit()
+    return result
+
+
+@router.put("/configuration", response_model=PolicyView)
+def save_configuration(payload: PolicyChange, db: Session = Depends(get_db),
+                       context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
+    from routes.workspace_access import record
+
+    school, current = locked_policy(payload, db, context)
+    if current.pending:
+        raise HTTPException(409, "Cancel the scheduled change before making another one.")
     if any(getattr(current.rules, key) != getattr(payload.rules, key) for key in
            set(type(current.rules).model_fields) - payload.rules.model_fields_set):
         raise HTTPException(409, "New settings are available. Reload before saving.")
@@ -1028,12 +1073,23 @@ def save_configuration(payload: Configuration, db: Session = Depends(get_db),
                             set(type(override).model_fields) - override.model_fields_set):
             raise HTTPException(409, "New grade settings are available. Reload before saving.")
     validate_progression(db, school.id, payload.rules)
-    updated = payload.model_dump(mode="json", exclude={"school_id"})
-    updated["revision"] += 1
+    previous = current.rules.model_dump(mode="json")
+    proposed = payload.rules.model_dump(mode="json")
+    updated = dict(revision=current.revision + 1, rules=proposed)
+    details = dict(revision=updated["revision"], previous=previous,
+                   fields=[k for k in previous if previous[k] != proposed[k]])
+    action = "configuration.update"
+    effective = getattr(payload, "effective_on", None)
+    if effective:
+        if effective <= local_day(school.timezone):
+            raise HTTPException(422, "Choose a future school date or apply immediately.")
+        action = "configuration.schedule"
+        updated["rules"] = previous
+        updated["pending"] = ScheduledRules(
+            effective_on=effective, zone=school.timezone, rules=payload.rules).model_dump(mode="json")
+        details.update(effective_on=effective.isoformat(), zone=school.timezone)
     school.settings_json = {**(school.settings_json or {}), KEY: updated}
-    changed = [k for k, v in current.rules.model_dump(mode="json").items() if updated["rules"][k] != v]
-    record(db, school.id, context.user_id, "configuration.update",
-           {"revision": updated["revision"], "fields": changed})
+    record(db, school.id, context.user_id, action, details)
     result = configuration(school)
     db.commit()
     return result

@@ -1,5 +1,6 @@
 """School-owned operational rules. Empty options preserve pre-configuration behaviour."""
-from datetime import date
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -91,6 +92,8 @@ class GradeRules(Fields):
 
 
 class Rules(ReportTemplate):
+    restrict_holiday_attendance: bool = Field(default=True, strict=True)
+    restrict_holiday_assessments: bool = Field(default=True, strict=True)
     grade_rules: dict[UUID, GradeRules] = Field(default_factory=dict)
     promotion: Promotion | None = None
     weights: dict[Category, Percent] = Field(default_factory=dict)
@@ -132,7 +135,10 @@ class Rules(ReportTemplate):
             changes["weights"] = custom.weights
         return self.model_copy(update=changes)
 
-    def check_day(self, day):
+    def check_day(self, day, *, attendance=False):
+        restricted = self.restrict_holiday_attendance if attendance else self.restrict_holiday_assessments
+        if not restricted:
+            return
         for holiday in self.holidays:
             if holiday.start <= day <= holiday.end:
                 raise HTTPException(422, f"School holiday: {holiday.name}. Choose another date.")
@@ -176,12 +182,33 @@ class Configuration(Fields):
     rules: Rules
 
 
+class ScheduledRules(Fields):
+    effective_on: date
+    zone: str
+    rules: Rules
+
+
+class PolicyView(Configuration):
+    pending: ScheduledRules | None = None
+
+
+def local_day(zone):
+    try:
+        return datetime.now(timezone.utc).astimezone(ZoneInfo(zone)).date()
+    except (ValueError, TypeError, ZoneInfoNotFoundError):
+        raise HTTPException(422, "Set a valid school time zone before scheduling changes.")
+
+
 def configuration(school):
     stored = (school.settings_json or {}).get(KEY)
     if stored is not None:
-        return Configuration(school_id=school.id, **stored)
+        view = PolicyView(school_id=school.id, **stored)
+        # Resolve on every policy read, without a cron job or a write on GET.
+        if view.pending and local_day(view.pending.zone) >= view.pending.effective_on:
+            return PolicyView(school_id=school.id, revision=view.revision + 1, rules=view.pending.rules)
+        return view
     week = list(range(1, 8))
-    return Configuration(school_id=school.id, revision=0, rules=Rules(
+    return PolicyView(school_id=school.id, revision=0, rules=Rules(
         attendance_days=week, exam_days=week, leave_limit=None, grades=[],
         report_title="Term report", report_note=""))
 
@@ -192,6 +219,6 @@ def rules_for(db, sid):
 
 def check_attendance(db, sid, day):
     rules = rules_for(db, sid)
-    rules.check_day(day)
+    rules.check_day(day, attendance=True)
     if day.isoweekday() not in rules.attendance_days:
         raise HTTPException(422, "Attendance is disabled for this weekday in School Configurations.")
