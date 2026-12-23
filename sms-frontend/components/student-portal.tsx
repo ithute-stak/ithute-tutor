@@ -71,15 +71,33 @@ function Contents({id,tab,data,refresh}:{id:string,tab:string,data:Student,refre
   return <section className={panel}><AcademicView child={data} tab={tab}/></section>
 }
 
+type Reserved=Pick<Student,"name"|"admission_number"|"grade"|"classroom"|"year"> & {
+  status:"scheduled",start:string
+}
+
+function ReservedPlace({data}:{data:Reserved}){
+  const date=new Date(data.start+"T12:00:00").toLocaleDateString("en-GB",{day:"numeric",month:"long",year:"numeric"})
+  return <section className={panel}>
+    <div><p className="text-sm font-semibold text-primary">Place reserved</p>
+      <h2 className="mt-1 text-2xl font-semibold">{data.name}</h2></div>
+    <dl className="grid grid-cols-2 gap-4 border-t pt-4 lg:grid-cols-4">
+      {[["Admission number",data.admission_number],["Grade",data.grade?.replace(/^Grade-/,"Grade ")],
+        ["Class",data.classroom],["Academic year",data.year]].map(([label,value])=>
+        <div key={label}><dt className={muted}>{label}</dt><dd className="font-semibold">{value||"Pending"}</dd></div>)}
+    </dl>
+    <p className="rounded-xl bg-secondary p-4">Your enrolment starts on <strong>{date}</strong>. Classwork and school records will appear once your place becomes active.</p>
+  </section>
+}
+
 export function StudentPortal({id,school}:{id:string,school:string}){
   const [tab,title]=useSection()
-  const [data,update]=useState<Student>()
+  const [data,update]=useState<Student|Reserved>()
   const [error,fail]=useState("")
   const [revision,set]=useState(0)
   const refresh=()=>set(v=>v+1)
   useEffect(()=>{
     const controller=new AbortController()
-    api.get<Student>("/api/portal/me",{...config(id),signal:controller.signal}).then(res=>{
+    api.get<Student|Reserved>("/api/portal/me",{...config(id),signal:controller.signal}).then(res=>{
       if(!controller.signal.aborted){update(res.data);fail("")}
     }).catch(e=>{if(!controller.signal.aborted){update(undefined);fail(failure(e))}})
     return ()=>controller.abort()
@@ -90,8 +108,8 @@ export function StudentPortal({id,school}:{id:string,school:string}){
         <h1 className="mt-1 text-2xl font-bold">{school}</h1></div>
       <button className="flex items-center gap-2 rounded-xl border border-white/40 px-4 py-2 text-sm" onClick={refresh}><RefreshCw size={16}/>Refresh</button>
     </header>
-    {tab!=="home"&&<h2 className="text-xl font-bold">{title}</h2>}
+    {tab!=="home"&&data&&!("status" in data)&&<h2 className="text-xl font-bold">{title}</h2>}
     {error?<p role="alert">{error} Refresh or contact your school office.</p>:!data?<p role="status">Loading your school records…</p>:
-      <Contents id={id} tab={tab} data={data} refresh={refresh}/>}
+      "status" in data?<ReservedPlace data={data}/>:<Contents id={id} tab={tab} data={data} refresh={refresh}/>}
   </main>
 }

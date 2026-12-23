@@ -149,7 +149,18 @@ def _family_snapshot(db, context, student):
 
 
 def _learner_portal(db, context):
-    data = _academic_snapshot(db, context, context.user_id)
+    sid, uid = context.school_id, context.user_id
+    # A current placement takes priority over a future reservation.
+    places = db.query(StudentEnrollment).filter_by(school_id=sid, student_id=uid)
+    if not places.filter_by(is_current=True, status="active").first():
+        reserved = places.filter_by(is_current=False, status="scheduled").order_by(
+            StudentEnrollment.start_date, StudentEnrollment.id).first()
+        if not reserved:
+            raise HTTPException(404, "No active enrolment for this learner")
+        person = db.get(Person, uid)
+        return dict(portal="student", status="scheduled", student_id=uid,
+                    name=f"{person.first_name} {person.last_name}", **_profile(db, sid, reserved))
+    data = _academic_snapshot(db, context, uid)
     subject_ids = {item.subject_id for item in data["assignments"] + data["lessons"]}
     subjects = {str(key): name for key, name in db.query(Subject.id, Subject.name).filter(
         Subject.id.in_(subject_ids)).all()} if subject_ids else {}
@@ -189,6 +200,8 @@ def my_portal(db: Session = Depends(get_db), context: SchoolContext = Depends(ge
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
     result = _portal(db, context)
+    if result.get("status") == "scheduled":
+        return result
     notices = db.query(Notification).filter_by(school_id=context.school_id, user_id=context.user_id
         ).order_by(Notification.created_at.desc()).limit(30).all()
     if notices:
