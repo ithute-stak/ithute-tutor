@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { useSearchParams } from "next/navigation"
 import { Suspense, useEffect, useState, type FormEvent } from "react"
 import { toast } from "sonner"
@@ -114,46 +115,57 @@ function LedgerView({id,role,pay,currency}:{id:string;role:string;pay:boolean;cu
     </label>
     {!accounts.length&&<p>No eligible accounts in this school.</p>}
     {person&&<div className="space-y-5" key={target}>
-      {pay&&role!=="accountant"&&<details className={panel} open={!salary}>
-        <summary className="cursor-pointer font-semibold">Salary and deductions</summary>
-        <p>Enter school-approved percentages of gross pay. These settings apply to future payroll records.</p>
-        <form className={fields} onSubmit={e=>void post(base+"/"+target+"/salary",{...values(e),expected:salary?.id??null},"put")}>
-          {amounts(payFields,salary)}<Button>Save salary</Button>
-        </form>
-      </details>}
-      <section className={panel}>
-        <h2 className="text-lg font-semibold">{pay?"Payroll":"Invoices"} · {total(entries,"balance")} outstanding</h2>
-        {pay?<form className="flex flex-wrap items-end gap-3" onSubmit={e=>{
-          const [payroll_year,payroll_month]=String(values(e).month).split("-")
-          void post("/employee-payrolls/generate",{employee_id:target,payroll_year,payroll_month})
-        }}><label>Pay period<Input type="month" name="month" required/></label><Button disabled={!salary}>Generate payroll</Button></form>:
-          role!=="cashier"&&<Button disabled={!config} onClick={()=>{if(window.confirm("Issue the configured fees for "+person.name+"?")) void post(base+"/"+target+"/bill",{})}}>Issue invoices</Button>}
-        {entries.map(r=><div className="flex flex-wrap items-center gap-3 border-t pt-3" key={r.id}>
-          <div className="min-w-40 flex-1"><p>{pay?r.payroll_year+" / "+r.payroll_month:r.invoice_number+" · "+(r.quarter||r.period_start)}</p>
-            <p className="text-muted-foreground">{money(pay?r.net_salary:r.amount_due)} · {r.status}</p></div>
-          <p>{money(r.balance)} due</p>{pay&&<SchoolDownload url={base+"/"+r.id+"/payslip"} label="Payslip" filename={"payslip-"+r.id}/>}
-        </div>)}
-        <p>Credit · {total(data.credits.filter(matches),"amount")}</p>
-      </section>
-      {role!=="hr_manager"&&<section className={panel}>
-        <h2 className="text-lg font-semibold">Record a completed payment</h2>
-        <p>Applies to the oldest unpaid items first. Any excess becomes credit. No funds are sent.</p>
-        <form className={fields} onSubmit={e=>{
-          const v=values(e)
-          if(window.confirm("Record "+money(String(v.amount_paid))+" for "+person.name+"?"))
-            void post(pay?"/employee-payments/pay":"/student-fee-payments/create-student-fee-payment",
-              {...v,[pay?"employee_id":"student_id"]:target})
-        }}>
-          <label>Amount<Input name="amount_paid" required min="0.01" step="0.01" type="number"/></label>
-          <label>Method<select name="payment_method" className={select}><option>Cash</option><option>Bank transfer</option><option>Mobile money</option></select></label>
-          <label>Unique reference<Input name="reference" required maxLength={28}/></label>
-          <Button disabled={!entries.length}>Record payment</Button>
-        </form>
-      </section>}
-      {data.payments.filter(matches).map(p=><div key={p.id} className="flex flex-wrap items-center gap-3 border-b pb-3">
-        <p className="flex-1">{p.payment_number} · {p.payment_method} · {p.reference}</p><strong>{money(p.amount_paid)}</strong>
-        {!pay&&<SchoolDownload url={"/student-fee-payments/"+p.id+"/receipt"} label="Receipt" filename={p.payment_number}/>}
-      </div>)}
+      <TaskViews label="Account tasks" tasks={[
+        { label: "Statements", icon: "document", content: <>
+          <section className={panel}>
+            <h2 className="text-lg font-semibold">{pay?"Payroll":"Invoices"} · {total(entries,"balance")} outstanding</h2>
+            {pay?<form className="flex flex-wrap items-end gap-3" onSubmit={e=>{
+              const [payroll_year,payroll_month]=String(values(e).month).split("-")
+              void post("/employee-payrolls/generate",{employee_id:target,payroll_year,payroll_month})
+            }}><label>Pay period<Input type="month" name="month" required/></label><Button disabled={!salary}>Generate payroll</Button></form>:
+              role!=="cashier"&&<Button disabled={!config} onClick={()=>{if(window.confirm("Issue the configured fees for "+person.name+"?")) void post(base+"/"+target+"/bill",{})}}>Issue invoices</Button>}
+            {entries.map(r=><div className="flex flex-wrap items-center gap-3 border-t pt-3" key={r.id}>
+              <div className="min-w-40 flex-1"><p>{pay?r.payroll_year+" / "+r.payroll_month:r.invoice_number+" · "+(r.quarter||r.period_start)}</p>
+                <p className="text-muted-foreground">{money(pay?r.net_salary:r.amount_due)} · {r.status}</p></div>
+              <p>{money(r.balance)} due</p>{pay&&<SchoolDownload url={base+"/"+r.id+"/payslip"} label="Payslip" filename={"payslip-"+r.id}/>}
+            </div>)}
+            <p>Credit · {total(data.credits.filter(matches),"amount")}</p>
+          </section>
+        </> },
+        { label: "Record payment", icon: "add", available: Boolean(role!=="hr_manager"), content: <>
+          {role!=="hr_manager"&&<section className={panel}>
+            <h2 className="text-lg font-semibold">Record a completed payment</h2>
+            <p>Applies to the oldest unpaid items first. Any excess becomes credit. No funds are sent.</p>
+            <form className={fields} onSubmit={e=>{
+              const v=values(e)
+              if(window.confirm("Record "+money(String(v.amount_paid))+" for "+person.name+"?"))
+                void post(pay?"/employee-payments/pay":"/student-fee-payments/create-student-fee-payment",
+                  {...v,[pay?"employee_id":"student_id"]:target})
+            }}>
+              <label>Amount<Input name="amount_paid" required min="0.01" step="0.01" type="number"/></label>
+              <label>Method<select name="payment_method" className={select}><option>Cash</option><option>Bank transfer</option><option>Mobile money</option></select></label>
+              <label>Unique reference<Input name="reference" required maxLength={28}/></label>
+              <Button disabled={!entries.length}>Record payment</Button>
+            </form>
+          </section>}
+        </> },
+        { label: "Payment history", icon: "list", content: <>
+          {!data.payments.some(matches)&&<p>No payments recorded for this account.</p>}
+          {data.payments.filter(matches).map(p=><div key={p.id} className="flex flex-wrap items-center gap-3 border-b pb-3">
+            <p className="flex-1">{p.payment_number} · {p.payment_method} · {p.reference}</p><strong>{money(p.amount_paid)}</strong>
+            {!pay&&<SchoolDownload url={"/student-fee-payments/"+p.id+"/receipt"} label="Receipt" filename={p.payment_number}/>}
+          </div>)}
+        </> },
+        { label: "Salary and deductions", icon: "settings", available: Boolean(pay&&role!=="accountant"), content: <>
+          {pay&&role!=="accountant"&&<section className={panel}>
+            <h2 className="font-semibold">Salary and deductions</h2>
+            <p>Enter school-approved percentages of gross pay. These settings apply to future payroll records.</p>
+            <form className={fields} onSubmit={e=>void post(base+"/"+target+"/salary",{...values(e),expected:salary?.id??null},"put")}>
+              {amounts(payFields,salary)}<Button>Save salary</Button>
+            </form>
+          </section>}
+        </> },
+      ]}/>
     </div>}
   </fieldset>
 }

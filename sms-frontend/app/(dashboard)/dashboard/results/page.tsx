@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
@@ -79,34 +80,42 @@ function Results({school,manager}:{school:string,manager:boolean}){
     {manager&&<Button asChild variant="outline"><Link href="/dashboard/report-monitor">Report monitoring →</Link></Button>}
     </header>
     {error&&<p role="alert">{error}</p>}
-    <section className="rounded-xl border p-5">
-      <label>Assessment<select disabled={!exams.length} className={select} value={examId} onChange={e=>setExam(e.target.value)}>
-        {!exams.length&&<option>No available assessments</option>}{exams.map(a=><option value={a.id} key={a.id}>{a.title} · {a.assessment_date}</option>)}</select></label>
-      {selected?<Sheet key={selected.id} exam={selected} school={school}/>:null}
-    </section>
-    {manager&&<ClassReports school={school} terms={terms}/>}
-    <section className="space-y-4 rounded-xl border p-5">
-      <h2 className="text-lg font-semibold">Published term results</h2>
-      <form className="grid items-end gap-3 sm:grid-cols-3" onChange={()=>show(undefined)} onSubmit={async e=>{
-        e.preventDefault()
-        const f=new FormData(e.currentTarget)
-        try{show((await api.get(root+"report-cards/"+f.get("student"),{params:{term_id:f.get("term")},headers:{"X-School-ID":school}})).data)}
-        catch(e){toast.error(failure(e))}
-      }}>
-        <label>Learner<select name="student" required className={select}>{!students.length&&<option value="">No learners available</option>}{students.map(s=><option key={s.id} value={s.id}>{s.user.username} · {s.admission_number}</option>)}</select></label>
-        <label>Term<select name="term" required className={select}>{!terms.length&&<option value="">No terms available</option>}{terms.map(t=><option key={t.id} value={t.id}>{t.name} · {t.start_date}</option>)}</select></label>
-        <Button disabled={!students.length||!terms.length}>Generate report card</Button>
-      </form>
-      {card&&<article className="space-y-3"><h3>{card.report_title} · {card.student} · {card.term} · {card.overall_percentage==null?"No scores":card.overall_percentage+"%"} {card.overall_grade}</h3>
-        {card.template==="detailed" && <p>Subjects reported · {card.subjects.length}</p>}
-        {card.template!=="summary" && card.subjects.map(s=><p key={s.subject_id}>{s.subject} {card.template==="detailed" && "("+s.assessments_count+" scored)"} · {s.percentage==null?"No score":s.percentage+"%"} {s.grade}</p>)}
-        {card.annual_average!=null && <p>Annual average · {card.annual_average}%</p>}
-        {card.promotion && <p>Promotion recommendation · {card.promotion}</p>}
-        {card.report_note && <p>{card.report_note}</p>}
-        {card.signature && <p>{card.signature} _____________________</p>}
-        {manager&&<ReportReview key={card.student_id+card.term_id} school={school} student={card.student_id} term={card.term_id}/>}
-      </article>}
-    </section>
+    <TaskViews label="Results tasks" tasks={[
+      { label: "Mark book", icon: "review", content: <>
+        <section className="rounded-xl border p-5">
+          <label>Assessment<select disabled={!exams.length} className={select} value={examId} onChange={e=>setExam(e.target.value)}>
+            {!exams.length&&<option>No available assessments</option>}{exams.map(a=><option value={a.id} key={a.id}>{a.title} · {a.assessment_date}</option>)}</select></label>
+          {selected?<Sheet key={selected.id} exam={selected} school={school}/>:null}
+        </section>
+      </> },
+      { label: "Learner report", icon: "document", content: <>
+        <section className="space-y-4 rounded-xl border p-5">
+          <h2 className="text-lg font-semibold">Published term results</h2>
+          <form className="grid items-end gap-3 sm:grid-cols-3" onChange={()=>show(undefined)} onSubmit={async e=>{
+            e.preventDefault()
+            const f=new FormData(e.currentTarget)
+            try{show((await api.get(root+"report-cards/"+f.get("student"),{params:{term_id:f.get("term")},headers:{"X-School-ID":school}})).data)}
+            catch(e){toast.error(failure(e))}
+          }}>
+            <label>Learner<select name="student" required className={select}>{!students.length&&<option value="">No learners available</option>}{students.map(s=><option key={s.id} value={s.id}>{s.user.username} · {s.admission_number}</option>)}</select></label>
+            <label>Term<select name="term" required className={select}>{!terms.length&&<option value="">No terms available</option>}{terms.map(t=><option key={t.id} value={t.id}>{t.name} · {t.start_date}</option>)}</select></label>
+            <Button disabled={!students.length||!terms.length}>Generate report card</Button>
+          </form>
+          {card&&<article className="space-y-3"><h3>{card.report_title} · {card.student} · {card.term} · {card.overall_percentage==null?"No scores":card.overall_percentage+"%"} {card.overall_grade}</h3>
+            {card.template==="detailed" && <p>Subjects reported · {card.subjects.length}</p>}
+            {card.template!=="summary" && card.subjects.map(s=><p key={s.subject_id}>{s.subject} {card.template==="detailed" && "("+s.assessments_count+" scored)"} · {s.percentage==null?"No score":s.percentage+"%"} {s.grade}</p>)}
+            {card.annual_average!=null && <p>Annual average · {card.annual_average}%</p>}
+            {card.promotion && <p>Promotion recommendation · {card.promotion}</p>}
+            {card.report_note && <p>{card.report_note}</p>}
+            {card.signature && <p>{card.signature} _____________________</p>}
+            {manager&&<ReportReview key={card.student_id+card.term_id} school={school} student={card.student_id} term={card.term_id}/>}
+          </article>}
+        </section>
+      </> },
+      { label: "Class reports", icon: "people", available: Boolean(manager), content: <>
+        {manager&&<ClassReports school={school} terms={terms}/>}
+      </> },
+    ]}/>
   </main>
 }
 
