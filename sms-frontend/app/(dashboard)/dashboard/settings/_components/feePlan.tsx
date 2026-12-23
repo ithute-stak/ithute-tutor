@@ -1,5 +1,6 @@
 'use client'
 
+import { CustomDialogContent } from "@/components/ui/custom-dialog"
 import * as React from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -8,7 +9,6 @@ import { Label } from '@/components/ui/label'
 
 import {
     Dialog,
-    DialogContent,
     DialogFooter,
 } from '@/components/ui/dialog'
 
@@ -25,9 +25,7 @@ import {
     updateFeePlanThunk,
 } from '@/store/features/thunks/finance/feePlan'
 
-import { ToolboxIcon } from 'lucide-react'
 
-import { DialogHeroHeader } from '@/components/customUI/dialogHeader'
 import { GradeSelectPopover } from '@/components/customUI/gradeSelectPopover'
 
 /* =========================================
@@ -206,31 +204,11 @@ export function FeePlanDialog({
             open={open}
             onOpenChange={handleOpenChange}
         >
-            <DialogContent
-                className="
-                    sm:max-w-3xl
-                    overflow-hidden
-                    rounded-[2rem]
-                    border-0
-                    p-0
-                "
+            <CustomDialogContent
+                title={mode === "create" ? "Create fee plan" : "Edit fee plan"}
+                description="Set grade fees and payment allocations."
+                bodyClassName="p-0 sm:p-0"
             >
-                <DialogHeroHeader
-                    title={
-                        mode === 'create'
-                            ? 'Create Fee Plan'
-                            : 'Edit Fee Plan'
-                    }
-                    description="
-                        Configure fee structures,
-                        grade billing plans,
-                        and quarterly payment allocations.
-                    "
-                    icon={
-                        <ToolboxIcon className="h-8 w-8" />
-                    }
-                />
-
                 {/* BODY */}
                 <div className="space-y-8 p-8">
 
@@ -423,7 +401,7 @@ export function FeePlanDialog({
                 {/* FOOTER */}
                 <DialogFooter
                     className="
-                        border-t
+                        m-0 border-t
                         bg-muted/20
                         px-8
                         py-5
@@ -443,7 +421,7 @@ export function FeePlanDialog({
                             : 'Update Fee Plan'}
                     </Button>
                 </DialogFooter>
-            </DialogContent>
+            </CustomDialogContent>
         </Dialog>
     )
 }

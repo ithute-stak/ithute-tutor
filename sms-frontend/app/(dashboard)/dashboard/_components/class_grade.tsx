@@ -1,5 +1,6 @@
 "use client"
 
+import { CustomDialogContent } from "@/components/ui/custom-dialog"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 
 import * as React from "react"
@@ -8,9 +9,6 @@ import { toast } from "sonner"
 
 import {
     Dialog,
-    DialogContent,
-    DialogHeader,
-    DialogTitle,
     DialogTrigger,
     DialogFooter,
 } from "@/components/ui/dialog"
@@ -148,10 +146,7 @@ export function ClassRegisterDialog() {
                     </Button>
                 </DialogTrigger>
 
-                <DialogContent className="sm:max-w-xl rounded-2xl">
-                    <DialogHeader>
-                        <DialogTitle>Create Class</DialogTitle>
-                    </DialogHeader>
+                <CustomDialogContent title="Create Class" className="sm:max-w-xl">
 
                     <form onSubmit={handleSubmit} className="space-y-6">
 
@@ -241,6 +236,8 @@ export function ClassRegisterDialog() {
                                 <Button
                                     type="button"
                                     size="icon"
+                                    className="size-11 shrink-0"
+                                    aria-label="Add grade"
                                     variant="secondary"
                                     onClick={() =>
                                         setGradeDialogOpen(true)
@@ -259,7 +256,7 @@ export function ClassRegisterDialog() {
                             </Button>
                         </DialogFooter>
                     </form>
-                </DialogContent>
+                </CustomDialogContent>
             </Dialog>
 
             {/* ================= ADD GRADE DIALOG ================= */}
@@ -267,14 +264,11 @@ export function ClassRegisterDialog() {
                 open={gradeDialogOpen}
                 onOpenChange={setGradeDialogOpen}
             >
-                <DialogContent className="sm:max-w-md rounded-2xl">
-                    <DialogHeader>
-                        <DialogTitle>Add Grade</DialogTitle>
-                    </DialogHeader>
+                <CustomDialogContent title="Add Grade" className="sm:max-w-md">
 
                     <div className="space-y-4">
                         <Input
-                            placeholder="Grade name"
+                            aria-label="Grade name" placeholder="Grade name"
                             value={newGrade.name}
                             onChange={(e) =>
                                 setNewGrade({
@@ -284,12 +278,12 @@ export function ClassRegisterDialog() {
                         />
                     </div>
 
-                    <DialogFooter>
+                    <DialogFooter className="mt-5">
                         <Button onClick={handleCreateGrade}>
                             Save Grade
                         </Button>
                     </DialogFooter>
-                </DialogContent>
+                </CustomDialogContent>
             </Dialog>
         </>
     )

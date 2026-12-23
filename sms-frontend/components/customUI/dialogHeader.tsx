@@ -1,116 +1,29 @@
-// components/ui/dialog-hero-header.tsx
+import Image from "next/image"
+import type { Ref } from "react"
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog"
 
-'use client'
-
-import * as React from 'react'
-
-import {
-    DialogDescription,
-    DialogHeader,
-    DialogTitle,
-} from '@/components/ui/dialog'
-
-import { cn } from '@/lib/utils'
-
-interface DialogHeroHeaderProps
-    extends React.HTMLAttributes<HTMLDivElement> {
+type HeaderProps = {
     title: string
     description?: string
-    icon?: React.ReactNode
-    image?: string
+    heading: Ref<HTMLHeadingElement>
 }
 
-export function DialogHeroHeader({
-                                     title,
-                                     description,
-                                     icon,
-                                     image,
-                                     className,
-                                     children,
-                                     ...props
-                                 }: DialogHeroHeaderProps) {
+export function DialogHeroHeader({title,description,heading}:HeaderProps) {
     return (
-        <div
-            className={cn(
-                'relative isolate overflow-hidden border-b',
-                className
-            )}
-            {...props}
-        >
-            {/* BACKGROUND IMAGE */}
-            <div
-                className="
-                    absolute inset-0
-                    bg-cover bg-center
-                    opacity-15
-                    pointer-events-none
-                "
-                style={{
-                    backgroundImage: image ? `url(${image})` : "linear-gradient(130deg, #10263e, #126c75)",
-                }}
-            />
-
-            {/* GRADIENT OVERLAY */}
-            <div
-                className="
-                    absolute inset-0
-                    bg-gradient-to-br
-                    from-primary/20
-                    via-background/95
-                    to-primary/10
-                    backdrop-blur-[2px]
-                    pointer-events-none
-                "
-            />
-
-            {/* GLOW */}
-            <div
-                className="
-                    absolute -right-20 -top-20
-                    h-60 w-60 rounded-full
-                    bg-primary/10 blur-3xl
-                    pointer-events-none
-                "
-            />
-
-            {/* CONTENT */}
-            <DialogHeader className="relative z-10 p-8">
-                {icon && (
-                    <div
-                        className="
-                            mb-5 flex h-16 w-16
-                            items-center justify-center
-                            rounded-3xl
-                            bg-primary
-                            text-primary-foreground
-                            shadow-xl
-                            ring-4 ring-primary/10
-                        "
-                    >
-                        {icon}
-                    </div>
-                )}
-
-                <DialogTitle className="text-3xl font-bold tracking-tight">
-                    {title}
-                </DialogTitle>
-
-                {description && (
-                    <DialogDescription
-                        className="
-                            max-w-xl
-                            pt-2
-                            text-base
-                            leading-relaxed
-                            text-muted-foreground
-                        "
-                    >
-                        {description}
-                    </DialogDescription>
-                )}
-
-                {children}
-            </DialogHeader>
-        </div>
+        <header data-slot="dialog-brand" className="ithute-cover relative isolate overflow-hidden text-white">
+            <div aria-hidden className="absolute inset-y-0 right-0 -z-10 hidden w-[45%] bg-[url('/admissions-campus.svg')] bg-contain bg-right-bottom bg-no-repeat opacity-80 [mask-image:linear-gradient(to_right,transparent,black_62%)] sm:block" />
+            <div className="flex items-center gap-3 py-3 ps-4 pe-14 sm:gap-4 sm:py-6 sm:ps-6 sm:pe-[30%]">
+                <Image src="/logo.png" width={48} height={48} unoptimized alt=""
+                    className="size-9 shrink-0 rounded-xl bg-white p-0.5 shadow-sm sm:size-12" />
+                <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-teal-100 sm:text-xs">Ithute Tutor</p>
+                    <DialogTitle ref={heading} tabIndex={-1}
+                        className="text-base leading-tight font-bold tracking-tight text-white outline-none sm:mt-1 sm:text-2xl">
+                        {title}
+                    </DialogTitle>
+                    {description && <DialogDescription className="mt-1 text-sm text-teal-50 max-sm:sr-only">{description}</DialogDescription>}
+                </div>
+            </div>
+        </header>
     )
 }
