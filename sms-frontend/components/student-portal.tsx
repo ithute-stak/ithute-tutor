@@ -122,6 +122,6 @@ export function StudentPortal({id,school}:{id:string,school:string}){
     </header>
     {tab!=="home"&&data&&!("status" in data)&&<h2 className="text-xl font-bold">{title}</h2>}
     {error?<p role="alert">{error} Refresh or contact your school office.</p>:!data?<p role="status">Loading your school records…</p>:
-      "status" in data?<ReservedPlace data={data}/>:<Contents id={id} tab={tab} data={data} refresh={refresh}/>}
+      "status" in data?<ReservedPlace data={data}/>:<Contents key={tab==="practice"?revision:0} id={id} tab={tab} data={data} refresh={refresh}/>}
   </main>
 }

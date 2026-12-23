@@ -39,17 +39,18 @@ export function LessonSearch({id}:{id:string}) {
 }
 
 export function StudentPractice({id,student,subjects}:{id:string;student:string;subjects:Record<string,string>}) {
+  const practicePanel=panel+" [&_button]:min-h-11 [&_button]:max-w-full [&_button]:h-auto [&_button]:whitespace-normal"
   const list=useList<PracticeQuestion>(id,"/api/tutor/students/"+encodeURIComponent(student)+"/practice?limit=10")
   const [answers,record]=useState<Record<string,Feedback>>({})
   if(!list.rows)return <Load {...list}/>
   const questions=list.rows
   const completed=questions.filter(q=>answers[q.id]).length
-  if(!questions.length)return <section className={panel}>
+  if(!questions.length)return <section className={practicePanel}>
     <h3 className="font-semibold">No practice questions available today</h3>
     <p className={muted}>Check again when your teacher adds questions or a new school day begins.</p>
     <Button variant="outline" onClick={list.reload}>Check again</Button>
   </section>
-  return <section className={panel}>
+  return <section className={practicePanel}>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h3 className="text-lg font-semibold">Today’s practice</h3>
       <span role="status" className="rounded-full bg-secondary px-3 py-1 text-sm">{completed} of {questions.length} answered</span>
