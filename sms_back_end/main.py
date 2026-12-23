@@ -26,6 +26,7 @@ from routes import (
     administration,
     admissions,
     school_intake,
+    applicant,
     auth,
     class_route,
     curriculum,
@@ -212,6 +213,7 @@ app.include_router(quiz.router)
 app.include_router(tutor_coach.router)
 app.include_router(admissions.router)
 app.include_router(school_intake.router)
+app.include_router(applicant.router)
 app.include_router(portal.router)
 app.include_router(student_support.router)
 app.include_router(school_operations.router)

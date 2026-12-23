@@ -1,6 +1,7 @@
 "use client"
 
-import {useRef, useState, type FormEvent} from "react"
+import type {DraftAccess} from "./applicant-portal"
+import {useEffect,useRef, useState, type FormEvent} from "react"
 import {ArrowLeft, ArrowRight, Check, CircleCheck, FileCheck2, UploadCloud, Pencil, GraduationCap} from "lucide-react"
 import {ApplicationTracker} from "./application-tracker"
 import styles from "./admission-form.module.css"
@@ -40,8 +41,8 @@ function fileProblem(file?:File){
   return ""
 }
 
-type FormProps={options:Intake,school:string,received?:(ref:string)=>void,initial?:string}
-export function AdmissionForm({options,school,received,initial}:FormProps){
+type FormProps={access?:DraftAccess,options:Intake,school:string,received?:(ref:string)=>void,initial?:string}
+export function AdmissionForm({options,school,received,initial,access}:FormProps){
   const registers=options.registers?.filter(r=>r.active)??[]
   const standard=Boolean(options.year&&(received||options.enabled))
   const [id,choose]=useState(initial||(!standard&&registers.length===1?registers[0].id:""))
@@ -49,7 +50,7 @@ export function AdmissionForm({options,school,received,initial}:FormProps){
   if(id&&!selected)return <p role="alert">This register is closed or unavailable. Please contact the school.</p>
   const current=selected?{...options,...selected,grades:options.grades.filter(g=>selected.grade_ids.includes(g.id))}:options
   return <div className="min-w-0 space-y-4">
-    {!initial&&registers.length>0&&(standard||registers.length>1)&&
+    {!access?.draft&&!initial&&registers.length>0&&(standard||registers.length>1)&&
       <label className="block font-medium">Admission register
         <select className={control} value={id} onChange={e=>choose(e.target.value)}>
           <option value="" disabled={!standard}>{standard?"General intake · "+options.year?.name:"Choose a register"}</option>
@@ -63,7 +64,7 @@ export function AdmissionForm({options,school,received,initial}:FormProps){
       {selected.closes&&<p>Applications close {selected.closes}</p>}
       {(selected.min_age!=null||selected.max_age!=null)&&<p>Age on {selected.year?.start} · {selected.min_age!=null&&"Minimum "+selected.min_age} {selected.max_age!=null&&"Maximum "+selected.max_age}</p>}
     </section>}
-    {(selected||standard||!registers.length)&&<Steps key={id} options={current} school={school} received={received} register={selected}/>}
+    {(selected||standard||!registers.length)&&<Steps key={id} access={access} options={current} school={school} received={received} register={selected}/>}
   </div>
 }
 
@@ -78,7 +79,7 @@ export function Questions({questions}:{questions:Question[]}){
   </label>)}</div>
 }
 
-function Steps({options,school,received,register}:FormProps & {register?:SavedRegister}){
+function Steps({options,school,received,register,access}:FormProps & {register?:SavedRegister}){
   const questions=register?.questions??[]
   const [step,setStep]=useState(0)
   const [busy,setBusy]=useState(false)
@@ -88,6 +89,29 @@ function Steps({options,school,received,register}:FormProps & {register?:SavedRe
   const [review,setReview]=useState<Record<string,string>>({})
   const heading=useRef<HTMLHeadingElement>(null)
   const form=useRef<HTMLFormElement>(null)
+  const [saved,remember]=useState<{id:string,revision:number}|undefined>(access?.draft)
+  const [notice,tell]=useState("")
+  useEffect(()=>{
+    if(!access?.draft||!form.current)return
+    for(const [name,value] of Object.entries(access.draft.data.fields)){
+      const field=form.current.elements.namedItem(name)
+      if(field instanceof HTMLInputElement||field instanceof HTMLSelectElement)field.value=value
+    }
+  },[access?.draft])
+  async function saveDraft(){
+    if(!form.current||!access)return
+    const data=new FormData(form.current)
+    for(const k of ["guardian_email","documents","consent"])data.delete(k)
+    setBusy(true);setError("");tell("")
+    try{
+      const result=await api.put(root+"/applicant/"+school+"/draft",{
+        id:saved?.id,revision:saved?.revision??0,register_id:register?.id,intake_revision:options.revision,
+        fields:Object.fromEntries(data)
+      },{headers:{"X-Applicant-Session":access.token},skipAuthRefresh:true})
+      remember(result.data)
+      tell("Draft saved. Resume from the applicant portal within "+access.days+" days. Select your files again when you return.")
+    }catch(e){setError(failure(e))}finally{setBusy(false)}
+  }
   const grades=[...options.grades].sort((a,b)=>{
     const rank=(name:string)=>/^Grade[- ]R$/i.test(name)?0:1
     return rank(a.name)-rank(b.name)||a.name.localeCompare(b.name,"en",{numeric:true})
@@ -128,13 +152,13 @@ function Steps({options,school,received,register}:FormProps & {register?:SavedRe
     const body=new FormData()
     const answers=questions.map((_,i)=>String(data.get("extra"+i)??""))
     questions.forEach((_,i)=>data.delete("extra"+i))
-    body.append("details",JSON.stringify({...Object.fromEntries(data),register_id:register?.id,answers,academic_year_id:options.year?.id,consent:data.has("consent"),revision:options.revision}))
+    body.append("details",JSON.stringify({...Object.fromEntries(data),register_id:register?.id,draft_id:saved?.id,draft_revision:saved?.revision,answers,academic_year_id:options.year?.id,consent:data.has("consent"),revision:options.revision}))
     docs.forEach(f=>body.append("documents",f))
     setBusy(true)
     setError("")
     try{
       const {data:result}=await api.post(root+(received?"/assisted/":"/public/")+school,body,
-        {headers:received?{"X-School-ID":school}:{},timeout:60000})
+        {headers:received?{"X-School-ID":school}:access?{"X-Applicant-Session":access.token}:{},timeout:60000})
       setReference(result.reference)
       received?.(result.reference)
     }catch(err){setError(failure(err))}
@@ -187,7 +211,7 @@ function Steps({options,school,received,register}:FormProps & {register?:SavedRe
       <fieldset hidden={step!==1} disabled={busy} aria-label={steps[1]}>
         <div className={styles.grid}>
           <label className={styles.full}>Full name<input required name="guardian_name" autoComplete="name" minLength={2} maxLength={200} placeholder="First and last name"/></label>
-          <label>Email address<input type="email" required name="guardian_email" autoComplete="email" maxLength={254} placeholder="name@example.com"/></label>
+          <label>Email address<input type="email" required name="guardian_email" key={access?.email} defaultValue={access?.email} readOnly={!!access} autoComplete="email" maxLength={254} placeholder="name@example.com"/></label>
           <label>Phone number<input type="tel" required name="guardian_phone" autoComplete="tel" pattern="[+]?[0-9]{8,15}" title="Enter 8 to 15 digits, optionally starting with +" placeholder="+266…"/></label>
         </div>
         {questions.length>0&&<><h3 className="my-4 font-semibold">School questions</h3><Questions questions={questions}/></>}
@@ -222,6 +246,10 @@ function Steps({options,school,received,register}:FormProps & {register?:SavedRe
         {step>0&&<button type="button" disabled={busy} onClick={()=>go(step-1)}><ArrowLeft size={17}/> Back</button>}
         <button type="submit" disabled={busy}>{busy?"Submitting…":step===3?"Submit application":step===2?"Review application":"Continue"}<ArrowRight size={18}/></button>
       </footer>
+      {access&&<div className="mt-4 space-y-2 text-sm">
+        <button type="button" disabled={busy} className="min-h-11 rounded-lg border px-4 font-semibold" onClick={saveDraft}>Save draft</button>
+        <p role="status">{notice||"Save details for "+access.days+" days. Documents and consent are excluded."}</p>
+      </div>}
     </form>
   </div>
 }

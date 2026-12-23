@@ -9,6 +9,8 @@ from database.config.config import settings
 from database.session import SessionLocal, bind_school
 
 STATES = {
+    "expired": ("Offer expired", "The offer period ended before acceptance. Contact the school for further review."),
+    "withdrawn": ("Application withdrawn", "The guardian withdrew this application."),
     "declined": ("Offer declined", "You declined the admission offer. Contact the school if this was a mistake."),
     "submitted": ("Submitted", "The school has received your application."),
     "under_review": ("Under review", "The school is checking your application and documents."),
@@ -22,7 +24,7 @@ STATES = {
 def deliver_status(db, sid, send):
     bind_school(db, sid)
     row = db.execute(text("""
-        SELECT m.id, m.application_id, m.status, a.guardian_email, s.name, m.letter_pdf, m.verified_by, m.guardian_id, m.placement, m.starts, a.status AS current_status,
+        SELECT m.id, m.application_id, m.status, a.guardian_email, s.name, m.letter_pdf, m.verified_by, m.guardian_id, m.placement, m.starts, a.status AS current_status, a.intake->>'offer_until' AS deadline,
                a.status IN ('accepted','enrolled') AND NOT EXISTS (
                    SELECT 1 FROM admission_mail newer WHERE newer.school_id=m.school_id
                    AND newer.application_id=m.application_id AND newer.status='accepted'
@@ -43,6 +45,8 @@ def deliver_status(db, sid, send):
         detail = "Your admission letter is attached. You can also download it from application tracking."
         if row.verified_by and row.current_status == "accepted":
             detail += " Open application tracking below to accept or decline the offer."
+            if row.deadline:
+                detail += " Respond before " + row.deadline + " (UTC)."
     elif row.status == "accepted" and not row.current_offer:
         detail = "This earlier decision has changed. Check the latest status before taking action."
         label = "Decision updated"
@@ -118,10 +122,12 @@ def deliver_code(db, sid, send):
 
 
 def deliver_pending(send):
+    from routes.applicant import process
     with SessionLocal() as db:
-        schools = db.scalars(text("SELECT id FROM schools WHERE is_active AND is_registered")).all()
+        schools = db.scalars(text("SELECT id FROM schools")).all()
     for sid in schools:
         with SessionLocal() as db:
+            process(db,sid,send)
             for _ in range(25):
                 if not deliver_code(db, sid, send):
                     break

@@ -56,6 +56,8 @@ class Settings(Fields):
 
 
 class ApplicationForm(Fields):
+    draft_id: UUID | None = None
+    draft_revision: int | None = None
     register_id: UUID | None = None
     answers: list[str] = Field(default_factory=list, max_length=30)
     academic_year_id: UUID | None = None
@@ -240,14 +242,14 @@ def _submit(db,sid,form,files,actor=None):
         snapshot = dict(register_id=str(register.id), register_name=register.name, revision=register.revision,
                         definition=register.model_dump(mode="json"), answers=form.answers)
     duplicate=db.query(Application).filter(
-        Application.school_id==sid, Application.status!="rejected",
+        Application.school_id==sid, Application.status.notin_(["rejected","withdrawn"]),
         func.lower(Application.applicant_first_name)==form.applicant_first_name.lower(),
         func.lower(Application.applicant_last_name)==form.applicant_last_name.lower(),
         Application.date_of_birth==form.date_of_birth,
         func.lower(Application.guardian_email)==form.guardian_email.lower()).first()
     if duplicate:
         raise HTTPException(409,"Unable to submit another matching application. Contact the school.")
-    fields=form.model_dump(exclude={"register_id","answers","gender","nationality","revision","consent","academic_year_id"})
+    fields=form.model_dump(exclude={"draft_id","draft_revision","register_id","answers","gender","nationality","revision","consent","academic_year_id"})
     fields["guardian_email"]=form.guardian_email.lower()
     app=Application(school_id=sid,**fields,intake=dict(**snapshot,academic_year_id=str(year.id),academic_year=year.name,gender=form.gender,nationality=form.nationality,
         checklist=config["checklist"],source="staff" if actor else "online",consent=True))
@@ -278,6 +280,12 @@ def apply_online(request:Request,school_id:UUID,details:str=Form(...),
                  documents:list[UploadFile]=File(...),db:Session=Depends(get_db)):
     form,files=_parse(details,documents)
     _public(db,school_id,True)
+    if form.draft_id:
+        from routes.applicant import owner,remove_draft
+        email=owner(db,school_id,request.headers.get("X-Applicant-Session",""))
+        if email!=form.guardian_email.lower():
+            raise HTTPException(409,"Use the verified email for this draft.")
+        remove_draft(db,school_id,email,form.draft_id,form.draft_revision)
     return _submit(db,school_id,form,files)
 
 
@@ -453,6 +461,8 @@ def _place(db, app, response, actor, class_id=None):
     sid, aid = app.school_id, app.id
     if not app.intake or app.status!="accepted" or app.enrolled_student_id:
         raise HTTPException(409,"Approve the application before enrolling.")
+    from routes.applicant import ensure_current
+    ensure_current(db,app)
     verified(db,app)
     options=_available(db,app)
     if not options:
@@ -578,6 +588,8 @@ def track(request: Request, response: Response, school_id: UUID, payload: Tracki
     result = dict(school=row.name, status=row.status, label=label, detail=detail,
                   letter_available=row.available)
     if row.status=="accepted" and row.verified_by:
+        if row.deadline:
+            result["deadline"]=row.deadline
         result.update(offer=True, label="Admission offered",
                       detail="Accept to request automatic class allocation, or decline to release the offer.")
     return result
@@ -591,7 +603,7 @@ def _tracked_application(db, school_id, payload, *, download=False):
     bind_school(db, school_id)
     projection = "m.letter_pdf" if download else "m.letter_pdf IS NOT NULL AS available"
     row = db.execute(text(f"""
-        SELECT s.name, a.status, m.verified_by, {projection} FROM admission_applications a JOIN schools s ON a.school_id=s.id
+        SELECT s.name, a.status, a.intake->>'offer_until' AS deadline, m.verified_by, {projection} FROM admission_applications a JOIN schools s ON a.school_id=s.id
         LEFT JOIN LATERAL (
             SELECT letter_pdf,verified_by FROM admission_mail WHERE school_id=a.school_id AND application_id=a.id
               AND status='accepted' ORDER BY id DESC LIMIT 1
@@ -601,6 +613,11 @@ def _tracked_application(db, school_id, payload, *, download=False):
     """), {"sid": school_id, "ref": payload.reference, "email": payload.email.lower()}).first()
     if not row or row.status not in STATES:
         raise HTTPException(404, "Check the school, reference and guardian email address.", headers=headers)
+    if row.status=="accepted" and row.deadline:
+        from routes.applicant import moment,now
+        if moment(row.deadline)<=now():
+            from types import SimpleNamespace
+            return SimpleNamespace(name=row.name,status="expired",available=False,letter_pdf=None)
     return row
 
 
@@ -628,6 +645,8 @@ def _offer(db, sid, payload):
         app = db.query(Application).filter_by(id=payload.reference, school_id=sid, status="accepted").filter(
             func.lower(Application.guardian_email)==payload.email.lower()).with_for_update().first()
         if app and (app.intake or {}).get("consent"):
+            from routes.applicant import ensure_current
+            ensure_current(db,app)
             offer = db.execute(text("""SELECT id,verified_by,decision FROM admission_mail
                 WHERE school_id=:sid AND application_id=:aid AND status='accepted'
                 ORDER BY id DESC LIMIT 1 FOR UPDATE"""), dict(sid=sid,aid=app.id)).first()

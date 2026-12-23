@@ -4,7 +4,8 @@ import {useEffect,useState} from "react"
 import {ApplicationTracker} from "@/components/application-tracker"
 import Image from "next/image"
 import {CalendarDays} from "lucide-react"
-import {AdmissionForm,root,type Intake} from "@/components/admission-form"
+import {ApplicantPortal} from "@/components/applicant-portal"
+import {root,type Intake} from "@/components/admission-form"
 import api from "@/lib/axios-setup"
 import {failure} from "@/components/school-services"
 
@@ -46,7 +47,7 @@ export default function Apply(){
       </div>
     </header>
     <div className="mx-auto max-w-6xl px-3 py-4 sm:px-8 sm:py-10 lg:py-[7vh]">
-      {options?<AdmissionForm school={school} options={options} initial={new URLSearchParams(location.search).get("register")||undefined}/>:<p className="rounded-2xl border bg-card p-8 text-center" role="status">{error||"Checking admissions…"}</p>}
+      {school?<ApplicantPortal school={school} options={options} error={error} initial={new URLSearchParams(location.search).get("register")||undefined}/>:<p role="status">{error||"Checking admissions…"}</p>}
     </div>
   </main>
 }

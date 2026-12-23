@@ -80,6 +80,8 @@ ADMISSION_TRANSITIONS = {
     "accepted": {"under_review"},
     "rejected": {"under_review"},
     "declined": {"under_review"},
+    "expired": {"under_review"},
+    "withdrawn": set(),
     "enrolled": set(),
 }
 
@@ -105,7 +107,7 @@ def list_applications(
 
 @router.get("/applications/page")
 def page_applications(
-    status: Literal["draft", "submitted", "under_review", "accepted", "waitlisted", "rejected", "declined", "enrolled"] | None = None,
+    status: Literal["draft", "submitted", "under_review", "accepted", "waitlisted", "rejected", "declined", "withdrawn", "expired", "enrolled"] | None = None,
     offset: int = Query(0, ge=0, le=1000000),
     limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -166,12 +168,16 @@ def decide_application(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
 ):
+    from routes.school_intake import _lock
+    _lock(db,context.school_id)
     application = db.query(AdmissionApplication).filter(
         AdmissionApplication.id == application_id,
         AdmissionApplication.school_id == context.school_id,
     ).with_for_update().first()
     if not application:
         raise HTTPException(status_code=404, detail="admission application not found")
+    from routes.applicant import ensure_current, require_interview, deadline
+    ensure_current(db,application)
     validate_admission_transition(application.status, payload.status)
     from routes.school_intake import approval
     from routes.workspace_access import record
@@ -179,7 +185,10 @@ def decide_application(
         raise HTTPException(409, "Enrolled applications are final.")
     target = payload.status
     if application.intake and target == "accepted":
+        require_interview(db,application)
         target = approval(db, application)
+        if target == "accepted" and application.status != target:
+            deadline(db,application,payload.verified_guardian)
     record(db, context.school_id, context.user_id, "admissions.decision",
            {"application":str(application.id),"from":application.status,"to":target})
     previous = application.status

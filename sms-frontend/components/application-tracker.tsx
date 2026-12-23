@@ -5,9 +5,9 @@ import {Download, Search, X} from "lucide-react"
 import {isAxiosError} from "axios"
 import api from "@/lib/axios-setup"
 
-type Update = {school:string, status:string, label:string, detail:string, letter_available:boolean, offer?:boolean}
+type Update = {school:string, status:string, label:string, detail:string, letter_available:boolean, deadline?:string, offer?:boolean}
 
-export function ApplicationTracker({school,reference="",open=false}:{school:string,reference?:string,open?:boolean}){
+export function ApplicationTracker({school,reference="",open=false,email=""}:{school:string,reference?:string,open?:boolean,email?:string}){
   const dialog=useRef<HTMLDialogElement>(null)
   const [result,setResult]=useState<Update>()
   const [error,setError]=useState("")
@@ -145,7 +145,7 @@ export function ApplicationTracker({school,reference="",open=false}:{school:stri
             className="mt-2 block w-full rounded-lg border bg-background p-3 font-mono text-sm font-normal"/>
         </label>
         <label className="block text-sm font-semibold">Guardian email
-          <input name="email" type="email" required autoComplete="email" maxLength={255}
+          <input name="email" defaultValue={email} type="email" required autoComplete="email" maxLength={255}
             className="mt-2 block w-full rounded-lg border bg-background p-3 text-base font-normal"/>
         </label>
         <button disabled={busy||responding} className="w-full rounded-xl bg-primary p-3 font-semibold text-primary-foreground disabled:opacity-60">
@@ -154,6 +154,7 @@ export function ApplicationTracker({school,reference="",open=false}:{school:stri
 
         {result&&<div role="status" className="space-y-1 rounded-xl bg-secondary p-4 text-sm text-secondary-foreground">
           <p>{result.school}</p><p className="text-xl font-bold">{result.label}</p><p>{result.detail}</p>
+          {result.offer&&result.deadline&&<p>Respond before {new Date(result.deadline).toLocaleString()} (your time).</p>}
           {result.letter_available&&<button type="button" disabled={busy||responding}
             onClick={event=>download(event.currentTarget.form)}
             className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2 font-semibold text-primary-foreground disabled:opacity-60">
