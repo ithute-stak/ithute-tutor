@@ -156,7 +156,25 @@
   }
   .tutor-content :where(h1,h2,h3) { text-wrap: balance; letter-spacing: -.02em; }
 }
-.tutor-content > main { padding: 0; }
+/* The workspace owns the gutter. Leave nested forms and dialogs constrained. */
+.tutor-content > main,
+.tutor-content > div.mx-auto {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  margin-inline: 0;
+  padding: 0;
+}
+[data-slot="sidebar-inset"] > main {
+  max-width: none;
+  padding: 0.75rem;
+}
+@media (min-width: 640px) {
+  [data-slot="sidebar-inset"] > main { padding: 1rem; }
+}
+@media (min-width: 1024px) {
+  [data-slot="sidebar-inset"] > main { padding: 1.25rem 1.5rem; }
+}
 .tutor-content :where(select:not([multiple]), input[type="date"]) { min-height: 2.625rem; }
 @media (max-width: 640px) {
   .tutor-content :where([data-slot="button"]:not([data-size*="icon"]),select,input:not([type="checkbox"],[type="radio"],[type="hidden"])) { min-height: 2.75rem; }

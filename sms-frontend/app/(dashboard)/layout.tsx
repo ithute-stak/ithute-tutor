@@ -27,7 +27,7 @@ export default function DashboardLayout({children}: Readonly<DashboardLayoutProp
                     <SchoolWorkspaceGate>
                         <div className="flex flex-1 flex-col">
                             <div className="@container/main flex flex-1 flex-col gap-2">
-                                <div className="tutor-content mx-auto flex w-full min-w-0 max-w-[1480px] flex-col gap-4 px-4 py-5 sm:p-6 xl:p-8">
+                                <div className="tutor-content flex w-full min-w-0 flex-col gap-4 p-3 sm:p-4 lg:px-6 lg:py-5">
                                     {children}
                                 </div>
                             </div>
