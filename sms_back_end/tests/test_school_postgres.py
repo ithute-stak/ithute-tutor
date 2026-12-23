@@ -2268,7 +2268,25 @@ def exercise_report_review(db, ctx, learner, staff, assignment, term, other):
     assert rr.ac.report_pdf(uid, term.id, db, learner).body == b64decode(preview["pdf"])
     with pytest.raises(HTTPException, match="restricted"):
         rr.ac.report_pdf(uid, term.id, db, staff)
+    from routes import class_reports as bulk
+    room = assignment.class_id
+    assert room in [x["id"] for x in bulk.classes(db,ctx)]
+    assert uid in [x["id"] for x in bulk.roster(room,term.id,db,ctx)]
+    pending = bulk.preview(room,term.id,uid,db,ctx)
+    assert not pending["unchanged"]
+    batch = bulk.Batch(reports=[bulk.Item(student=uid,preview=pending["preview"])])
+    with pytest.raises(HTTPException,match="Roster"):
+        bulk.publish(room,term.id,bulk.Batch(reports=batch.reports*2),db,ctx)
+    with pytest.raises(HTTPException,match="changed"):
+        bulk.publish(room,term.id,bulk.Batch(reports=[bulk.Item(student=uid,preview=preview["preview"])]),db,ctx)
+    assert bulk.publish(room,term.id,batch,db,ctx)=={"published":1,"queued":0}
+    assert bulk.preview(room,term.id,uid,db,ctx)["unchanged"]
+    assert rr.ac.report_pdf(uid,term.id,db,learner).body == b64decode(pending["pdf"])
+    with pytest.raises(HTTPException,match="changed"):
+        bulk.publish(room,term.id,batch,db,ctx)
     rr.save_style(rr.Style(revision=style.revision), db, ctx)
+    with pytest.raises(HTTPException,match="Enable"):
+        bulk.roster(room,term.id,db,ctx)
 
 
 def test_report_artwork_and_permissions():
@@ -2281,3 +2299,17 @@ def test_report_artwork_and_permissions():
     for role in ("teacher", "class_teacher", "student", "guardian"):
         with pytest.raises(HTTPException):
             rr.managers(SchoolContext(uuid4(), role, uuid4()))
+
+
+def test_report_mail_private_attachment_and_relay_limit():
+    from types import SimpleNamespace
+    from utils.report_mail import message_for
+    row = SimpleNamespace(school_id=uuid4(),student_id=uuid4(),term_id=uuid4(),guardian_id=uuid4(),
+                          published_at="stamp",name="Test",published=b"%PDF-test")
+    msg = message_for(row,"family@example.org")
+    assert list(msg.iter_attachments())[0].get_payload(decode=True) == row.published
+    assert msg["To"]=="family@example.org" and not msg["Cc"] and not msg["Bcc"]
+    row.published = b"x"*524288
+    alternate = message_for(row,"family@example.org")
+    assert not list(alternate.iter_attachments()) and len(alternate.as_bytes()) < 524288
+    assert "family=results" in alternate.get_body().get_content()
