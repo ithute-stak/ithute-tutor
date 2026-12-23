@@ -57,7 +57,22 @@ class NumberFormat(Fields):
         return self.prefix + (str(year) if self.year else "")
 
 
+class GradeRules(Fields):
+    # Null inherits. Manual promotion and empty weights explicitly opt out.
+    promotion: Promotion | Literal["manual"] | None = None
+    weights: dict[Category, Percent] | None = None
+
+    @model_validator(mode="after")
+    def validate_override(self):
+        if isinstance(self.promotion, Promotion) and self.promotion.grade_order:
+            raise ValueError("Grade order is a school-wide setting.")
+        if self.weights and sum(self.weights.values()) != 100:
+            raise ValueError("Assessment percentages must total 100 for each grade.")
+        return self
+
+
 class Rules(Fields):
+    grade_rules: dict[UUID, GradeRules] = Field(default_factory=dict)
     promotion: Promotion | None = None
     weights: dict[Category, Percent] = Field(default_factory=dict)
     holidays: list[Holiday] = Field(default_factory=list, max_length=250)
@@ -90,6 +105,17 @@ class Rules(Fields):
         if len({g.label.casefold() for g in self.grades}) != len(limits):
             raise ValueError("Give each grade a different label.")
         return self
+
+    def for_grade(self, grade_id):
+        custom = self.grade_rules.get(grade_id)
+        if custom is None:
+            return self
+        changes = {}
+        if custom.promotion is not None:
+            changes["promotion"] = None if custom.promotion == "manual" else custom.promotion
+        if custom.weights is not None:
+            changes["weights"] = custom.weights
+        return self.model_copy(update=changes)
 
     def check_day(self, day):
         for holiday in self.holidays:

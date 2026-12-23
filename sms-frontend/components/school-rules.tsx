@@ -47,6 +47,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
 
   if(!saved || !draft || !catalog) return error ? <p role="alert">{error} <Button onClick={()=>reload(attempt+1)}>Retry</Button></p> : <p>Loading school rules…</p>
   const rules=draft
+  const choices=catalog
   const config=saved
   const grades=rules.grades
   function change(fields:Partial<Rules>){
@@ -56,7 +57,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
   }
   async function save(e:FormEvent){
     e.preventDefault()
-    const issue=invalidRules(rules)
+    const issue=invalidRules(rules,choices)
     if(issue){setError(issue);return}
     if(grades.some((g,i)=>!g.label.trim() || (i===0 ? g.minimum!==0 : g.minimum<=grades[i-1].minimum)) ||
         new Set(grades.map(g=>g.label.trim().toLowerCase())).size!==grades.length){

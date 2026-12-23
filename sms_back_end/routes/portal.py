@@ -139,10 +139,15 @@ def _academic_snapshot(db, context, student):
     data["results"] = [dict(id=r.id, title=a.title, subject=subject.name, term=term, date=a.assessment_date,
                             score=r.score, maximum=a.max_score, absent=r.is_absent, excused=r.is_excused)
                        for r, a, subject, term in results]
-    from routes.academic_core import summarize_results
+    from routes.academic_core import report_enrollment, summarize_results
     from utils.school_policy import rules_for
-    policy = rules_for(db, sid)
+    defaults = rules_for(db, sid)
     for report in data["reports"]:
+        policy = defaults
+        if defaults.grade_rules:
+            placement = report_enrollment(db, sid, student, db.get(AcademicTerm, report["id"]))
+            if placement.class_id:
+                policy = defaults.for_grade(db.get(Class, placement.class_id).grade_id)
         rows = [(r, a, subject) for r, a, subject, _ in results if a.term_id == report["id"]]
         subjects, average = summarize_results(rows, [], policy)
         report.update(average=average, grade=policy.grade(average),
