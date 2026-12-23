@@ -83,7 +83,7 @@ export function ServicesPanel({id, platform=false}: {id:string; platform?:boolea
     </form>}
     {platform && <details className="space-y-3 border-t pt-4">
       <summary className="cursor-pointer font-medium">Appoint a school administrator</summary>
-      <p className="text-sm">Use a linked Tutor account. For existing members, open the school and select Staff access.</p>
+      <p className="text-sm">Use a linked Tutor account. For existing members, open the school and select User management.</p>
       <form className="space-y-3" onSubmit={e=>{e.preventDefault();void save(e.currentTarget,"/administrators")}}>
         <label>Central account ID<Input name="auth_user_id" required/></label>
         <label>Account email<Input name="email" type="email" required/></label>

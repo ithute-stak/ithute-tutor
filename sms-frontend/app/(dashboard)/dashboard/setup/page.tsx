@@ -94,7 +94,7 @@ export default function SetupPage(){
     <nav className="flex flex-wrap gap-4 text-sm underline">
       <Link href="/dashboard/school-profile">Contacts and branding</Link>
       <Link href="/dashboard/academics">Academic calendar</Link>
-      <Link href="/dashboard/access">Staff access</Link>
+      <Link href="/dashboard/access">User management</Link>
       <Link href="/dashboard/students/attendance">Class register</Link>
     </nav>
     <Configure id={id}/>

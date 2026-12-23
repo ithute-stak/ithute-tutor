@@ -137,7 +137,7 @@ export default function Page() {
     <div className="flex flex-wrap gap-3 rounded-xl border bg-card p-5">
       {admin && <Button asChild><Link href="/dashboard/setup">Configure school</Link></Button>}
       {(admin || ["principal","vice_principal","registrar","teacher","class_teacher"].includes(role)) && <Button asChild><Link href="/dashboard/students/attendance">Class register</Link></Button>}
-      {admin && <Button variant="outline" asChild><Link href="/dashboard/access">Staff access</Link></Button>}
+      {admin && <Button variant="outline" asChild><Link href="/dashboard/access">User management</Link></Button>}
       {(admin||["principal","vice_principal","teacher","class_teacher"].includes(role))&&<>
         <Button variant="outline" asChild><Link href="/dashboard/timetable">Timetable</Link></Button>
         <Button variant="outline" asChild><Link href="/dashboard/exams">Assessments</Link></Button>

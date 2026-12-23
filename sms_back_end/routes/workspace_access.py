@@ -123,6 +123,14 @@ def guard_admin(db, membership):
             raise HTTPException(409, "Keep at least one active school administrator")
 
 
+def revoke_local(db, sid, uid):
+    db.execute(text("""UPDATE tutor_local_accounts a SET session_digest=NULL, expires_at=NULL,
+        invite_digest=NULL, invite_expires=NULL, activation_pending=false, reset_digest=NULL,
+        reset_pending=false, reset_expires=NULL FROM users u
+        WHERE a.user_id=:uid AND u.id=a.user_id AND u.school_id=:sid AND u.channel='local_school'
+        AND u.role IN ('teacher','class_teacher','student','prefect')"""), dict(uid=uid, sid=sid))
+
+
 @router.patch("/workspace/access/{membership_id}")
 def change_access(membership_id: UUID, payload: AccessAction, db: Session = Depends(get_db),
                   context: SchoolContext = Depends(admins)):
@@ -141,6 +149,7 @@ def change_access(membership_id: UUID, payload: AccessAction, db: Session = Depe
     link.role, link.is_active = payload.role.value, payload.active
     if not link.is_active:
         link.is_default = False
+        revoke_local(db, context.school_id, link.user_id)
     record(db, context.school_id, context.user_id, "staff.access", payload.model_dump(mode="json"), link.user_id)
     db.commit()
     return {"id": link.id, "active": link.is_active, "role": link.role}
