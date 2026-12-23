@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import {useEffect, useState} from "react"
 import {ShieldCheck} from "lucide-react"
 import {toast} from "sonner"
@@ -70,8 +71,8 @@ export function SchoolRegistration({school, dirty, refresh}: {
       <p className="text-sm font-medium text-primary">{labels[review.status]}
         {review.updated_at && " · "+new Date(review.updated_at).toLocaleString()}</p>
       {review.reason && <p className="wrap-anywhere rounded-lg bg-muted p-3 text-sm">{review.reason}</p>}
-      {editable ? <>
-        <p className="text-sm text-muted-foreground">Save the school name, address and a phone number or email below. Include a registration number or enter a supporting reference here for the reviewer.</p>
+      {editable ? <FormDialog title="Submit for verification" feedback={error}>
+        <p className="text-sm text-muted-foreground">Save the school name, address and a phone number or email in School details. Include a registration number or enter a supporting reference here for the reviewer.</p>
         {complete && !dirty && <label className="block text-sm font-medium">Supporting reference or note
           <textarea className={field} rows={2} maxLength={400} value={note} onChange={e=>setNote(e.target.value)} disabled={busy}/>
         </label>}
@@ -79,7 +80,7 @@ export function SchoolRegistration({school, dirty, refresh}: {
         <Button type="button" disabled={busy || dirty || !complete || (!school.registration_number?.trim() && !note.trim())} onClick={submit}>
           {busy?"Submitting…":review.status==="draft"?"Submit for verification":"Resubmit for verification"}
         </Button>
-      </> : <p className="text-sm text-muted-foreground">Changing the school name, category, codes, address, email or phone will require a new submission. Branding changes do not affect review.</p>}
+      </FormDialog> : <p className="text-sm text-muted-foreground">Changing the school name, category, codes, address, email or phone will require a new submission. Branding changes do not affect review.</p>}
     </>}
   </section>
 }

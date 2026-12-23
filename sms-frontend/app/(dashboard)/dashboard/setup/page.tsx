@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import { useEffect, useState, type FormEvent } from "react"
 import Link from "next/link"
@@ -55,7 +56,7 @@ function Configure({id}:{id:string}) {
   }
 
   if(!data) return <p>{error || "Loading school catalogue…"}</p>
-  return <form onSubmit={submit} className="space-y-5 rounded-xl border p-5 text-sm">
+  return <FormDialog title="Configure academic setup"><form onSubmit={submit} className="space-y-5 rounded-xl border p-5 text-sm">
     <h2 className="text-lg font-semibold">Academic calendar</h2>
     {data.current ? <p>Current year · {data.current}</p> : <>
       <label><input type="checkbox" checked={calendar} onChange={e=>setCalendar(e.target.checked)}/> Set the current academic year</label>
@@ -82,7 +83,7 @@ function Configure({id}:{id:string}) {
     {rooms>1 && <Button variant="link" type="button" onClick={()=>setRooms(rooms-1)}>Remove last class</Button>}
     {error && <p className="text-red-600" role="alert">{error}</p>}
     <div><Button disabled={busy}>{busy?"Saving…":"Save school setup"}</Button></div>
-  </form>
+  </form></FormDialog>
 }
 
 export default function SetupPage(){

@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect, useState} from "react"
 import Link from "next/link"
@@ -169,7 +170,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
         setReason(saved.plan.reason)
       }}>Resume my saved preview</Button>}
     </section>
-    <fieldset disabled={busy} className={panel}>
+    <FormDialog title={review?"Review decisions":"Class allocation"}><fieldset disabled={busy} className={panel}>
       <h2 className="text-lg font-semibold">{review?"Review decisions":"Class allocation"}</h2>
       {!review && <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
         <label className="text-sm">Current class<select className={select} value={filter} onChange={e=>{setFilter(e.target.value);setDest("");setAction("")}}>
@@ -216,6 +217,6 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
         <Button disabled={busy||ready!==year.learners.length||!!over.length||!!(review && (!confirm || review.blockers.length))}
           onClick={send}>{busy?"Checking…":review?"Complete rollover":"Save & preview"}</Button>
       </div>
-    </fieldset>
+    </fieldset></FormDialog>
   </>
 }

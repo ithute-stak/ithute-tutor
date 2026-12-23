@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useState,type FormEvent} from "react"
 import type {AvailableQuiz,QuizAttempt,QuizDefinition} from "@/api/quiz"
@@ -40,7 +41,7 @@ function Quiz({id,item,refresh}:{id:string,item:AvailableQuiz,refresh:()=>void})
       <p className={muted}>{item.assessment_date} · {item.question_count} {item.question_count===1?"question":"questions"} · {item.max_score} marks</p></div>
     {attempt&&attempt.status!=="in_progress"?<p role="status">{attempt.status==="graded"?"Graded · "+attempt.score+" / "+attempt.max_score:"Submitted for review"}</p>:
       !paper?<Button disabled={busy} onClick={start}>{attempt?"Resume quiz":"Start quiz"}</Button>:
-      <form onSubmit={submit}>
+      <FormDialog title={item.title} trigger="Resume quiz" defaultOpen feedback={error}><form onSubmit={submit}>
         <fieldset className="space-y-5" disabled={busy}>
           <p className={muted}>Stay on this page to keep your answers. You can submit only once.</p>
           {paper.questions.map((q,i)=>{
@@ -55,7 +56,7 @@ function Quiz({id,item,refresh}:{id:string,item:AvailableQuiz,refresh:()=>void})
           <label className="flex items-center gap-2"><input type="checkbox" required/>I’ve checked my answers and am ready to submit.</label>
           <Button>Submit quiz</Button>
         </fieldset>
-      </form>}
+      </form></FormDialog>}
     {error&&<p role="alert">{error}</p>}
   </article>
 }

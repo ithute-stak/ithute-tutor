@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useState,type FormEvent} from "react"
 import {ReportReview} from "./report-review"
@@ -30,7 +31,7 @@ function Roll({id,course,day}:{id:string,course:Course,day:string}){
     }catch(e){notify(failure(e))}
     finally{setBusy(false)}
   }
-  return <fieldset disabled={busy} className="space-y-3">
+  return <FormDialog title="Record attendance"><fieldset disabled={busy} className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><p>{rows.length} on register · {open.length} unmarked</p>
       {!!open.length&&<Button variant="outline" onClick={()=>edit({...Object.fromEntries(open.map(r=>[r.id,"present"])),...marks})}>Mark remaining present</Button>}</div>
     {rows.map(r=><div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
@@ -43,7 +44,7 @@ function Roll({id,course,day}:{id:string,course:Course,day:string}){
     </div>)}
     {!!open.length&&<Button onClick={save} disabled={open.some(r=>!marks[r.id])}>Save attendance</Button>}
     {message&&<p role="status">{message}</p>}
-  </fieldset>
+  </fieldset></FormDialog>
 }
 
 export function Attendance({id,course,today}:Scope){
@@ -109,7 +110,7 @@ function Sheet({test,id,reviewTerm}:{test:Exam,id:string,reviewTerm?:string}){
   if(!list.rows)return <Load {...list}/>
   return <>{test.is_locked&&<p>These marks are locked.</p>}{!list.rows.length&&<p>No learners on this register.</p>}
     <TaskViews label="Mark book tasks" tasks={[
-      { label: "Learner marks", icon: "review", content: <>
+      { label: "Learner marks", icon: "review", dialog: true, content: <>
         {list.rows.map(mark=><MarkRow key={mark.id} id={id} mark={mark} test={test}/>)}
       </> },
       { label: "Report comments", icon: "document", available: Boolean(reviewTerm && list.rows.length), content: <>
@@ -152,7 +153,7 @@ function Tests({id,course,term,marks}:{id:string,course:Course,term:Term,marks:b
         {!list.rows.length&&<p>No assessments for this term.</p>}
         {list.rows.map(t=><div key={t.id} className="border-t pt-3"><strong>{t.title}</strong> · {t.assessment_date} · {t.max_score} marks · Weight {Number(t.weight)} · {t.is_locked?"Locked":t.is_published?"Published":"Draft"}</div>)}
       </> },
-      { label: "New assessment", icon: "add", content: <>
+      { label: "New assessment", icon: "add", dialog: true, busy, feedback: message, content: <>
         <form onSubmit={create} className="grid gap-3 sm:grid-cols-2">
           <label>Assessment title<input className={field} name="title" required minLength={2} maxLength={160}/></label>
           <label>Type<select className={field} name="assessment_type">{["test","exam","quiz","project","assignment","practical","other"].map(s=><option key={s}>{s}</option>)}</select></label>

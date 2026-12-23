@@ -11,16 +11,20 @@ type Props = {
     children: ReactNode
     className?: string
     bodyClassName?: string
+    preventOutsideDismiss?: boolean
 }
 
 // Keep the caller's Dialog root, trigger and form state, including nested dialogs.
-export function CustomDialogContent({title,description,children,className,bodyClassName}:Props) {
+export function CustomDialogContent({title,description,children,className,bodyClassName,preventOutsideDismiss}:Props) {
     const heading = useRef<HTMLHeadingElement>(null)
     return (
         <DialogContent
             data-branded="true"
             {...(!description && {"aria-describedby":undefined})}
             className={cn("grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden! rounded-[1.5rem] border border-white/15 bg-card p-0 text-card-foreground shadow-2xl sm:max-w-3xl",className)}
+            onInteractOutside={event => {
+                if (preventOutsideDismiss) event.preventDefault()
+            }}
             onOpenAutoFocus={event => {
                 if (heading.current && window.matchMedia("(pointer: coarse)").matches) {
                     event.preventDefault()

@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 import Link from "next/link"
@@ -64,7 +65,7 @@ function StatementView({child}:{child:Active}){
 }
 
 export type AcademicRecords=Pick<Active,"student_id"|"attendance"|"attendance_days"|"results"|"reports"|"schedule">
-export function AcademicView({child,tab}:{child:AcademicRecords,tab:string}){
+export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:string,learner?:string}){
   if(tab==="attendance")return <>
     <div className="my-4 flex flex-wrap gap-3">{Object.entries(child.attendance).map(([key,n])=><span className="rounded-lg bg-secondary px-3 py-2 capitalize" key={key}>{key} · {n}</span>)}</div>
     {!child.attendance_days.length&&<p className={muted}>No attendance recorded yet.</p>}
@@ -84,7 +85,7 @@ export function AcademicView({child,tab}:{child:AcademicRecords,tab:string}){
         {t.available===false?<p className={muted}>Report awaiting publication</p>:<SchoolDownload
         url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id}
         label={(t.publication?"Download ":"")+t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>}
-        {t.publication&&<ParentReport key={child.student_id+t.publication} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
+        {t.publication&&<ParentReport period={[learner,t.name,t.start.slice(0,4)].filter(Boolean).join(" · ")} key={child.student_id+t.publication} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
       </section>)}
     </> },
     { label: "Assessment results", icon: "review", content: <>
@@ -105,7 +106,7 @@ export function AcademicView({child,tab}:{child:AcademicRecords,tab:string}){
 
 function Records({child,tab}:{child:Active,tab:string}){
   if(tab==="fees")return <StatementView child={child}/>
-  if(tab!=="classwork")return <AcademicView child={child} tab={tab}/>
+  if(tab!=="classwork")return <AcademicView child={child} tab={tab} learner={child.name}/>
   return <TaskViews key={child.student_id} label="Classwork tasks" tasks={[
     { label: "Lessons", icon: "list", content: <>
       {!child.lessons.length&&<p>No lessons yet.</p>}
@@ -178,7 +179,7 @@ export function ParentPortal({id,school}:{id:string,school:string}){
   </main>
 }
 
-function ParentReport({student,term,stamp,confirmed}:{student:string;term:string;stamp:string;confirmed:boolean}){
+function ParentReport({student,term,stamp,confirmed,period}:{period:string;student:string;term:string;stamp:string;confirmed:boolean}){
   const {workspace}=useSchoolWorkspace()
   const [url,setUrl]=useState("")
   const [received,ack]=useState(confirmed)
@@ -206,7 +207,10 @@ function ParentReport({student,term,stamp,confirmed}:{student:string;term:string
     <p className={muted}>The school records report opens, downloads and receipt confirmations. Any of these stops reminders for this copy.</p>
     <div className="flex flex-wrap items-center gap-2">
       <Button disabled={busy} onClick={()=>url?setUrl(""):act(true)}>{url?"Close report":"Open report"}</Button>
-      {received?<span role="status">Receipt confirmed</span>:<Button variant="outline" disabled={busy} onClick={()=>act(false)}>Confirm receipt</Button>}
+      {received?<span role="status">Receipt confirmed</span>:<FormDialog title="Confirm receipt" feedback={error}>
+        <p>Confirm that you received the {period} report card. This stops reminders for this copy.</p>
+        <Button disabled={busy} onClick={()=>act(false)}>Confirm receipt</Button>
+      </FormDialog>}
     </div>
     {error&&<p role="alert">{error}</p>}
     {url&&<><a className="underline" href={url} target="_blank" rel="noreferrer">View PDF in browser</a>

@@ -137,7 +137,7 @@ export function AccessDirectory({ platform = false, schoolId }: {platform?: bool
           { label: "Registration", icon: "review", available: Boolean(platform && selected.review), content: <>
             {platform && selected.review && <PlatformReview key={selected.id} id={selected.id} review={selected.review} active={selected.active} reload={reload}/>}
           </> },
-          { label: "Access", icon: "settings", content: <>
+          { label: "Access", icon: "settings", dialog: true, content: <>
             {platform && <h3 className="font-semibold">School access</h3>}
             <div className="flex flex-wrap items-center gap-6">
               <label className="flex items-center gap-2"><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)}/> Active</label>

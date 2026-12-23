@@ -216,7 +216,7 @@ export default function LearningLibraryPage() {
               {mine.length === 0 ? <Card><CardContent className="p-8 text-center text-sm text-muted-foreground">This school has not created learning material yet.</CardContent></Card> : <div className="grid gap-4 lg:grid-cols-2">{mine.map((item) => <MaterialCard key={item.id} material={item} actions={<>{item.visibility === "public" && ["draft", "rejected"].includes(item.moderation_status) && canAuthor && <Button size="sm" disabled={saving} onClick={() => void runAction(() => submitLearningMaterial(item.id))}><ShieldCheck className="mr-2 h-4 w-4" />Submit for approval</Button>}{item.moderation_status !== "archived" && canAuthor && <Button size="sm" variant="outline" disabled={saving} onClick={() => void runAction(() => archiveLearningMaterial(item.id))}>Archive</Button>}</>} />)}</div>}
             </div>
           </> },
-          { label: "Publish material", icon: "add", available: Boolean(canAuthor), content: <>
+          { label: "Publish material", icon: "add", dialog: true, available: Boolean(canAuthor), content: <>
             {canAuthor && <Card>
               <CardHeader><CardTitle>Publish learning material</CardTitle><CardDescription>Create school-only material or submit it to the shared Tutor library.</CardDescription></CardHeader>
               <CardContent><form className="space-y-4" onSubmit={createMaterial}>

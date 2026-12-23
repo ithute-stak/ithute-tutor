@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { useEffect, useState, type FormEvent } from "react"
 import Link from "next/link"
 import { CalendarDays, Plus, X } from "lucide-react"
@@ -102,7 +103,7 @@ function CalendarEditor({school,name,manage}:{school:string,name:string,manage:b
     </header>
     {error ? <p role="alert">{error} <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p> :
       !calendar ? <p>Loading calendar…</p> : !calendar.years.length && !editing && <p>No academic year configured.</p>}
-    {editing && <form onSubmit={save}>
+    {editing && <FormDialog title="Academic calendar" onDismiss={()=>setEditing(false)}><form onSubmit={save}>
       <fieldset disabled={busy} className="min-w-0 space-y-4">
         <Dates label="Academic year" value={year} change={setYear}/>
         <h3 className="font-semibold">Terms ({terms.length})</h3>
@@ -124,7 +125,7 @@ function CalendarEditor({school,name,manage}:{school:string,name:string,manage:b
         <div className="flex flex-wrap gap-2"><Button type="submit">{busy?"Saving…":"Save calendar"}</Button>
           <Button type="button" variant="ghost" onClick={()=>setEditing(false)}>Cancel</Button></div>
       </fieldset>
-    </form>}
+    </form></FormDialog>}
     {!editing&&<>
     {calendar?.years.map(y=><div className="space-y-2 border-t pt-4" key={y.id}>
       <h3 className="font-semibold">{y.name} {y.is_closed?"· Closed":y.is_current?"· Current":""}</h3>

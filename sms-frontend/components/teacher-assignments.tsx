@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useState,type FormEvent} from "react"
 import api from "@/lib/axios-setup"
@@ -28,7 +29,7 @@ function Answers({id,task,refresh}:{id:string,task:Task,refresh:()=>void}){
   if(!list.rows)return <Load {...list}/>
   return <div className="space-y-4">
     {!list.rows.length&&<p>No submissions yet.</p>}
-    {list.rows.map(a=><form key={a.id} onSubmit={e=>grade(e,a.id)} className="space-y-3 rounded-xl bg-secondary p-4">
+    {list.rows.map(a=><FormDialog key={a.id} title={(a.learner||"Learner")+" · Attempt "+a.attempt_no+" · "+a.status} feedback={error}><form onSubmit={e=>grade(e,a.id)} className="space-y-3 rounded-xl bg-secondary p-4">
       <h4 className="font-semibold">{a.learner||"Learner"} · Attempt {a.attempt_no} · {a.status}</h4>
       <p className="whitespace-pre-wrap">{a.answer_text}</p>
       {a.attachment_url&&(/^https:\/\//i.test(a.attachment_url)?<a className="underline" href={a.attachment_url} target="_blank" rel="noreferrer">Open attachment</a>:<p>{a.attachment_url}</p>)}
@@ -37,7 +38,7 @@ function Answers({id,task,refresh}:{id:string,task:Task,refresh:()=>void}){
         <label className="min-w-40 flex-1">Feedback<input name="feedback" className={field} defaultValue={a.feedback??""}/></label>
         <Button>{busy===a.id?"Saving…":"Save grade"}</Button>
       </fieldset>
-    </form>)}
+    </form></FormDialog>)}
     {error&&<p role="alert">{error}</p>}
   </div>
 }
@@ -80,9 +81,8 @@ export function Assignments({id,course,refresh,today}:Scope & {refresh:()=>void}
           {open===t.id&&<Answers id={id} task={t} refresh={refresh}/>}
         </article>)}
       </> },
-      { label: "Create assignment", icon: "add", content: <>
-        <section className={panel}>
-          <h2 className="text-xl font-bold">Create assignment</h2>
+      { label: "Create assignment", icon: "add", dialog: true, busy, feedback: message, content: <>
+        <section>
           <form className="grid gap-4 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();save(e.currentTarget)}}>
             <label className="sm:col-span-2">Title<input name="title" className={field} required minLength={2} maxLength={200}/></label>
             <label className="sm:col-span-2">Instructions<textarea name="instructions" className={field} required minLength={2}/></label>

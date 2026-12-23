@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import {useEffect, useState} from "react"
 import {toast} from "sonner"
 import type {PracticeQuestion} from "@/api/tutor"
@@ -39,7 +40,7 @@ export function LessonSearch({id}:{id:string}) {
 export function Practice({id,q,refresh}:{id:string;q:PracticeQuestion;refresh:()=>void}) {
   const [result,setResult]=useState<Feedback>()
   const [busy,setBusy]=useState(false)
-  return <form className="space-y-3 rounded-xl border p-4" onSubmit={async e=>{
+  return <FormDialog title="Practice question" trigger={q.prompt}><form className="space-y-3 rounded-xl border p-4" onSubmit={async e=>{
     e.preventDefault()
     const data=Object.fromEntries(new FormData(e.currentTarget))
     setBusy(true)
@@ -56,7 +57,7 @@ export function Practice({id,q,refresh}:{id:string;q:PracticeQuestion;refresh:()
       {!result && <Button>Check answer</Button>}
     </fieldset>
     {result && <p role="status"><strong>{result.correct?"Correct":"Incorrect"}</strong> {result.explanation}</p>}
-  </form>
+  </form></FormDialog>
 }
 
 export function ComposePractice({id}:{id:string}) {
@@ -73,7 +74,7 @@ export function ComposePractice({id}:{id:string}) {
   return <section className="space-y-3 rounded-xl border p-5">
     <h2 className="font-semibold">Add a practice question</h2>
     <p className="text-sm">Available immediately for independent practice. Use a short answer with a single accepted spelling.</p>
-    <form className="grid gap-3 sm:grid-cols-2" onSubmit={async e=>{
+    <FormDialog title="Add practice question"><form className="grid gap-3 sm:grid-cols-2" onSubmit={async e=>{
       e.preventDefault()
       const form=e.currentTarget
       const values=Object.fromEntries(new FormData(form))
@@ -96,6 +97,6 @@ export function ComposePractice({id}:{id:string}) {
       <textarea name="prompt" required minLength={2} className={field} aria-label="Question" placeholder="Question"/>
       <textarea name="explanation" required className={field} aria-label="Explanation" placeholder="Explanation after answering"/>
       <Button disabled={busy}>Add practice question</Button>
-    </form>
+    </form></FormDialog>
   </section>
 }

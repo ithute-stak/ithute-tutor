@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import { FormEvent, useMemo, useState } from "react"
 import { Building2, CheckCircle2, ShieldCheck } from "lucide-react"
@@ -159,7 +160,7 @@ export default function SchoolProfilePage() {
 
       <TaskViews key={school.id} label="School profile tasks" tasks={[
         { label: "School details", icon: "overview", content: <>
-          <form onSubmit={saveProfile} className="space-y-4">
+          <FormDialog title="Edit school profile"><form onSubmit={saveProfile} className="space-y-4">
           <TaskViews label="School details" tasks={[
             { label: "Identity and contacts", icon: "people", content: <>
               <Card className="xl:col-span-2">
@@ -253,7 +254,7 @@ export default function SchoolProfilePage() {
               Your role can view this school profile but cannot change it.
             </p>
           )}
-          </form>
+          </form></FormDialog>
         </> },
         { label: "Registration", icon: "review", available: Boolean(workspace.role==="school_admin" && !workspace.is_platform_admin), content: <>
           {workspace.role === "school_admin" && !workspace.is_platform_admin &&

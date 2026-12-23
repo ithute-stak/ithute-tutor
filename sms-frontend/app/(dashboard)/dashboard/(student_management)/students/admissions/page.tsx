@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import { RecordTable } from "@/components/record-table"
 import * as React from "react"
@@ -314,7 +315,7 @@ export default function AdmissionsAndTransfersPage() {
             </CardContent>
           </Card>
         </> },
-        { label: "Release learner", icon: "document", available: Boolean(canManage), content: <>
+        { label: "Release learner", icon: "document", dialog: true, feedback: error, available: Boolean(canManage), content: <>
           <Card>
             <CardHeader>
               <CardTitle>Release learner from this school</CardTitle>
@@ -333,7 +334,7 @@ export default function AdmissionsAndTransfersPage() {
             </CardContent>
           </Card>
         </> },
-        { label: "Claim learner", icon: "people", available: Boolean(canManage), content: <>
+        { label: "Claim learner", icon: "people", dialog: true, feedback: error, available: Boolean(canManage), content: <>
           <Card>
             <CardHeader>
               <CardTitle>Claim an incoming learner</CardTitle>
@@ -350,10 +351,10 @@ export default function AdmissionsAndTransfersPage() {
         </> },
       ]}/>}
 
-      {cancelTarget && <Card>
+      {cancelTarget && <FormDialog title="Cancel transfer" onDismiss={()=>setCancelTarget(null)} feedback={error}><Card>
         <CardHeader><CardTitle>Cancel transfer {cancelTarget.reference_number}</CardTitle><CardDescription>Cancellation does not remove the learner from the releasing school. The reason becomes part of the permanent audit trail.</CardDescription></CardHeader>
         <CardContent className="space-y-3"><div className="grid gap-1.5"><Label>Cancellation reason</Label><Input value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="Why is this transfer being cancelled?" /></div><div className="flex gap-2"><Button variant="outline" onClick={() => setCancelTarget(null)}>Keep transfer open</Button><Button disabled={saving || cancelReason.trim().length < 3} onClick={() => void confirmCancel()}>Confirm cancellation</Button></div></CardContent>
-      </Card>}
+      </Card></FormDialog>}
 
       {review && <div className="space-y-5 rounded-2xl border bg-card p-6">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
@@ -379,7 +380,7 @@ export default function AdmissionsAndTransfersPage() {
         </div>
 
         {review.transfer.status === "under_review" && <TaskViews label="Transfer decision" tasks={[
-          { label: "Accept learner", icon: "review", content: <>
+          { label: "Accept learner", icon: "review", dialog: true, feedback: error, content: <>
             <form onSubmit={accept} className="space-y-4 rounded-xl border p-4">
               <div><h3 className="font-semibold">Accept learner</h3><p className="mt-1 text-xs text-muted-foreground">Acceptance is the final action that closes the source enrolment and activates this school's enrolment.</p></div>
               <div className="grid gap-1.5"><Label>Receiving class</Label><select className="h-9 w-full rounded-md border bg-transparent px-3 text-sm" value={acceptForm.class_id} onChange={(e) => setAcceptForm((v) => ({ ...v, class_id: e.target.value }))} required><option value="">Select class</option>{classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
@@ -389,7 +390,7 @@ export default function AdmissionsAndTransfersPage() {
               <Button type="submit" disabled={saving || !acceptForm.class_id || !acceptForm.records_verified}><CheckCircle2 className="mr-2 h-4 w-4" />Accept and activate enrolment</Button>
             </form>
           </> },
-          { label: "Reject transfer", icon: "document", content: <>
+          { label: "Reject transfer", icon: "document", dialog: true, feedback: error, content: <>
             <div className="space-y-4 rounded-xl border p-4">
               <div><h3 className="font-semibold">Reject transfer application</h3><p className="mt-1 text-xs text-muted-foreground">Rejection closes this transfer case but leaves the learner's source-school enrolment unchanged.</p></div>
               <div className="grid gap-1.5"><Label>Reason for rejection</Label><Input value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Provide a clear admission decision reason" /></div>

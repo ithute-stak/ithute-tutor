@@ -1,5 +1,6 @@
 "use client"
 
+import { FormDialog } from "@/components/ui/form-dialog"
 import {useState,type FormEvent} from "react"
 import api from "@/lib/axios-setup"
 import {Button} from "./ui/button"
@@ -49,13 +50,13 @@ export function Assignment({id,task,subject,latest,refresh}:{id:string,task:Task
       <h3 className="mt-1 text-xl font-semibold">{task.title}</h3></div>
     <p className="whitespace-pre-wrap">{task.instructions}</p>
     {current&&<p className="font-medium">Attempt {current.attempt_no} · {current.status}</p>}
-    {(!current||task.allow_resubmission)&&<form onSubmit={send}>
+    {(!current||task.allow_resubmission)&&<FormDialog title={task.title} trigger={current?"New attempt":"Submit assignment"} feedback={message}><p className="whitespace-pre-wrap">{task.instructions}</p><form onSubmit={send}>
       <fieldset className="space-y-3" disabled={busy}>
         <label className="block">Your answer<textarea rows={4} name="answer" className={field}/></label>
         <label className="block">Link to your work (optional)<input type="url" pattern="https://.+" placeholder="https://" name="url" className={field}/></label>
         <Button>{current?"Submit another attempt":"Submit assignment"}</Button>
       </fieldset>
-    </form>}
+    </form></FormDialog>}
     {message&&<p role="status">{message}</p>}
   </article>
 }

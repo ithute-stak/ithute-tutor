@@ -284,3 +284,30 @@
   [data-slot="dialog-brand"] [data-slot="dialog-title"] { margin: 0; font-size: 1rem; }
   [data-branded="true"] > [data-slot="dialog-close"] { top: .25rem; }
 }
+
+/* Keep form grids relative to the editor instead of the desktop behind it. */
+.form-workspace { overflow-wrap: anywhere; container-type: inline-size; }
+.form-workspace :where(select,textarea,input:not([type=radio],[type=checkbox],[type=hidden])) { min-height: 2.75rem; }
+.form-workspace :where(input[type=radio],input[type=checkbox]) { min-height: auto; flex-shrink: 0; }
+.form-workspace :where([data-slot=card]) { box-shadow: none; }
+@container (width < 36rem) {
+  .form-workspace .grid[class*="grid-cols-"] { grid-template-columns: minmax(0,1fr); }
+  .form-workspace .grid > [class*="col-span-"] { grid-column: auto; }
+  .form-workspace :where(.flex:not(.flex-col)) { flex-wrap: wrap; }
+}
+[data-branded=true]:has(.form-workspace) [data-slot=dialog-title] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* Resize immediately on rotation or keyboard changes. Keep the entry animation. */
+[data-branded=true] { transition-property: opacity, transform; }
+.form-workspace > :is(div,fieldset) > div > fieldset > [data-slot=card]:only-child,
+.form-workspace > fieldset > [data-slot=card]:only-child {
+  padding-block: 0;
+  border: 0;
+  border-radius: 0;
+  & > :is([data-slot=card-content],[data-slot=card-header]) { padding-inline: 0; }
+}

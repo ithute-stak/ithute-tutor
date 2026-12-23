@@ -81,7 +81,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
         <p className="py-2 text-sm">{list?.length ?? "…"} learners · {room.capacity} seats</p>
       </div>
       <TaskViews key={room.id+"-"+room.capacity} label="Class tasks" tasks={[
-        { label: "Attendance", icon: "calendar", content: <>
+        { label: "Attendance", icon: "calendar", dialog: true, busy, feedback: error, content: <>
           {!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No learners enrolled on this date.</p> :
             <div className="divide-y rounded-xl border">
               {list.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
@@ -97,7 +97,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
             <Button disabled={pending.some(r=>!marks[r.id])} onClick={()=>save(base+"/"+roomId+"/attendance",{day,marks})}>Save attendance</Button>
           </div>}
         </> },
-        { label: "Move learners", icon: "people", available: Boolean(manager && day===today && data.rooms.length>1 && pending.length), content: <>
+        { label: "Move learners", icon: "people", dialog: true, busy, feedback: error, available: Boolean(manager && day===today && data.rooms.length>1 && pending.length), content: <>
           <div className="divide-y rounded-xl border">
           {pending.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
           <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
@@ -114,14 +114,14 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
           </div>)}
           </div>
         </> },
-        { label: "Capacity", icon: "settings", available: Boolean(manager), content: <>
+        { label: "Capacity", icon: "settings", dialog: true, busy, feedback: error, available: Boolean(manager), content: <>
           <form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault()
             void save("/api/school-classes/"+room.link+"/capacity?capacity="+new FormData(e.currentTarget).get("capacity"),null,"patch")}}>
             <label>Seats<Input name="capacity" type="number" required min={1} defaultValue={room.capacity}/></label>
             <Button variant="outline">Update capacity</Button>
           </form>
         </> },
-        { label: "Assign teacher", icon: "add", available: Boolean(manager && role!=="registrar"), content: <>
+        { label: "Assign teacher", icon: "add", dialog: true, busy, feedback: error, available: Boolean(manager && role!=="registrar"), content: <>
           {role!=="registrar" && (data.year ? <form className="flex flex-wrap items-center gap-3" onSubmit={assign}>
             <select className={selectStyle} name="teacher" aria-label="Teacher" required><option value="">Teacher</option>{options(data.teachers)}</select>
             <select className={selectStyle} name="subject" aria-label="Subject" required><option value="">Subject</option>{options(data.subjects.filter(s=>s.grade===room.grade))}</select>
