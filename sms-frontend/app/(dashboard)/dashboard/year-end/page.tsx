@@ -12,7 +12,7 @@ import api from "@/lib/axios-setup"
 
 type Room={id:string,name:string,grade:string,capacity:number,reserved:number}
 type Learner={enrollment:string,room:string,name:string,number:string,mean:number|null,recommendation:string|null}
-type Year={school_id:string,source:string,target:string,year:string,next_year:string,end:string,start:string,
+type Year={grade_order:string[],annual:boolean,school_id:string,source:string,target:string,year:string,next_year:string,end:string,start:string,
   first_term:string,final_term:string,learners:Learner[],rooms:Room[],blockers:string[]}
 type Choice={enrollment:string,action:string,destination:string|null}
 type Plan={source:string,target:string,decisions:Choice[],reason:string}
@@ -95,7 +95,16 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
   const rooms=Object.fromEntries(year.rooms.map(r=>[r.id,r]))
   const visible=year.learners.filter(l=>(!filter||l.room===filter) &&
     (l.name+" "+l.number).toLowerCase().includes(query.trim().toLowerCase()))
-  const allowed=(room:string,kind:string)=>year.rooms.filter(r=>(r.grade===rooms[room]?.grade)===(kind==="repeat"))
+  const order=year.grade_order
+  const decisions=(room:string)=>Object.entries(labels).filter(([kind])=>{
+    if(!order.length||!room||kind==="repeat")return true
+    return (rooms[room]?.grade===order.at(-1))===(kind==="graduate")
+  })
+  const allowed=(room:string,kind:string)=>year.rooms.filter(r=>{
+    const current=rooms[room]?.grade
+    if(kind==="repeat")return r.grade===current
+    return order.length?r.grade===order[order.indexOf(current)+1]:r.grade!==current
+  })
   const ready=year.learners.filter(l=>{
     const c=choices[l.enrollment]
     return c && (c.action==="graduate" || (c.destination && rooms[c.destination]))
@@ -135,7 +144,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
         <div className="rounded-xl bg-muted px-4 py-3 font-semibold">{ready} of {year.learners.length} allocated</div>
       </div>
       {(review?.blockers??year.blockers).map(b=><p className="text-sm font-medium" key={b}>{b}</p>)}
-      <p className="text-sm text-muted-foreground">Recommendations use the final term. Select the next grade for promotion, or a class in the same grade for repeaters. Graduation ends this school’s learner access.</p>
+      <p className="text-sm text-muted-foreground">Recommendations use {year.annual?"all terms equally":"the final term"}. {order.length?"Promotion follows the configured grade sequence.":""} Repeaters stay in the same grade. Graduation ends this school’s learner access.</p>
       {saved && !review && !Object.keys(choices).length && <Button variant="outline" onClick={()=>{
         const ids=new Set(year.learners.map(l=>l.enrollment))
         setChoices(Object.fromEntries(saved.plan.decisions.filter(c=>ids.has(c.enrollment)).map(c=>[c.enrollment,c])))
@@ -149,7 +158,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
           <option value="">All classes</option>{year.rooms.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
         <label className="text-sm">Find learner<Input placeholder="Name or number" value={query} onChange={e=>setQuery(e.target.value)}/></label>
         <label className="text-sm">Bulk decision<select className={select} disabled={!filter} value={action} onChange={e=>{setAction(e.target.value);setDest("")}}>
-          <option value="">Choose decision</option>{Object.entries(labels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+          <option value="">Choose decision</option>{decisions(filter).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
         <label className="text-sm">Bulk destination<select className={select} value={dest} disabled={!action||action==="graduate"} onChange={e=>setDest(e.target.value)}>
           <option value="">Choose class</option>{filter && allowed(filter,action).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
         <Button className="self-end" variant="outline" disabled={!visible.length||!filter||!action||(!dest&&action!=="graduate")}
@@ -164,7 +173,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
             <p>{l.mean==null?"No score":l.mean+"%"} · {l.recommendation??"Staff decision"}</p>
             {review?<><strong>{labels[choice.action]}</strong><span>{choice.destination?rooms[choice.destination].name:"Leaving school"}</span></>:<>
               <select className={select} aria-label={"Decision "+l.number} value={choice?.action??""} onChange={e=>assign([l],e.target.value,e.target.value==="repeat"?l.room:"")}>
-                <option value="">Undecided</option>{Object.entries(labels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>
+                <option value="">Undecided</option>{decisions(l.room).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>
               {choice?.action && choice.action!=="graduate" && <select className={select} aria-label={"Destination "+l.number} value={choice.destination??""}
                 onChange={e=>assign([l],choice.action,e.target.value)}><option value="">Choose class</option>
                 {allowed(l.room,choice.action).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select>}

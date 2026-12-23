@@ -1,5 +1,5 @@
 """School-wide, previewed and atomic academic year transitions."""
-from collections import Counter, defaultdict
+from collections import Counter
 from typing import Literal
 from uuid import UUID
 
@@ -11,13 +11,13 @@ from sqlalchemy.orm import Session
 
 from database.session import get_db
 from database.multi_tenant_school_management.models import (
-    Class, Grade, Person, School, SchoolClass, SchoolMembership, Student, StudentEnrollment, Subject,
+    Class, Grade, Person, School, SchoolClass, SchoolMembership, Student, StudentEnrollment,
 )
 from database.multi_tenant_school_management.models.academic_core import (
-    AcademicTerm, AcademicYear, Assessment, AssessmentResult,
+    AcademicTerm, AcademicYear, Assessment,
 )
 from database.multi_tenant_school_management.models.student_transfer import StudentTransfer
-from routes.academic_core import ACADEMIC_MANAGERS, summarize_results
+from routes.academic_core import ACADEMIC_MANAGERS, progression_scores, validate_progression
 from routes.workspace_access import record
 from utils.school_context import SchoolContext, require_school_roles
 from utils.school_date import school_today
@@ -49,26 +49,6 @@ class Confirm(Fields):
     school_id: UUID
     preview: UUID
     confirm: Literal[True]
-
-
-def _scores(db, sid, term, policy):
-    expected, results = defaultdict(list), defaultdict(list)
-    for room, subject in db.query(Assessment.class_id, Subject).join(
-        Subject, Subject.id == Assessment.subject_id
-    ).filter(Assessment.school_id == sid, Assessment.term_id == term.id, Assessment.is_published.is_(True)):
-        expected[room].append(subject)
-    for row in db.query(AssessmentResult, Assessment, Subject).join(
-        Assessment, Assessment.id == AssessmentResult.assessment_id
-    ).join(Subject, Subject.id == Assessment.subject_id).filter(
-        Assessment.school_id == sid, AssessmentResult.school_id == sid,
-        Assessment.term_id == term.id, Assessment.is_published.is_(True)
-    ):
-        results[row[0].student_id].append(row)
-
-    def score(enrollment):
-        subjects, mean = summarize_results(results[enrollment.student_id], expected[enrollment.class_id], policy)
-        return mean, policy.recommendation([s["percentage"] for s in subjects], mean)
-    return score
 
 
 def _workspace(db, sid, lock=False):
@@ -131,14 +111,19 @@ def _workspace(db, sid, lock=False):
     identities = {s.id: (s.admission_number, f"{p.first_name} {p.last_name}" if p else s.admission_number)
                   for s, p in db.query(Student, Person).outerjoin(Person, Person.id == Student.id)
                   .filter(Student.id.in_(ids))}
-    score = _scores(db, sid, past[-1], config.rules)
+    rule = config.rules.promotion
+    validate_progression(db, sid, rule)
+    order = rule.grade_order if rule else []
+    annual = bool(rule and rule.basis == "annual")
+    score = progression_scores(db, sid, past if annual else past[-1:], config.rules,
+                               {k: v["grade"] for k, v in rooms.items()})
     learners = []
     for e in outgoing:
         mean, decision = score(e)
         number, name = identities[e.student_id]
         learners.append(dict(enrollment=e.id, student=e.student_id, room=e.class_id, name=name,
                              number=number, mean=mean, recommendation=decision))
-    data = dict(final_id=past[-1].id, first_id=future[0].id, school_id=sid, source=source.id, target=target.id, year=source.name, next_year=target.name,
+    data = dict(grade_order=order, annual=annual, final_id=past[-1].id, first_id=future[0].id, school_id=sid, source=source.id, target=target.id, year=source.name, next_year=target.name,
                 end=source.end_date, start=target.start_date, final_term=past[-1].name,
                 first_term=future[0].name, revision=config.revision, learners=learners,
                 rooms=list(rooms.values()), blockers=blockers)
@@ -162,6 +147,15 @@ def _review(data, plan):
     overrides = 0
     for learner in data["learners"]:
         c = choices[learner["enrollment"]]
+        order = data.get("grade_order")
+        if order:
+            grade = rooms[learner["room"]]["grade"]
+            if c.action == "graduate" and grade != order[-1]:
+                raise HTTPException(422, "Graduation is only available in the final grade.")
+            if c.action == "promote":
+                index = order.index(grade)
+                if index + 1 >= len(order) or rooms.get(c.destination, {}).get("grade") != order[index + 1]:
+                    raise HTTPException(422, "Promote only to the next grade in the configured order.")
         if c.action == "graduate":
             if c.destination is not None:
                 raise HTTPException(422, "Graduates cannot be allocated a class.")

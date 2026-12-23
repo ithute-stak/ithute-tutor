@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input"
 import { failure } from "@/components/school-services"
 import api from "@/lib/axios-setup"
 
-import { AcademicOptions, invalidRules, type AcademicRules } from "./academic-rules"
+import { AcademicOptions, invalidRules, type AcademicRules, type Catalog } from "./academic-rules"
 
 type Rules = AcademicRules & {
   attendance_days: number[]
@@ -22,6 +22,7 @@ const panel = "space-y-4 rounded-2xl border bg-card p-5 text-sm"
 const days = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
 
 export function SchoolRules({school,name}:{school:string,name:string}) {
+  const [catalog,setCatalog] = useState<Catalog>()
   const [saved,setSaved] = useState<Configuration>()
   const [draft,setDraft] = useState<Rules>()
   const [error,setError] = useState("")
@@ -30,10 +31,12 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
   const [notice,setNotice] = useState("")
   useEffect(()=>{
     const controller = new AbortController()
-    api.get<Configuration>(endpoint,{headers:{"X-School-ID":school},signal:controller.signal})
-      .then(({data})=>{
+    const options={headers:{"X-School-ID":school},signal:controller.signal}
+    Promise.all([api.get<Configuration>(endpoint,options),api.get<Catalog>(endpoint+"/progression",options)])
+      .then(([{data},{data:choices}])=>{
         if(controller.signal.aborted)return
         if(data.school_id!==school)throw Error()
+        setCatalog(choices)
         setSaved(data)
         setDraft(data.rules)
         setError("")
@@ -42,7 +45,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
     return ()=>controller.abort()
   },[school,attempt])
 
-  if(!saved || !draft) return error ? <p role="alert">{error} <Button onClick={()=>reload(attempt+1)}>Retry</Button></p> : <p>Loading school rules…</p>
+  if(!saved || !draft || !catalog) return error ? <p role="alert">{error} <Button onClick={()=>reload(attempt+1)}>Retry</Button></p> : <p>Loading school rules…</p>
   const rules=draft
   const config=saved
   const grades=rules.grades
@@ -115,7 +118,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
         <Button type="button" variant="outline" disabled={grades.length>=20 || grades.at(-1)?.minimum===100}
           onClick={()=>change({grades:[...grades,{minimum:(grades.at(-1)?.minimum??-1)+1,label:""}]})}>Add grade</Button>
       </section>
-      <AcademicOptions rules={rules} change={change}/>
+      <AcademicOptions catalog={catalog} rules={rules} change={change}/>
     </fieldset>
     {error && <p role="alert" className="text-destructive">{error} <Button variant="link" type="button" onClick={()=>reload(attempt+1)}>Discard and reload</Button></p>}
     <div className="flex flex-wrap items-center gap-3">
