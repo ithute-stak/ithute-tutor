@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import api from "@/lib/axios-setup"
@@ -39,28 +40,34 @@ export function FamilyAccess({id}:{id:string}) {
   }
   return <section className="my-6 space-y-4 rounded-xl border p-5">
     <h2 className="text-lg font-semibold">Family access</h2>
-    <p className="text-sm text-muted-foreground">Use the adult’s existing Tutor account. Linking gives access to this learner’s reports, attendance, fees and classwork.</p>
-    <form className="grid gap-3 sm:grid-cols-2" onSubmit={e=>{
-      e.preventDefault()
-      const form=e.currentTarget
-      const data=Object.fromEntries(new FormData(form))
-      void change(async()=>{await api.post("/api/families",{...data,verified:true},config(id)); form.reset()})
-    }}>
-      <select name="student_id" aria-label="Learner" required className={field}><option value="">Select learner</option>
-        {students.map(s=><option value={s.id} key={s.id}>{label(s.id)}</option>)}</select>
-      <select name="role" aria-label="Relationship" className={field}><option value="parent">Parent</option><option value="guardian">Guardian</option></select>
-      <Input name="auth_user_id" required placeholder="Ithute Auth user ID" aria-label="Ithute Auth user ID"/>
-      <Input name="email" required type="email" placeholder="Account email" aria-label="Account email"/>
-      <label className="text-sm"><input type="checkbox" required/> I verified this adult’s identity and authority to access the learner’s records.</label>
-      <Button disabled={busy}>Link family account</Button>
-    </form>
-    {links?.length===0 && <p>No linked families.</p>}
-    {links?.map(l=><div key={l.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-      <p>{l.name} · {l.email}<br/>{label(l.student_id)}</p>
-      <Button variant="outline" disabled={busy} onClick={()=>{
-        if (confirm("Remove access to this learner for "+l.email+"?")) void change(()=>api.delete("/api/families/"+l.id,config(id)))
-      }}>Remove link</Button>
-    </div>)}
+    <TaskViews label="Family access tasks" tasks={[
+      { label: "Linked families", icon: "people", content: <>
+        {links?.length===0 && <p>No linked families.</p>}
+        {links?.map(l=><div key={l.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+          <p>{l.name} · {l.email}<br/>{label(l.student_id)}</p>
+          <Button variant="outline" disabled={busy} onClick={()=>{
+            if (confirm("Remove access to this learner for "+l.email+"?")) void change(()=>api.delete("/api/families/"+l.id,config(id)))
+          }}>Remove link</Button>
+        </div>)}
+      </> },
+      { label: "Link guardian", icon: "add", content: <>
+        <p className="text-sm text-muted-foreground">Use the adult’s existing Tutor account. Linking gives access to this learner’s reports, attendance, fees and classwork.</p>
+        <form className="grid gap-3 sm:grid-cols-2" onSubmit={e=>{
+          e.preventDefault()
+          const form=e.currentTarget
+          const data=Object.fromEntries(new FormData(form))
+          void change(async()=>{await api.post("/api/families",{...data,verified:true},config(id)); form.reset()})
+        }}>
+          <select name="student_id" aria-label="Learner" required className={field}><option value="">Select learner</option>
+            {students.map(s=><option value={s.id} key={s.id}>{label(s.id)}</option>)}</select>
+          <select name="role" aria-label="Relationship" className={field}><option value="parent">Parent</option><option value="guardian">Guardian</option></select>
+          <Input name="auth_user_id" required placeholder="Ithute Auth user ID" aria-label="Ithute Auth user ID"/>
+          <Input name="email" required type="email" placeholder="Account email" aria-label="Account email"/>
+          <label className="text-sm"><input type="checkbox" required/> I verified this adult’s identity and authority to access the learner’s records.</label>
+          <Button disabled={busy}>Link family account</Button>
+        </form>
+      </> },
+    ]}/>
   </section>
 }
 
@@ -69,37 +76,41 @@ export function Notices({id,manage,items,refresh}:{id:string;manage:boolean;item
   if (!manage && !items?.length) return null
   return <section className="space-y-3 rounded-xl border bg-card p-5">
     <h2 className="font-semibold">School notices</h2>
-    {manage && <details><summary className="cursor-pointer text-sm">Post an in-app announcement</summary>
-      <form className="mt-4 grid gap-3" onSubmit={async e=>{
-        e.preventDefault()
-        const form=e.currentTarget
-        const data=Object.fromEntries(new FormData(form))
-        if (!confirm("Post this notice to "+data.audience+" at this school?")) return
-        setBusy(true)
-        try {
-          const result=await api.post("/api/families/announcements",data,config(id))
-          toast.success("Posted to "+result.data.recipients+" accounts")
-          form.reset()
-          refresh()
-        } catch(e) { toast.error(failure(e)) } finally { setBusy(false) }
-      }}>
-        <select name="audience" aria-label="Recipients" className={field}>
-          <option value="families">Linked families</option><option value="learners">Learners</option>
-          <option value="staff">Staff</option><option value="all">All school members</option>
-        </select>
-        <Input name="title" aria-label="Notice title" placeholder="Notice title" required minLength={2} maxLength={100}/>
-        <textarea required name="message" aria-label="Message" placeholder="Message" className={field} minLength={3} maxLength={1500}/>
-        <Button disabled={busy}>Post notice</Button>
-      </form>
-    </details>}
-    {items?.map(n=><article key={n.id} className="space-y-2 border-t pt-3 text-sm break-words">
-      <strong>{n.title}</strong> · {new Date(n.created_at).toLocaleDateString()}
-      <p className="whitespace-pre-line">{n.message}</p>
-      {!n.is_read && <Button variant="outline" size="sm" onClick={async()=>{
-        try {await api.put("/api/notifications/"+n.id+"/read",{},config(id)); refresh()}
-        catch(e){toast.error(failure(e))}
-      }}>Mark as read</Button>}
-    </article>)}
+    <TaskViews label="Notice tasks" tasks={[
+      { label: "Announcements", icon: "list", content: <>
+        {!items?.length&&<p>No announcements yet.</p>}{items?.map(n=><article key={n.id} className="space-y-2 border-t pt-3 text-sm break-words">
+          <strong>{n.title}</strong> · {new Date(n.created_at).toLocaleDateString()}
+          <p className="whitespace-pre-line">{n.message}</p>
+          {!n.is_read && <Button variant="outline" size="sm" onClick={async()=>{
+            try {await api.put("/api/notifications/"+n.id+"/read",{},config(id)); refresh()}
+            catch(e){toast.error(failure(e))}
+          }}>Mark as read</Button>}
+        </article>)}
+      </> },
+      { label: "Post notice", icon: "add", available: Boolean(manage), content: <>
+        <form className="mt-4 grid gap-3" onSubmit={async e=>{
+          e.preventDefault()
+          const form=e.currentTarget
+          const data=Object.fromEntries(new FormData(form))
+          if (!confirm("Post this notice to "+data.audience+" at this school?")) return
+          setBusy(true)
+          try {
+            const result=await api.post("/api/families/announcements",data,config(id))
+            toast.success("Posted to "+result.data.recipients+" accounts")
+            form.reset()
+            refresh()
+          } catch(e) { toast.error(failure(e)) } finally { setBusy(false) }
+        }}>
+          <select name="audience" aria-label="Recipients" className={field}>
+            <option value="families">Linked families</option><option value="learners">Learners</option>
+            <option value="staff">Staff</option><option value="all">All school members</option>
+          </select>
+          <Input name="title" aria-label="Notice title" placeholder="Notice title" required minLength={2} maxLength={100}/>
+          <textarea required name="message" aria-label="Message" placeholder="Message" className={field} minLength={3} maxLength={1500}/>
+          <Button disabled={busy}>Post notice</Button>
+        </form>
+      </> },
+    ]}/>
   </section>
 }
 

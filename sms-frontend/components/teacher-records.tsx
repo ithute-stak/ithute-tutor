@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useState,type FormEvent} from "react"
 import {ReportReview} from "./report-review"
 import {Button} from "./ui/button"
@@ -97,14 +98,20 @@ function Sheet({test,id,reviewTerm}:{test:Exam,id:string,reviewTerm?:string}){
   const list=useList<Mark>(id,exams+"/"+test.id+"/results")
   if(!list.rows)return <Load {...list}/>
   return <>{test.is_locked&&<p>These marks are locked.</p>}{!list.rows.length&&<p>No learners on this register.</p>}
-    {reviewTerm&&<div className="space-y-3 rounded-xl border p-3">
-      <label>Class teacher report<select className={field} value={student} onChange={e=>select(e.target.value)}>
-        <option value="">Choose a learner to add comments</option>
-        {list.rows.map(m=><option key={m.id} value={m.id}>{m.name} · {m.number}</option>)}
-      </select></label>
-      {student&&<ReportReview key={student+reviewTerm} school={id} term={reviewTerm} student={student}/>}
-    </div>}
-    {list.rows.map(mark=><MarkRow key={mark.id} id={id} mark={mark} test={test}/>)}</>
+    <TaskViews label="Mark book tasks" tasks={[
+      { label: "Learner marks", icon: "review", content: <>
+        {list.rows.map(mark=><MarkRow key={mark.id} id={id} mark={mark} test={test}/>)}
+      </> },
+      { label: "Report comments", icon: "document", available: Boolean(reviewTerm && list.rows.length), content: <>
+        {reviewTerm&&<div className="space-y-3 rounded-xl border p-3">
+          <label>Class teacher report<select className={field} value={student} onChange={e=>select(e.target.value)}>
+            <option value="">Choose a learner to add comments</option>
+            {list.rows.map(m=><option key={m.id} value={m.id}>{m.name} · {m.number}</option>)}
+          </select></label>
+          {student&&<ReportReview key={student+reviewTerm} school={id} term={reviewTerm} student={student}/>}
+        </div>}
+      </> },
+    ]}/></>
 }
 
 function Tests({id,course,term,marks}:{id:string,course:Course,term:Term,marks:boolean}){
@@ -129,17 +136,24 @@ function Tests({id,course,term,marks}:{id:string,course:Course,term:Term,marks:b
     {list.rows.map(t=><option key={t.id} value={t.id}>{t.title} · {t.assessment_date}</option>)}</select></label>
     <Sheet reviewTerm={course.is_class_teacher?term.id:undefined} key={test.id} test={test} id={id}/></>:<p>Create an assessment for this term first.</p>
   return <>
-    <form onSubmit={create} className="grid gap-3 sm:grid-cols-2">
-      <label>Assessment title<input className={field} name="title" required minLength={2} maxLength={160}/></label>
-      <label>Type<select className={field} name="assessment_type">{["test","exam","quiz","project","assignment","practical","other"].map(s=><option key={s}>{s}</option>)}</select></label>
-      <label>Date<input className={field} required type="date" name="assessment_date" min={term.start} max={term.end}/></label>
-        <label>Relative weight<input className={field} name="weight" type="number" required min="0.0001" max="999.9999" step="0.0001" defaultValue="1"/>
-          <span className={muted}>Use 2 to count twice as much as 1 within the same category.</span></label>
-      <label>Maximum mark<input className={field} name="max_score" type="number" required min="0.01" step="0.01" defaultValue="100"/></label>
-      <Button disabled={busy}>Create assessment</Button>
-    </form>
     {message&&<p role="status">{message}</p>}
-    {list.rows.map(t=><div key={t.id} className="border-t pt-3"><strong>{t.title}</strong> · {t.assessment_date} · {t.max_score} marks · Weight {Number(t.weight)} · {t.is_locked?"Locked":t.is_published?"Published":"Draft"}</div>)}
+    <TaskViews label="Assessment tasks" tasks={[
+      { label: "Term assessments", icon: "list", content: <>
+        {!list.rows.length&&<p>No assessments for this term.</p>}
+        {list.rows.map(t=><div key={t.id} className="border-t pt-3"><strong>{t.title}</strong> · {t.assessment_date} · {t.max_score} marks · Weight {Number(t.weight)} · {t.is_locked?"Locked":t.is_published?"Published":"Draft"}</div>)}
+      </> },
+      { label: "New assessment", icon: "add", content: <>
+        <form onSubmit={create} className="grid gap-3 sm:grid-cols-2">
+          <label>Assessment title<input className={field} name="title" required minLength={2} maxLength={160}/></label>
+          <label>Type<select className={field} name="assessment_type">{["test","exam","quiz","project","assignment","practical","other"].map(s=><option key={s}>{s}</option>)}</select></label>
+          <label>Date<input className={field} required type="date" name="assessment_date" min={term.start} max={term.end}/></label>
+            <label>Relative weight<input className={field} name="weight" type="number" required min="0.0001" max="999.9999" step="0.0001" defaultValue="1"/>
+              <span className={muted}>Use 2 to count twice as much as 1 within the same category.</span></label>
+          <label>Maximum mark<input className={field} name="max_score" type="number" required min="0.01" step="0.01" defaultValue="100"/></label>
+          <Button disabled={busy}>Create assessment</Button>
+        </form>
+      </> },
+    ]}/>
   </>
 }
 

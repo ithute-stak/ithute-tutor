@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { ComposePractice, LessonSearch, Practice } from "@/components/practice"
 import { Plans } from "@/components/family-hub"
 import { failure } from "@/components/school-services"
@@ -81,39 +82,42 @@ export default function TutorDashboardPage() {
     {workspace && (portal?.portal==="teacher" || workspace.is_platform_admin || ["school_admin","principal","vice_principal"].includes(workspace.role)) &&
       <ComposePractice key={workspace.school.id} id={workspace.school.id}/>}
     {portal?.portal === "student" && tutor && workspace && <>
-      <LessonSearch key={workspace.school.id} id={workspace.school.id}/>
-      <Plans plans={portal.study_plans}/>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card><CardHeader className="pb-2"><CardDescription>Weak topics</CardDescription><CardTitle className="text-3xl">{tutor.weak_topics.length}</CardTitle></CardHeader></Card>
-        <Card><CardHeader className="pb-2"><CardDescription>Current assignments</CardDescription><CardTitle className="text-3xl">{tutor.assignments.length}</CardTitle></CardHeader></Card>
-        <Card><CardHeader className="pb-2"><CardDescription>Mastery topics</CardDescription><CardTitle className="text-3xl">{tutor.mastery.length}</CardTitle></CardHeader></Card>
-        <Card><CardHeader className="pb-2"><CardDescription>Active study plans</CardDescription><CardTitle className="text-3xl">{portal.study_plans.length}</CardTitle></CardHeader></Card>
-      </div>
-
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <Card>
-          <CardHeader><CardTitle className="flex items-center gap-2"><Target className="h-5 w-5" />Mastery map</CardTitle><CardDescription>Lowest mastery appears first so revision focuses on the biggest learning gaps.</CardDescription></CardHeader>
-          <CardContent className="space-y-4">
-            {tutor.mastery.length === 0 ? <div className="py-8 text-center text-sm text-muted-foreground">No mastery evidence yet. Complete marked work or online quizzes to build the learner profile.</div> : tutor.mastery.slice(0, 16).map((item) => {
-              const score = masteryNumber(item.mastery_score)
-              return <div key={item.id} className="space-y-1.5"><div className="flex justify-between gap-3 text-sm"><span className="font-medium">{item.topic_key}</span><span>{score.toFixed(0)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-foreground" style={{ width: `${score}%` }} /></div></div>
-            })}
-          </CardContent>
-        </Card>
-
-        <div className="space-y-4">
+      <TaskViews label="Tutor tasks" tasks={[
+              { label: "Overview", icon: "overview", content: <>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <Card><CardHeader className="pb-2"><CardDescription>Weak topics</CardDescription><CardTitle className="text-3xl">{tutor.weak_topics.length}</CardTitle></CardHeader></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Current assignments</CardDescription><CardTitle className="text-3xl">{tutor.assignments.length}</CardTitle></CardHeader></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Mastery topics</CardDescription><CardTitle className="text-3xl">{tutor.mastery.length}</CardTitle></CardHeader></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Active study plans</CardDescription><CardTitle className="text-3xl">{portal.study_plans.length}</CardTitle></CardHeader></Card>
+          </div>
           <Card><CardHeader><CardTitle className="flex items-center gap-2"><Brain className="h-5 w-5" />What should I do next?</CardTitle></CardHeader><CardContent className="space-y-3">{tutor.recommended_modes.map((item) => <div key={item.mode} className="rounded-lg border p-3"><div className="font-medium capitalize">{item.mode}</div><div className="mt-1 text-xs text-muted-foreground">{item.reason}</div></div>)}<div className="grid grid-cols-2 gap-2"><Button disabled={saving} onClick={() => void buildPlan()}>Make plan</Button><Button disabled={saving} variant="outline" onClick={() => void startPractice()}>Practice</Button></div></CardContent></Card>
+        </> },
+        { label: "Find lessons", icon: "list", content: <LessonSearch key={workspace.school.id} id={workspace.school.id}/> },
+              { label: "Study plans", icon: "calendar", available: Boolean(portal.study_plans?.length), content: <Plans plans={portal.study_plans}/> },
+        { label: "Mastery", icon: "review", content: <>
+          <Card>
+            <CardHeader><CardTitle className="flex items-center gap-2"><Target className="h-5 w-5" />Mastery map</CardTitle><CardDescription>Lowest mastery appears first so revision focuses on the biggest learning gaps.</CardDescription></CardHeader>
+            <CardContent className="space-y-4">
+              {tutor.mastery.length === 0 ? <div className="py-8 text-center text-sm text-muted-foreground">No mastery evidence yet. Complete marked work or online quizzes to build the learner profile.</div> : tutor.mastery.slice(0, 16).map((item) => {
+                const score = masteryNumber(item.mastery_score)
+                return <div key={item.id} className="space-y-1.5"><div className="flex justify-between gap-3 text-sm"><span className="font-medium">{item.topic_key}</span><span>{score.toFixed(0)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-foreground" style={{ width: `${score}%` }} /></div></div>
+              })}
+            </CardContent>
+          </Card>
+        </> },
+        { label: "Assignments", icon: "document", content: <>
           <Card><CardHeader><CardTitle className="text-base">Current assignments</CardTitle></CardHeader><CardContent className="space-y-2">{tutor.assignments.slice(0, 6).map((item) => <div key={item.id} className="rounded-lg border p-3 text-sm"><div className="font-medium">{item.title}</div><div className="mt-1 text-xs text-muted-foreground">{item.due_at ? `Due ${new Date(item.due_at).toLocaleString()}` : "No due date"}</div></div>)}{tutor.assignments.length === 0 && <div className="text-sm text-muted-foreground">No published assignments.</div>}</CardContent></Card>
-        </div>
-      </div>
-
-      {practice.length>0 && <Card>
-        <CardHeader><CardTitle className="flex items-center gap-2"><BookOpenCheck/>Tutor practice</CardTitle>
-          <CardDescription>Practise each question once per school day. Weaker topics come first.</CardDescription></CardHeader>
-        <CardContent className="space-y-3">{practice.map(q=>
-          <Practice key={q.id} q={q} id={workspace.school.id}
-            refresh={()=>{void getMyTutor().then(setTutor).catch(e=>setError(failure(e)))}}/>)}</CardContent>
-      </Card>}
+        </> },
+        { label: "Practice", icon: "list", available: Boolean(practice.length), content: <>
+          {practice.length>0 && <Card>
+            <CardHeader><CardTitle className="flex items-center gap-2"><BookOpenCheck/>Tutor practice</CardTitle>
+              <CardDescription>Practise each question once per school day. Weaker topics come first.</CardDescription></CardHeader>
+            <CardContent className="space-y-3">{practice.map(q=>
+              <Practice key={q.id} q={q} id={workspace.school.id}
+                refresh={()=>{void getMyTutor().then(setTutor).catch(e=>setError(failure(e)))}}/>)}</CardContent>
+          </Card>}
+        </> },
+      ]}/>
     </>}
 
     {portal?.portal === "parent" && <Card><CardHeader><CardTitle className="flex items-center gap-2"><Users className="h-5 w-5" />Parent portal</CardTitle><CardDescription>See current schoolwork, results and learning progress for linked children.</CardDescription></CardHeader><CardContent className="grid gap-4 lg:grid-cols-2">{portal.children.map((child) => <div key={child.student_id} className="rounded-xl border p-4"><div className="font-semibold">Learner {child.student_id.slice(0, 8)}</div><div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs"><div className="rounded-lg bg-muted p-2"><div className="text-lg font-bold">{child.assignments.length}</div>Assignments</div><div className="rounded-lg bg-muted p-2"><div className="text-lg font-bold">{child.results.length}</div>Results</div><div className="rounded-lg bg-muted p-2"><div className="text-lg font-bold">{child.mastery.length}</div>Topics</div></div></div>)}</CardContent></Card>}

@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 import {Button} from "./ui/button"
 import {SchoolDownload} from "./school-download"
@@ -76,40 +77,51 @@ export function ReportDesign({school,name}:{school:string,name:string}){
   }
   return <fieldset disabled={busy} className={panel}>
     <h2 className="text-xl font-semibold">Report design and publication</h2>
-    <div className="rounded-xl border-b-8 p-6" style={{background:style.primary,borderColor:style.accent}}>
-      <strong className="inline-block rounded bg-white p-2 text-slate-900">{name}</strong>
-    </div>
-    <Artwork label="School logo" value={style.logo} change={logo=>change({logo})}/>
-    <div className="flex flex-wrap gap-6">{(["primary","accent"] as const).map(k=>
-      <label key={k} className="flex items-center gap-2 capitalize">{k} colour
-        <input type="color" value={style[k]} onChange={e=>change({[k]:e.target.value})}/>{style[k]}
-      </label>)}</div>
-    <label className="flex gap-2"><input type="checkbox" checked={style.attendance}
-      onChange={e=>change({attendance:e.target.checked})}/>Show term attendance totals</label>
-    <label className="flex gap-2"><input type="checkbox" checked={style.position}
-      onChange={e=>change({position:e.target.checked})}/>Show class position</label>
-    <p className={muted}>Positions use published term averages for learners with complete subject results. Equal averages share a place.</p>
-    <div className="space-y-2 rounded-lg bg-muted p-4">
-      <label className="flex gap-2 font-semibold"><input type="checkbox" checked={style.reviewed}
-        onChange={e=>change({reviewed:e.target.checked,automatic:e.target.checked&&style.automatic})}/>Require reviewed publication</label>
-      <p>When enabled, families can only download reports published by a manager, including for earlier terms. Marks remain visible separately. When off, families receive automatically generated reports without private comments or artwork.</p>
-    </div>
-    <p className={muted}>Upload PNG or JPEG files up to 800 KB and four megapixels. Set grade layouts in School rules. Preview individual reports in Results.</p>
-    <div className="space-y-3 rounded-lg border p-4">
-      <label className="flex gap-2 font-semibold"><input type="checkbox" checked={style.automatic} disabled={!style.reviewed}
-        onChange={e=>change({automatic:e.target.checked})}/>Automatic email reminders</label>
-      {!style.reviewed&&<p className={muted}>Enable reviewed publication to schedule reminders.</p>}
-      <p className={muted}>Applies to newly published reports for linked, activated parents. Opening, downloading or confirming the report stops reminders. Turning this off ends existing schedules.</p>
-      <div className="grid gap-3 md:grid-cols-3">
-        {schedule.map(([key,label,max])=><label key={key}>{label}
-          <input type="number" className={field} min={1} max={max} step={1} value={style[key]||""}
-            onChange={e=>change({[key]:Number(e.target.value)})}/>
-          <span className={muted}>1–{max}</span></label>)}
-      </div>
-      {invalid?<p role="alert">Enter whole numbers within the ranges shown.</p>:style.automatic&&
-        <p>First reminder after {style.first_days} day(s), then every {style.interval_days} day(s), up to {style.max_reminders} attempts per parent and report.</p>}
-      <p className={muted}>The first delay starts at publication or when the original email is accepted, whichever is later. Failed automatic attempts count toward the limit. Manual reminders restart the interval without using an automatic attempt.</p>
-    </div>
+    <TaskViews label="Report settings" tasks={[
+      { label: "Branding", icon: "overview", content: <>
+        <div className="rounded-xl border-b-8 p-6" style={{background:style.primary,borderColor:style.accent}}>
+          <strong className="inline-block rounded bg-white p-2 text-slate-900">{name}</strong>
+        </div>
+        <Artwork label="School logo" value={style.logo} change={logo=>change({logo})}/>
+        <div className="flex flex-wrap gap-6">{(["primary","accent"] as const).map(k=>
+          <label key={k} className="flex items-center gap-2 capitalize">{k} colour
+            <input type="color" value={style[k]} onChange={e=>change({[k]:e.target.value})}/>{style[k]}
+          </label>)}</div>
+        <p className={muted}>Upload PNG or JPEG files up to 800 KB and four megapixels. Set grade layouts in School rules. Preview individual reports in Results.</p>
+      </> },
+      { label: "Report details", icon: "document", content: <>
+        <label className="flex gap-2"><input type="checkbox" checked={style.attendance}
+          onChange={e=>change({attendance:e.target.checked})}/>Show term attendance totals</label>
+        <label className="flex gap-2"><input type="checkbox" checked={style.position}
+          onChange={e=>change({position:e.target.checked})}/>Show class position</label>
+        <p className={muted}>Positions use published term averages for learners with complete subject results. Equal averages share a place.</p>
+      </> },
+      { label: "Publication", icon: "review", content: <>
+        <div className="space-y-2 rounded-lg bg-muted p-4">
+          <label className="flex gap-2 font-semibold"><input type="checkbox" checked={style.reviewed}
+            onChange={e=>change({reviewed:e.target.checked,automatic:e.target.checked&&style.automatic})}/>Require reviewed publication</label>
+          <p>When enabled, families can only download reports published by a manager, including for earlier terms. Marks remain visible separately. When off, families receive automatically generated reports without private comments or artwork.</p>
+        </div>
+      </> },
+      { label: "Reminders", icon: "calendar", content: <>
+        <div className="space-y-3 rounded-lg border p-4">
+          <label className="flex gap-2 font-semibold"><input type="checkbox" checked={style.automatic} disabled={!style.reviewed}
+            onChange={e=>change({automatic:e.target.checked})}/>Automatic email reminders</label>
+          {!style.reviewed&&<p className={muted}>Enable reviewed publication to schedule reminders.</p>}
+          <p className={muted}>Applies to newly published reports for linked, activated parents. Opening, downloading or confirming the report stops reminders. Turning this off ends existing schedules.</p>
+          <div className="grid gap-3 md:grid-cols-3">
+            {schedule.map(([key,label,max])=><label key={key}>{label}
+              <input type="number" className={field} min={1} max={max} step={1} value={style[key]||""}
+                onChange={e=>change({[key]:Number(e.target.value)})}/>
+              <span className={muted}>1–{max}</span></label>)}
+          </div>
+          {invalid?<p role="alert">Enter whole numbers within the ranges shown.</p>:style.automatic&&
+            <p>First reminder after {style.first_days} day(s), then every {style.interval_days} day(s), up to {style.max_reminders} attempts per parent and report.</p>}
+          <p className={muted}>The first delay starts at publication or when the original email is accepted, whichever is later. Failed automatic attempts count toward the limit. Manual reminders restart the interval without using an automatic attempt.</p>
+        </div>
+      </> },
+    ]}/>
+    {invalid&&<p role="alert">Check the schedule under Reminders before saving.</p>}
     <Button disabled={invalid} onClick={save}>Save report settings</Button>
     <p role="status">{message}</p>
   </fieldset>

@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useEffect,useRef,useState} from "react"
 import type {AcademicTerm} from "@/api/academic"
 import {Button} from "@/components/ui/button"
@@ -96,27 +97,33 @@ export function ClassReports({school,terms}:{school:string;terms:AcademicTerm[]}
       <label>Report term<select className={field} value={term} onChange={e=>{reset();setTerm(e.target.value)}}>
         <option value="">Choose term</option>{terms.map(t=><option key={t.id} value={t.id}>{t.name} · {t.start_date}</option>)}</select></label>
     </fieldset>
-    {room&&term&&<PublishedReports school={school} path={path} key={path+":"+revision}
-      title={[rooms.find(r=>r.id===room)?.name,terms.find(t=>t.id===term)?.name,terms.find(t=>t.id===term)?.start_date].join("-")}/>}
-    <Button disabled={!room||!term||busy} onClick={generate}>Generate class previews</Button>
-    <p role="status">{status}</p>
-    {!!rows.length&&<>
-      <div className="grid gap-4 lg:grid-cols-[minmax(16rem,2fr)_3fr]">
-        <div className="max-h-[60vh] overflow-auto">
-          <button className="underline" disabled={busy} onClick={()=>setRows(rows.map(r=>({...r,selected:!chosen.length&&!!r.url&&!r.unchanged&&!r.published})))}>{chosen.length?"Clear selection":"Select all changed"}</button>
-          {rows.map(r=><div key={r.id} className={"space-y-1 border-b p-3 "+(active===r.id?"bg-muted":"")}>
-            <div className="flex gap-3"><input type="checkbox" aria-label={"Include "+r.name} disabled={busy||!r.url||r.unchanged||r.published} checked={!!r.selected} onChange={e=>update(r.id,{selected:e.target.checked})}/>
-              <button className="text-left font-semibold underline" disabled={!r.url} onClick={()=>setActive(r.id)}>{r.name} · {r.number}</button></div>
-            <p>{r.error||(r.published?"Published":r.unchanged?"Unchanged":r.url?r.recipients?r.recipients+" recipients":"Portal only · no activated guardian":"Pending")}</p>
-            {Object.entries(r.delivery).map(([key,n])=><span key={key} className="mr-2 text-xs">{n} {key==="link"?"portal link sent":key}</span>)}
-          </div>)}
-        </div>
-        {current?.url&&<div><a className="underline" href={current.url} target="_blank" rel="noreferrer">Open PDF · {current.name}</a>
-          <iframe title="Class report preview" src={current.url} className="mt-2 h-[55vh] w-full rounded-lg border"/></div>}
-      </div>
-      <p>{chosen.length} selected · {emails} emails · {missing} portal only</p>
-      <Button disabled={busy||!chosen.length} onClick={publish}>Publish and email reports</Button>
-    </>}
+    <TaskViews key={path} label="Class report tasks" tasks={[
+      { label: "Preview and publish", icon: "review", content: <>
+        <Button disabled={!room||!term||busy} onClick={generate}>Generate class previews</Button>
+        <p role="status">{status}</p>
+        {!!rows.length&&<>
+          <div className="grid gap-4 lg:grid-cols-[minmax(16rem,2fr)_3fr]">
+            <div className="max-h-[60vh] overflow-auto">
+              <button className="underline" disabled={busy} onClick={()=>setRows(rows.map(r=>({...r,selected:!chosen.length&&!!r.url&&!r.unchanged&&!r.published})))}>{chosen.length?"Clear selection":"Select all changed"}</button>
+              {rows.map(r=><div key={r.id} className={"space-y-1 border-b p-3 "+(active===r.id?"bg-muted":"")}>
+                <div className="flex gap-3"><input type="checkbox" aria-label={"Include "+r.name} disabled={busy||!r.url||r.unchanged||r.published} checked={!!r.selected} onChange={e=>update(r.id,{selected:e.target.checked})}/>
+                  <button className="text-left font-semibold underline" disabled={!r.url} onClick={()=>setActive(r.id)}>{r.name} · {r.number}</button></div>
+                <p>{r.error||(r.published?"Published":r.unchanged?"Unchanged":r.url?r.recipients?r.recipients+" recipients":"Portal only · no activated guardian":"Pending")}</p>
+                {Object.entries(r.delivery).map(([key,n])=><span key={key} className="mr-2 text-xs">{n} {key==="link"?"portal link sent":key}</span>)}
+              </div>)}
+            </div>
+            {current?.url&&<div><a className="underline" href={current.url} target="_blank" rel="noreferrer">Open PDF · {current.name}</a>
+              <iframe title="Class report preview" src={current.url} className="mt-2 h-[55vh] w-full rounded-lg border"/></div>}
+          </div>
+          <p>{chosen.length} selected · {emails} emails · {missing} portal only</p>
+          <Button disabled={busy||!chosen.length} onClick={publish}>Publish and email reports</Button>
+        </>}
+      </> },
+      { label: "Published reports", icon: "document", available: Boolean(room && term), content: <>
+        {room&&term&&<PublishedReports school={school} path={path} key={path+":"+revision}
+          title={[rooms.find(r=>r.id===room)?.name,terms.find(t=>t.id===term)?.name,terms.find(t=>t.id===term)?.start_date].join("-")}/>}
+      </> },
+    ]}/>
   </section>
 }
 
@@ -184,29 +191,37 @@ function PublishedReports({school,path,title}:{school:string;path:string;title:s
     </div>
     {data&&<>
       <p>{data.count} of {data.total} learners have a published copy. Drafts are excluded.</p>
-      <div className="flex flex-wrap gap-2">
-        <Button disabled={busy||!data.count} onClick={()=>download("pdf")}>Download class PDF</Button>
-        <Button variant="outline" disabled={busy||!data.count} onClick={()=>download("print")}>Print class reports</Button>
-        <Button variant="outline" disabled={busy||!data.count} onClick={()=>download("zip")}>Download individual PDFs (ZIP)</Button>
-      </div>
-      {printUrl&&<div className="space-y-2">
-        <iframe ref={frame} src={printUrl} title="Published class PDF" className="h-[60vh] w-full rounded border"/>
-        <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={()=>{try{frame.current?.contentWindow?.print()}catch{notify("Open the PDF and use your browser’s Print command.")}}}>Print PDF</Button>
-          <a className="underline" href={printUrl} target="_blank" rel="noreferrer">Open PDF in browser</a>
-          <Button variant="outline" onClick={()=>display("")}>Close print preview</Button>
-        </div>
-      </div>}
-      {data.activity&&<ActivityList items={data.activity} busy={busy} send={keys=>refresh(keys,true)}/>}
-      {!!data.failed&&<div className="space-y-2 border-t pt-3">
-        <strong>Failed deliveries · {data.failed}</strong>
-        {data.retries.map(f=><div key={f.key} className="flex flex-wrap items-center justify-between gap-2">
-          <p className="break-all">{f.learner} · {f.number} · {f.address}</p>
-          <Button variant="outline" size="sm" disabled={busy} onClick={()=>refresh([f.key])}>Retry email</Button>
-        </div>)}
-        {data.failed>data.retries.length&&<p>Some recipients are no longer eligible. Check their guardian links and account details.</p>}
-        {data.retries.length>1&&<Button disabled={busy} onClick={()=>refresh(data.retries.map(f=>f.key))}>Retry all eligible failures</Button>}
-      </div>}
+      <TaskViews label="Published report tasks" tasks={[
+        { label: "Downloads and printing", icon: "document", content: <>
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={busy||!data.count} onClick={()=>download("pdf")}>Download class PDF</Button>
+            <Button variant="outline" disabled={busy||!data.count} onClick={()=>download("print")}>Print class reports</Button>
+            <Button variant="outline" disabled={busy||!data.count} onClick={()=>download("zip")}>Download individual PDFs (ZIP)</Button>
+          </div>
+          {printUrl&&<div className="space-y-2">
+            <iframe ref={frame} src={printUrl} title="Published class PDF" className="h-[60vh] w-full rounded border"/>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button onClick={()=>{try{frame.current?.contentWindow?.print()}catch{notify("Open the PDF and use your browser’s Print command.")}}}>Print PDF</Button>
+              <a className="underline" href={printUrl} target="_blank" rel="noreferrer">Open PDF in browser</a>
+              <Button variant="outline" onClick={()=>display("")}>Close print preview</Button>
+            </div>
+          </div>}
+        </> },
+        { label: "Parent activity", icon: "people", available: Boolean(data.activity), content: <>
+          {data.activity&&<ActivityList items={data.activity} busy={busy} send={keys=>refresh(keys,true)}/>}
+        </> },
+        { label: "Failed emails", icon: "review", available: Boolean(data.failed), content: <>
+          {!!data.failed&&<div className="space-y-2 border-t pt-3">
+            <strong>Failed deliveries · {data.failed}</strong>
+            {data.retries.map(f=><div key={f.key} className="flex flex-wrap items-center justify-between gap-2">
+              <p className="break-all">{f.learner} · {f.number} · {f.address}</p>
+              <Button variant="outline" size="sm" disabled={busy} onClick={()=>refresh([f.key])}>Retry email</Button>
+            </div>)}
+            {data.failed>data.retries.length&&<p>Some recipients are no longer eligible. Check their guardian links and account details.</p>}
+            {data.retries.length>1&&<Button disabled={busy} onClick={()=>refresh(data.retries.map(f=>f.key))}>Retry all eligible failures</Button>}
+          </div>}
+        </> },
+      ]}/>
     </>}
     <p role="status">{busy?"Preparing…":message}</p>
   </div>

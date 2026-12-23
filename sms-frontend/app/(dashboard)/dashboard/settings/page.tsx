@@ -80,7 +80,7 @@ function Workspace({id,name,manage,finance}:{id:string,name:string,manage:boolea
         </div>}
         <div hidden={active!=="calendar"}><CalendarSettings/></div>
         {manage && <div hidden={active!=="rules"}><SchoolRules school={id} name={name}/></div>}
-        {manage && active==="reports" && <ReportDesign school={id} name={name}/> }
+        {manage && <div hidden={active!=="reports"}><ReportDesign school={id} name={name}/></div>}
         {active==="fees" && <FeeSettings school={id}/>}
     </main>
 }

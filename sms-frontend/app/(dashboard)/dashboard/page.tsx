@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import { useEffect, useState } from "react"
 import { Schedule, Notices, Plans, type Slot, type Notice } from "@/components/family-hub"
 import type { StudyPlan } from "@/api/tutor"
@@ -7,7 +8,7 @@ import { registrationLabel } from "@/components/registration-review"
 import { SchoolDownload } from "@/components/school-download"
 import Link from "next/link"
 import { Campus } from "@/app/(auth)/login/_components/login_left"
-import { CalendarDays, ChartNoAxesCombined, UserRoundPlus, ChevronDown, Wallet, Settings2, Users, GraduationCap, Presentation, BookOpen, ClipboardCheck, ArrowUpRight, CheckCircle2, Circle, RefreshCw } from "lucide-react"
+import { CalendarDays, ChartNoAxesCombined, UserRoundPlus, Wallet, Settings2, Users, GraduationCap, Presentation, BookOpen, ClipboardCheck, ArrowUpRight, CheckCircle2, Circle, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 import api from "@/lib/axios-setup"
@@ -144,51 +145,61 @@ export default function Page() {
         onClick={()=>{setFailed(false);refresh(n=>n+1);void refreshWorkspace()}}><RefreshCw/></Button>
     </header>
     {failed ? <p role="alert">Could not load this workspace. Check your access and refresh.</p> : !portal ? <p role="status">Loading school records…</p> : null}
-    {portal?.portal === "management" && <>
-      <Metrics items={[["Enrolled students", portal.active_students, GraduationCap], ["Teachers", portal.teachers, Presentation],
-        ["Classes", portal.classes, BookOpen], ["Awaiting marking", portal.pending_submissions, ClipboardCheck]]}/>
-      {admin && <div className="dashboard-actions flex flex-wrap items-center gap-2">
-        <StudentRegisterDialog/><TeacherRegisterDialog/><ClassRegisterDialog/>{is_platform_admin ?
-        <Button variant="outline" asChild><Link href="/onboarding/school">Add school</Link></Button> :
-        <Button variant="outline" asChild><Link href="/dashboard/school-profile">School registration</Link></Button>}</div>}
-      {admin && <div className="grid gap-5 xl:grid-cols-[1.35fr_1fr]">
-        <QuickActions/><Setup overview={portal} profile={!!school.address && !!(school.phone || school.email)}/>
-      </div>}
-    </>}
-    {portal?.portal === "teacher" && <Metrics items={[["Teaching assignments", portal.teaching_assignments.length, BookOpen],
-      ["Recent work awaiting marking", portal.pending_marking.length, ClipboardCheck]]}/>}
-    {portal?.portal === "teacher" && <Schedule items={portal.schedule}/>}
-    {portal?.portal === "student" && <Learning learner={portal}/>}
-    {portal?.portal === "parent" && portal.scheduled?.map(item=><article key={item.student_id} className="space-y-2 rounded-xl border bg-card p-5">
-      <h2 className="text-lg font-semibold">{item.name}</h2>
-      <p>Place reserved for {item.year}. Enrolment starts on {item.start}.</p>
-    </article>)}
-    {portal?.portal === "parent" && (portal.children.length ? portal.children.map(child => <Learning key={child.student_id} learner={child}/>) :
-      portal.scheduled?.length ? null : <p>No enrolled learners are linked to your account at this school.</p>)}
-    {portal?.portal === "staff" && <p>Choose a school service from the navigation menu.</p>}
-    <details open={!admin} className="tutor-panel group rounded-2xl border">
-      <summary className="flex items-center justify-between p-5 font-semibold">School services<ChevronDown className="size-5 group-open:rotate-180"/></summary>
-      <div className="flex flex-wrap gap-3 px-5 pb-5">
-      {admin && <Button asChild><Link href="/dashboard/setup">Configure school</Link></Button>}
-      {(admin || ["principal","vice_principal","registrar","teacher","class_teacher"].includes(role)) && <Button asChild><Link href="/dashboard/students/attendance">Class register</Link></Button>}
-      {admin && <Button variant="outline" asChild><Link href="/dashboard/access">User management</Link></Button>}
-      {(admin||["principal","vice_principal","teacher","class_teacher"].includes(role))&&<>
-        <Button variant="outline" asChild><Link href="/dashboard/timetable">Timetable</Link></Button>
-        <Button variant="outline" asChild><Link href="/dashboard/exams">Assessments</Link></Button>
-        <Button variant="outline" asChild><Link href="/dashboard/results">Results</Link></Button>
-      </>}
-      {portal?.portal === "management" && <Button variant="outline" asChild><Link href="/dashboard/academics">Academic calendar</Link></Button>}
-      {(admin || ["bursar","accountant","cashier","payroll_officer","hr_manager"].includes(role)) && <Button asChild><Link href="/dashboard/payments">Payments</Link></Button>}
-      {portal?.portal!=="parent" && <Button variant="outline" asChild><Link href="/dashboard/learning">Learning centre</Link></Button>}
-      {["student","teacher","management"].includes(portal?.portal??"") && <>
-        <Button variant="outline" asChild><Link href="/dashboard/tutor">Tutor</Link></Button>
-        <Button variant="outline" asChild><Link href="/dashboard/quiz">Online quizzes</Link></Button></>}
-      {admin || ["principal","vice_principal","registrar","librarian","transport_manager","procurement_officer","store_keeper"].includes(role)
-        ? <Button variant="outline" asChild><Link href="/dashboard/operations">School operations</Link></Button> : null}
-      <Button variant="outline" asChild><a href="/research/?view=school">Mobile school</a></Button>
-    </div>
-    </details>
-    {portal && <Notices key={school.id} id={school.id} manage={admin || ["principal","vice_principal"].includes(role)}
-      items={portal.notices} refresh={()=>refresh(n=>n+1)}/>}
+    <TaskViews key={school.id} label="Dashboard tasks" tasks={[
+      { label: "Overview", icon: "overview", content: <>
+        {portal?.portal === "management" && <>
+          <Metrics items={[["Enrolled students", portal.active_students, GraduationCap], ["Teachers", portal.teachers, Presentation],
+            ["Classes", portal.classes, BookOpen], ["Awaiting marking", portal.pending_submissions, ClipboardCheck]]}/>
+          {admin&&<QuickActions/>}
+        </>}
+        {portal?.portal === "teacher" && <Metrics items={[["Teaching assignments", portal.teaching_assignments.length, BookOpen],
+          ["Recent work awaiting marking", portal.pending_marking.length, ClipboardCheck]]}/>}
+        {portal?.portal === "teacher" && <Schedule items={portal.schedule}/>}
+        {portal?.portal === "student" && <Learning learner={portal}/>}
+        {portal?.portal === "parent" && portal.scheduled?.map(item=><article key={item.student_id} className="space-y-2 rounded-xl border bg-card p-5">
+          <h2 className="text-lg font-semibold">{item.name}</h2>
+          <p>Place reserved for {item.year}. Enrolment starts on {item.start}.</p>
+        </article>)}
+        {portal?.portal === "parent" && (portal.children.length ? portal.children.map(child => <Learning key={child.student_id} learner={child}/>) :
+          portal.scheduled?.length ? null : <p>No enrolled learners are linked to your account at this school.</p>)}
+        {portal?.portal === "staff" && <p>Choose a school service from the navigation menu.</p>}
+      </> },
+      { label: "Registration", icon: "add", available: Boolean(admin && portal?.portal==="management"), content: <>
+        {portal?.portal==="management"&&<>
+        {admin && <div className="dashboard-actions flex flex-wrap items-center gap-2">
+          <StudentRegisterDialog/><TeacherRegisterDialog/><ClassRegisterDialog/>{is_platform_admin ?
+          <Button variant="outline" asChild><Link href="/onboarding/school">Add school</Link></Button> :
+          <Button variant="outline" asChild><Link href="/dashboard/school-profile">School registration</Link></Button>}</div>}
+        </>}
+      </> },
+      { label: "Setup", icon: "settings", available: Boolean(admin && portal?.portal==="management"), content: <>
+        {portal?.portal==="management"&&<Setup overview={portal} profile={!!school.address && !!(school.phone || school.email)}/>}
+      </> },
+      { label: "Services", icon: "list", content: <>
+        <div className="flex flex-wrap gap-3 px-5 pb-5">
+          {admin && <Button asChild><Link href="/dashboard/setup">Configure school</Link></Button>}
+          {(admin || ["principal","vice_principal","registrar","teacher","class_teacher"].includes(role)) && <Button asChild><Link href="/dashboard/students/attendance">Class register</Link></Button>}
+          {admin && <Button variant="outline" asChild><Link href="/dashboard/access">User management</Link></Button>}
+          {(admin||["principal","vice_principal","teacher","class_teacher"].includes(role))&&<>
+            <Button variant="outline" asChild><Link href="/dashboard/timetable">Timetable</Link></Button>
+            <Button variant="outline" asChild><Link href="/dashboard/exams">Assessments</Link></Button>
+            <Button variant="outline" asChild><Link href="/dashboard/results">Results</Link></Button>
+          </>}
+          {portal?.portal === "management" && <Button variant="outline" asChild><Link href="/dashboard/academics">Academic calendar</Link></Button>}
+          {(admin || ["bursar","accountant","cashier","payroll_officer","hr_manager"].includes(role)) && <Button asChild><Link href="/dashboard/payments">Payments</Link></Button>}
+          {portal?.portal!=="parent" && <Button variant="outline" asChild><Link href="/dashboard/learning">Learning centre</Link></Button>}
+          {["student","teacher","management"].includes(portal?.portal??"") && <>
+            <Button variant="outline" asChild><Link href="/dashboard/tutor">Tutor</Link></Button>
+            <Button variant="outline" asChild><Link href="/dashboard/quiz">Online quizzes</Link></Button></>}
+          {admin || ["principal","vice_principal","registrar","librarian","transport_manager","procurement_officer","store_keeper"].includes(role)
+            ? <Button variant="outline" asChild><Link href="/dashboard/operations">School operations</Link></Button> : null}
+          <Button variant="outline" asChild><a href="/research/?view=school">Mobile school</a></Button>
+        </div>
+      </> },
+      { label: "Notices", icon: "document", available: Boolean(portal && (admin || ["principal","vice_principal"].includes(role)||portal.notices?.length)), content: <>
+        {portal && <Notices key={school.id} id={school.id} manage={admin || ["principal","vice_principal"].includes(role)}
+          items={portal.notices} refresh={()=>refresh(n=>n+1)}/>}
+      </> },
+    ]}/>
   </main>
 }

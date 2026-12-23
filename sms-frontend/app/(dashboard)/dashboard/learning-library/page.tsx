@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import * as React from "react"
 import { BookOpen, CheckCircle2, ExternalLink, Loader2, Plus, School, ShieldCheck } from "lucide-react"
 
@@ -209,29 +210,32 @@ export default function LearningLibraryPage() {
       )}
 
       {view === "school" && (
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-          <div className="space-y-4">
-            {mine.length === 0 ? <Card><CardContent className="p-8 text-center text-sm text-muted-foreground">This school has not created learning material yet.</CardContent></Card> : <div className="grid gap-4 lg:grid-cols-2">{mine.map((item) => <MaterialCard key={item.id} material={item} actions={<>{item.visibility === "public" && ["draft", "rejected"].includes(item.moderation_status) && canAuthor && <Button size="sm" disabled={saving} onClick={() => void runAction(() => submitLearningMaterial(item.id))}><ShieldCheck className="mr-2 h-4 w-4" />Submit for approval</Button>}{item.moderation_status !== "archived" && canAuthor && <Button size="sm" variant="outline" disabled={saving} onClick={() => void runAction(() => archiveLearningMaterial(item.id))}>Archive</Button>}</>} />)}</div>}
-          </div>
-
-          {canAuthor && <Card>
-            <CardHeader><CardTitle>Publish learning material</CardTitle><CardDescription>Create school-only material or submit it to the shared Tutor library.</CardDescription></CardHeader>
-            <CardContent><form className="space-y-4" onSubmit={createMaterial}>
-              <div className="grid gap-1.5"><Label>Title</Label><Input value={form.title} onChange={(e) => setForm((v) => ({ ...v, title: e.target.value }))} required /></div>
-              <div className="grid gap-1.5"><Label>Description</Label><Input value={form.description} onChange={(e) => setForm((v) => ({ ...v, description: e.target.value }))} /></div>
-              <div className="grid gap-1.5"><Label>Material type</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.content_type} onChange={(e) => setForm((v) => ({ ...v, content_type: e.target.value as LearningMaterial["content_type"] }))}>{["note", "document", "link", "video", "worksheet", "lesson", "other"].map((type) => <option key={type} value={type}>{type}</option>)}</select></div>
-              <div className="grid gap-1.5"><Label>Learning content</Label><textarea className="min-h-28 rounded-md border bg-transparent p-3 text-sm" value={form.body} onChange={(e) => setForm((v) => ({ ...v, body: e.target.value }))} placeholder="Write the lesson, notes, instructions or summary here…" /></div>
-              <div className="grid gap-1.5"><Label>Resource URL (optional)</Label><Input type="url" value={form.resource_url} onChange={(e) => setForm((v) => ({ ...v, resource_url: e.target.value }))} placeholder="https://…" /></div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="grid gap-1.5"><Label>Grade</Label><select className="h-9 rounded-md border bg-transparent px-2 text-sm" value={form.grade_id} onChange={(e) => setForm((v) => ({ ...v, grade_id: e.target.value }))}><option value="">All</option>{catalog?.grades.map((grade) => <option key={grade.id} value={grade.id}>{grade.name}</option>)}</select></div>
-                <div className="grid gap-1.5"><Label>Subject</Label><select className="h-9 rounded-md border bg-transparent px-2 text-sm" value={form.subject_id} onChange={(e) => setForm((v) => ({ ...v, subject_id: e.target.value }))}><option value="">General</option>{catalog?.subjects.map((subject) => <option key={subject.id} value={subject.id}>{subject.name}</option>)}</select></div>
-              </div>
-              <div className="grid gap-1.5"><Label>Visibility</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.visibility} onChange={(e) => setForm((v) => ({ ...v, visibility: e.target.value as "school" | "public" }))}><option value="school">My school only</option><option value="public">Public after approval</option></select></div>
-              {form.visibility === "public" && <div className="grid gap-1.5"><Label>Peer schools required for approval</Label><Input type="number" min={1} max={20} value={form.peer_approval_threshold} onChange={(e) => setForm((v) => ({ ...v, peer_approval_threshold: Number(e.target.value) }))} /></div>}
-              <Button className="w-full" type="submit" disabled={saving}><Plus className="mr-2 h-4 w-4" />Create material</Button>
-            </form></CardContent>
-          </Card>}
-        </div>
+        <TaskViews label="School materials" tasks={[
+          { label: "My materials", icon: "list", content: <>
+            <div className="space-y-4">
+              {mine.length === 0 ? <Card><CardContent className="p-8 text-center text-sm text-muted-foreground">This school has not created learning material yet.</CardContent></Card> : <div className="grid gap-4 lg:grid-cols-2">{mine.map((item) => <MaterialCard key={item.id} material={item} actions={<>{item.visibility === "public" && ["draft", "rejected"].includes(item.moderation_status) && canAuthor && <Button size="sm" disabled={saving} onClick={() => void runAction(() => submitLearningMaterial(item.id))}><ShieldCheck className="mr-2 h-4 w-4" />Submit for approval</Button>}{item.moderation_status !== "archived" && canAuthor && <Button size="sm" variant="outline" disabled={saving} onClick={() => void runAction(() => archiveLearningMaterial(item.id))}>Archive</Button>}</>} />)}</div>}
+            </div>
+          </> },
+          { label: "Publish material", icon: "add", available: Boolean(canAuthor), content: <>
+            {canAuthor && <Card>
+              <CardHeader><CardTitle>Publish learning material</CardTitle><CardDescription>Create school-only material or submit it to the shared Tutor library.</CardDescription></CardHeader>
+              <CardContent><form className="space-y-4" onSubmit={createMaterial}>
+                <div className="grid gap-1.5"><Label>Title</Label><Input value={form.title} onChange={(e) => setForm((v) => ({ ...v, title: e.target.value }))} required /></div>
+                <div className="grid gap-1.5"><Label>Description</Label><Input value={form.description} onChange={(e) => setForm((v) => ({ ...v, description: e.target.value }))} /></div>
+                <div className="grid gap-1.5"><Label>Material type</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.content_type} onChange={(e) => setForm((v) => ({ ...v, content_type: e.target.value as LearningMaterial["content_type"] }))}>{["note", "document", "link", "video", "worksheet", "lesson", "other"].map((type) => <option key={type} value={type}>{type}</option>)}</select></div>
+                <div className="grid gap-1.5"><Label>Learning content</Label><textarea className="min-h-28 rounded-md border bg-transparent p-3 text-sm" value={form.body} onChange={(e) => setForm((v) => ({ ...v, body: e.target.value }))} placeholder="Write the lesson, notes, instructions or summary here…" /></div>
+                <div className="grid gap-1.5"><Label>Resource URL (optional)</Label><Input type="url" value={form.resource_url} onChange={(e) => setForm((v) => ({ ...v, resource_url: e.target.value }))} placeholder="https://…" /></div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-1.5"><Label>Grade</Label><select className="h-9 rounded-md border bg-transparent px-2 text-sm" value={form.grade_id} onChange={(e) => setForm((v) => ({ ...v, grade_id: e.target.value }))}><option value="">All</option>{catalog?.grades.map((grade) => <option key={grade.id} value={grade.id}>{grade.name}</option>)}</select></div>
+                  <div className="grid gap-1.5"><Label>Subject</Label><select className="h-9 rounded-md border bg-transparent px-2 text-sm" value={form.subject_id} onChange={(e) => setForm((v) => ({ ...v, subject_id: e.target.value }))}><option value="">General</option>{catalog?.subjects.map((subject) => <option key={subject.id} value={subject.id}>{subject.name}</option>)}</select></div>
+                </div>
+                <div className="grid gap-1.5"><Label>Visibility</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.visibility} onChange={(e) => setForm((v) => ({ ...v, visibility: e.target.value as "school" | "public" }))}><option value="school">My school only</option><option value="public">Public after approval</option></select></div>
+                {form.visibility === "public" && <div className="grid gap-1.5"><Label>Peer schools required for approval</Label><Input type="number" min={1} max={20} value={form.peer_approval_threshold} onChange={(e) => setForm((v) => ({ ...v, peer_approval_threshold: Number(e.target.value) }))} /></div>}
+                <Button className="w-full" type="submit" disabled={saving}><Plus className="mr-2 h-4 w-4" />Create material</Button>
+              </form></CardContent>
+            </Card>}
+          </> },
+        ]}/>
       )}
 
       {view === "review" && canReview && (

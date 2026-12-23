@@ -51,7 +51,7 @@ export function invalidRules(r:AcademicRules,catalog:Catalog){
 
 const section="space-y-3 rounded-2xl border bg-card p-5 text-sm min-w-0"
 const hint="text-muted-foreground"
-export function AcademicOptions({rules,change:update,catalog}:{catalog:Catalog,rules:AcademicRules,change:(v:Partial<AcademicRules>)=>void}){
+export function AcademicOptions({rules,change:update,catalog,attendance,leave}:{attendance:React.ReactNode,leave:React.ReactNode,catalog:Catalog,rules:AcademicRules,change:(v:Partial<AcademicRules>)=>void}){
   const [selected,select]=useState("")
   const grade=catalog.grades.find(g=>g.id===selected)
   const custom=grade?rules.grade_rules[grade.id]:undefined
@@ -90,153 +90,164 @@ export function AcademicOptions({rules,change:update,catalog}:{catalog:Catalog,r
     change({promotion:{...promotion,grade_order:ids}})
   }
   const total=Object.values(weights).reduce((a,b)=>a+b,0)
-  return <>
-    <section className={section+" xl:col-span-2"}>
-      <h2 className="text-lg font-semibold">Grade settings</h2>
-      <label className="block max-w-lg font-medium">Apply rules to
-        <select className="mt-1 block w-full rounded-md border bg-background p-2" value={grade?.id??""}
-          onChange={e=>select(e.target.value)}>
-          <option value="">School defaults</option>
-          {[...catalog.grades].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})).map(g=>
-            <option key={g.id} value={g.id}>{g.name}{rules.grade_rules[g.id]?" · Custom":""}</option>)}
+  const tasks = ["Attendance and exams", "Staff leave", "Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules", "Admission numbers", "Holidays"]
+    const [task, setTask] = useState(tasks[0])
+    return <>
+      <label className="block text-sm font-medium">Rule to configure
+        <select className="mt-1 block w-full rounded-lg border bg-card p-3" value={task}
+          onChange={e=>{if(e.currentTarget.form?.reportValidity())setTask(e.target.value)}}>
+          {tasks.map(name=><option key={name}>{name}</option>)}
         </select>
       </label>
-      <p className={hint}>Grades inherit school defaults until customised. Changes across grades are saved together. Grade order applies across the school.</p>
-      {grade&&<div className="flex flex-wrap items-center gap-4">
-        <label className="flex gap-2"><input type="checkbox" checked={custom?.promotion!=null}
-          onChange={e=>override({promotion:e.target.checked?(rules.promotion?{...rules.promotion,grade_order:[]}:"manual"):null})}/>
-          Custom promotion rules</label>
-        <label className="flex gap-2"><input type="checkbox" checked={custom?.weights!=null}
-          onChange={e=>override({weights:e.target.checked?{...rules.weights}:null})}/>Custom assessment weights</label>
-        <label className="flex gap-2"><input type="checkbox" checked={custom?.grades!=null}
-          onChange={e=>override({grades:e.target.checked?structuredClone(rules.grades):null})}/>Custom grading scale</label>
-        <label className="flex gap-2"><input type="checkbox" checked={custom?.report!=null}
-          onChange={e=>override({report:e.target.checked?defaults:null})}/>Custom report card template</label>
-        {custom&&<Button type="button" variant="outline" onClick={()=>override(inherit)}>Use school defaults</Button>}
-      </div>}
-      {grade&&<GradeCopy key={grade.id} target={grade} catalog={catalog} rules={rules} apply={override}/>}
-      {Object.keys(rules.grade_rules).filter(id=>!names[id]).map(id=>
-        <Button key={id} type="button" variant="outline" onClick={()=>{
-          const next={...rules.grade_rules}
-          delete next[id]
-          update({grade_rules:next})
-        }}>Remove unavailable grade rules</Button>)}
-    </section>
-    <fieldset disabled={!!grade&&custom?.grades==null} className={section}>
-      <h2 className="text-lg font-semibold">Grading scale · {grade?.name??"School defaults"}</h2>
-        <p>{grades.length?"Start at 0%. Each grade applies up to the next minimum.":"Percentages only. Add grades to label scores."}</p>
-        {grades.map((g,i)=><div key={i} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
-          <label>Minimum %<Input required type="number" min={0} max={100} readOnly={!i} value={g.minimum}
-            onChange={e=>change({grades:grades.map((v,j)=>i===j?{...g,minimum:Number(e.target.value)}:v)})}/></label>
-          <label>Grade<Input required maxLength={12} value={g.label}
-            onChange={e=>change({grades:grades.map((v,j)=>i===j?{...g,label:e.target.value}:v)})}/></label>
-          <Button type="button" variant="outline" aria-label={"Remove grade "+(i+1)}
-            onClick={()=>change({grades:grades.filter((_,j)=>j!==i).map((v,j)=>j?v:{...v,minimum:0})})}>×</Button>
-        </div>)}
-        <Button type="button" variant="outline" disabled={grades.length>=20 || grades.at(-1)?.minimum===100}
-          onClick={()=>change({grades:[...grades,{minimum:(grades.at(-1)?.minimum??-1)+1,label:""}]})}>Add grade</Button>
-    </fieldset>
-    <fieldset disabled={!!grade&&custom?.report==null} className={section}>
-      <h2 className="text-lg font-semibold">Report card template · {grade?.name??"School defaults"}</h2>
-        <label className="block">Report title<Input required maxLength={22} value={report.report_title} onChange={e=>changeReport({report_title:e.target.value})}/></label>
-        <label className="block">School note on reports<Input maxLength={180} value={report.report_note} onChange={e=>changeReport({report_note:e.target.value})}/></label>
-      <label className="block">Layout
-        <select className="block w-full rounded-md border bg-background p-2" value={report.template}
-          onChange={e=>changeReport({template:e.target.value as AcademicRules["template"]})}>
-          <option value="standard">Standard · subjects and mean</option>
-          <option value="detailed">Detailed · learner details and counts</option>
-          <option value="summary">Summary · overall result only</option>
-        </select>
-      </label>
-      <label className="block">Signature label<Input maxLength={45} placeholder="Optional" value={report.signature}
-        onChange={e=>changeReport({signature:e.target.value})}/></label>
-      <p className={hint}>Regenerating earlier reports uses the current settings for the grade in that term. Recorded marks stay unchanged.</p>
-    </fieldset>
-    <fieldset disabled={!!grade&&custom?.promotion==null} className={section}>
-      <h2 className="text-lg font-semibold">Promotion rules · {grade?.name??"School defaults"}</h2>
-      <p className={hint}>Managers confirm each decision at year-end. Exceptions and incomplete results require a recorded reason.</p>
-      <label className="flex items-center gap-2"><input type="checkbox" checked={!!promotion}
-        onChange={e=>change({promotion:e.target.checked?{average:50,pass_mark:50,subjects:1,compulsory:[],basis:"final",all_subjects:false,grade_order:[]}:null})}/>Recommend promotion</label>
-      {promotion && <div className="grid gap-3 sm:grid-cols-3">
-        {([["average","Mean required %"],["pass_mark","Subject pass %"],["subjects","Subjects to pass"]] as const).map(([key,label])=>
-          <label key={key}>{label}<Input type="number" required min={key==="subjects"?1:0} max={100}
-            value={promotion[key]} onChange={e=>change({promotion:{...promotion,[key]:Number(e.target.value)}})}/></label>)}
-      </div>}
-      {promotion && <>
-        <label className="block">Year-end calculation
-          <select className="mt-1 block w-full rounded-md border bg-background p-2" value={promotion.basis}
-            onChange={e=>change({promotion:{...promotion,basis:e.target.value==="annual"?"annual":"final"}})}>
-            <option value="annual">Equal average of all terms</option>
-            <option value="final">Final term only</option>
-          </select>
-        </label>
-        <label className="flex gap-2"><input type="checkbox" checked={promotion.all_subjects}
-          onChange={e=>change({promotion:{...promotion,all_subjects:e.target.checked}})}/>
-          Require complete results for every subject offered in the grade</label>
-        <fieldset className="space-y-2 border-y py-3">
-          <legend className="font-medium">Compulsory subjects</legend>
-          <p className={hint}>Each selected subject must meet the subject pass mark. {grade?"Choose from this grade’s subjects.":"Only subjects offered in every grade appear here."}</p>
-          <div className="grid gap-2 sm:grid-cols-2">{subjects.map(s=>
-            <label key={s.id} className="flex gap-2"><input type="checkbox" checked={promotion.compulsory.includes(s.id)}
-              onChange={e=>change({promotion:{...promotion,compulsory:e.target.checked?
-                [...promotion.compulsory,s.id]:promotion.compulsory.filter(id=>id!==s.id)}})}/>{s.name}</label>)}</div>
-          {promotion.compulsory.some(id=>!subjects.some(s=>s.id===id))&&
-            <Button type="button" variant="outline" onClick={()=>change({promotion:{...promotion,compulsory:[]}})}>Clear unavailable subject choices</Button>}
-        </fieldset>
-        {!grade&&<>
-        <label className="flex gap-2"><input type="checkbox" disabled={!catalog.grades.length&&!order.length} checked={!!order.length}
-          onChange={e=>change({promotion:{...promotion,grade_order:e.target.checked?
-            [...catalog.grades].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})).map(g=>g.id):[]}})}/>
-          Enforce a grade sequence</label>
-        {order.length>0 && <>
-          <p className={hint}>Arrange grades from first to last. Learners repeat in the same grade, advance one grade or graduate from the last grade.</p>
-          <ol className="space-y-1">{order.map((id,i)=><li key={id} className="flex items-center gap-2 rounded-md bg-muted px-3 py-1">
-            <span className="flex-1">{i+1}. {names[id]??"Unavailable"} {i===order.length-1?"· Graduation":""}</span>
-            {([-1,1] as const).map(d=><Button type="button" size="sm" variant="outline" key={d}
-              disabled={i+d<0||i+d>=order.length} aria-label={"Move "+names[id]+(d<0?" up":" down")}
-              onClick={()=>move(i,d)}>{d<0?"↑":"↓"}</Button>)}
-          </li>)}</ol>
+      {task==="Attendance and exams" && attendance}
+      {task==="Staff leave" && leave}
+      {["Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules"].includes(task) && <section className={section}>
+        <label className="block max-w-lg font-medium">Apply rules to
+    <select className="mt-1 block w-full rounded-md border bg-background p-2" value={grade?.id??""}
+  onChange={e=>{if(e.currentTarget.form?.reportValidity())select(e.target.value)}}>
+      <option value="">School defaults</option>
+      {[...catalog.grades].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})).map(g=>
+        <option key={g.id} value={g.id}>{g.name}{rules.grade_rules[g.id]?" · Custom":""}</option>)}
+    </select>
+  </label>
+  <p className={hint}>Grades inherit school defaults until customised. Changes across grades are saved together. Grade order applies across the school.</p>
+        {grade && task==="Grading scale" && <label className="flex gap-2"><input type="checkbox" checked={custom?.grades!=null}
+    onChange={e=>override({grades:e.target.checked?structuredClone(rules.grades):null})}/>Custom grading scale</label>}
+        {grade && task==="Report template" && <label className="flex gap-2"><input type="checkbox" checked={custom?.report!=null}
+    onChange={e=>override({report:e.target.checked?defaults:null})}/>Custom report card template</label>}
+        {grade && task==="Promotion" && <label className="flex gap-2"><input type="checkbox" checked={custom?.promotion!=null}
+    onChange={e=>override({promotion:e.target.checked?(rules.promotion?{...rules.promotion,grade_order:[]}:"manual"):null})}/>
+    Custom promotion rules</label>}
+        {grade && task==="Assessment weights" && <label className="flex gap-2"><input type="checkbox" checked={custom?.weights!=null}
+    onChange={e=>override({weights:e.target.checked?{...rules.weights}:null})}/>Custom assessment weights</label>}
+        {task==="Copy and reset grade rules" && <>
+          {!grade&&<p>Choose the destination grade above to copy or reset its rules.</p>}
+          {grade&&custom&&<Button type="button" variant="outline" onClick={()=>override(inherit)}>Use school defaults</Button>}
+  {grade&&<GradeCopy key={grade.id} target={grade} catalog={catalog} rules={rules} apply={override}/>}
+  {Object.keys(rules.grade_rules).filter(id=>!names[id]).map(id=>
+    <Button key={id} type="button" variant="outline" onClick={()=>{
+      const next={...rules.grade_rules}
+      delete next[id]
+      update({grade_rules:next})
+    }}>Remove unavailable grade rules</Button>)}
         </>}
-        </>}
-      </>}
-    </fieldset>
-    <fieldset disabled={!!grade&&custom?.weights==null} className={section}>
-      <h2 className="text-lg font-semibold">Assessment weighting · {grade?.name??"School defaults"}</h2>
-      <label className="flex items-center gap-2"><input type="checkbox" checked={!!Object.keys(weights).length}
-        onChange={e=>change({weights:e.target.checked?{exam:100}:{}})}/>Set percentages by assessment type</label>
-      {Object.keys(weights).length ? <>
-        <p className={hint}>Use 0 to exclude a type. Each subject needs a score in every weighted type. Individual weights still apply within each type.</p>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {categories.map(key=><label className="capitalize" key={key}>{key} %<Input type="number" min={0} max={100}
-            value={weights[key]??0} onChange={e=>change({weights:{...weights,[key]:Number(e.target.value)}})}/></label>)}
-        </div>
-        <p aria-live="polite" className={total===100?"font-semibold":"text-destructive"}>Total {total}% of 100%</p>
-      </>:<p className={hint}>Each assessment uses its own weight.</p>}
-    </fieldset>
-    <section className={section}>
-      <h2 className="text-lg font-semibold">Student admission numbers</h2>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label>Prefix<Input maxLength={12} pattern="[A-Z0-9\-]*" title="Use letters, digits or hyphens" placeholder="Optional" value={numbering.prefix}
-          onChange={e=>change({numbering:{...numbering,prefix:e.target.value.toUpperCase()}})}/></label>
-        <label>Random digits<Input type="number" min={4} max={10} required value={numbering.digits}
-          onChange={e=>change({numbering:{...numbering,digits:Number(e.target.value)}})}/></label>
-      </div>
-      <label className="flex items-center gap-2"><input type="checkbox" checked={numbering.year}
-        onChange={e=>change({numbering:{...numbering,year:e.target.checked}})}/>Include registration year</label>
-      <p className="break-all rounded-lg bg-muted p-3 font-mono">{numbering.prefix}{numbering.year?"YYYY":""}{"#".repeat(Math.min(10,Math.max(0,numbering.digits)))}</p>
-      <p className={hint}>Applies to new learners. Existing numbers remain unchanged.</p>
-    </section>
-    <section className={section+" xl:col-span-2"}>
-      <h2 className="text-lg font-semibold">School holidays</h2>
-      <p className={hint}>Both dates are included. New attendance entries and assessments are blocked on these dates.</p>
-      {holidays.map((h,i)=><div className="grid items-end gap-2 md:grid-cols-[1fr_1fr_1fr_auto]" key={i}>
-        {(["name","start","end"] as const).map(key=><label className="min-w-0" key={key}>Holiday {key}
-          <Input required maxLength={70} type={key==="name"?"text":"date"} min={key==="end"?h.start:undefined} value={h[key]}
-            onChange={e=>change({holidays:holidays.map((v,j)=>i===j?{...v,[key]:e.target.value}:v)})}/></label>)}
-        <Button type="button" variant="outline" onClick={()=>change({holidays:holidays.filter((_,j)=>i!==j)})}>Remove holiday</Button>
+      </section>}
+      {task==="Grading scale" && <fieldset disabled={!!grade&&custom?.grades==null} className={section}>
+    <h2 className="text-lg font-semibold">Grading scale · {grade?.name??"School defaults"}</h2>
+      <p>{grades.length?"Start at 0%. Each grade applies up to the next minimum.":"Percentages only. Add grades to label scores."}</p>
+      {grades.map((g,i)=><div key={i} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+        <label>Minimum %<Input required type="number" min={0} max={100} readOnly={!i} value={g.minimum}
+          onChange={e=>change({grades:grades.map((v,j)=>i===j?{...g,minimum:Number(e.target.value)}:v)})}/></label>
+        <label>Grade<Input required maxLength={12} value={g.label}
+          onChange={e=>change({grades:grades.map((v,j)=>i===j?{...g,label:e.target.value}:v)})}/></label>
+        <Button type="button" variant="outline" aria-label={"Remove grade "+(i+1)}
+          onClick={()=>change({grades:grades.filter((_,j)=>j!==i).map((v,j)=>j?v:{...v,minimum:0})})}>×</Button>
       </div>)}
-      <Button type="button" variant="outline" disabled={holidays.length>=250}
-        onClick={()=>change({holidays:[...holidays,{name:"",start:"",end:""}]})}>Add holiday</Button>
-    </section>
+      <Button type="button" variant="outline" disabled={grades.length>=20 || grades.at(-1)?.minimum===100}
+        onClick={()=>change({grades:[...grades,{minimum:(grades.at(-1)?.minimum??-1)+1,label:""}]})}>Add grade</Button>
+  </fieldset>}
+      {task==="Report template" && <fieldset disabled={!!grade&&custom?.report==null} className={section}>
+    <h2 className="text-lg font-semibold">Report card template · {grade?.name??"School defaults"}</h2>
+      <label className="block">Report title<Input required maxLength={22} value={report.report_title} onChange={e=>changeReport({report_title:e.target.value})}/></label>
+      <label className="block">School note on reports<Input maxLength={180} value={report.report_note} onChange={e=>changeReport({report_note:e.target.value})}/></label>
+    <label className="block">Layout
+      <select className="block w-full rounded-md border bg-background p-2" value={report.template}
+        onChange={e=>changeReport({template:e.target.value as AcademicRules["template"]})}>
+        <option value="standard">Standard · subjects and mean</option>
+        <option value="detailed">Detailed · learner details and counts</option>
+        <option value="summary">Summary · overall result only</option>
+      </select>
+    </label>
+    <label className="block">Signature label<Input maxLength={45} placeholder="Optional" value={report.signature}
+      onChange={e=>changeReport({signature:e.target.value})}/></label>
+    <p className={hint}>Regenerating earlier reports uses the current settings for the grade in that term. Recorded marks stay unchanged.</p>
+  </fieldset>}
+      {task==="Promotion" && <fieldset disabled={!!grade&&custom?.promotion==null} className={section}>
+    <h2 className="text-lg font-semibold">Promotion rules · {grade?.name??"School defaults"}</h2>
+    <p className={hint}>Managers confirm each decision at year-end. Exceptions and incomplete results require a recorded reason.</p>
+    <label className="flex items-center gap-2"><input type="checkbox" checked={!!promotion}
+      onChange={e=>change({promotion:e.target.checked?{average:50,pass_mark:50,subjects:1,compulsory:[],basis:"final",all_subjects:false,grade_order:[]}:null})}/>Recommend promotion</label>
+    {promotion && <div className="grid gap-3 sm:grid-cols-3">
+      {([["average","Mean required %"],["pass_mark","Subject pass %"],["subjects","Subjects to pass"]] as const).map(([key,label])=>
+        <label key={key}>{label}<Input type="number" required min={key==="subjects"?1:0} max={100}
+          value={promotion[key]} onChange={e=>change({promotion:{...promotion,[key]:Number(e.target.value)}})}/></label>)}
+    </div>}
+    {promotion && <>
+      <label className="block">Year-end calculation
+        <select className="mt-1 block w-full rounded-md border bg-background p-2" value={promotion.basis}
+          onChange={e=>change({promotion:{...promotion,basis:e.target.value==="annual"?"annual":"final"}})}>
+          <option value="annual">Equal average of all terms</option>
+          <option value="final">Final term only</option>
+        </select>
+      </label>
+      <label className="flex gap-2"><input type="checkbox" checked={promotion.all_subjects}
+        onChange={e=>change({promotion:{...promotion,all_subjects:e.target.checked}})}/>
+        Require complete results for every subject offered in the grade</label>
+      <fieldset className="space-y-2 border-y py-3">
+        <legend className="font-medium">Compulsory subjects</legend>
+        <p className={hint}>Each selected subject must meet the subject pass mark. {grade?"Choose from this grade’s subjects.":"Only subjects offered in every grade appear here."}</p>
+        <div className="grid gap-2 sm:grid-cols-2">{subjects.map(s=>
+          <label key={s.id} className="flex gap-2"><input type="checkbox" checked={promotion.compulsory.includes(s.id)}
+            onChange={e=>change({promotion:{...promotion,compulsory:e.target.checked?
+              [...promotion.compulsory,s.id]:promotion.compulsory.filter(id=>id!==s.id)}})}/>{s.name}</label>)}</div>
+        {promotion.compulsory.some(id=>!subjects.some(s=>s.id===id))&&
+          <Button type="button" variant="outline" onClick={()=>change({promotion:{...promotion,compulsory:[]}})}>Clear unavailable subject choices</Button>}
+      </fieldset>
+      {!grade&&<>
+      <label className="flex gap-2"><input type="checkbox" disabled={!catalog.grades.length&&!order.length} checked={!!order.length}
+        onChange={e=>change({promotion:{...promotion,grade_order:e.target.checked?
+          [...catalog.grades].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})).map(g=>g.id):[]}})}/>
+        Enforce a grade sequence</label>
+      {order.length>0 && <>
+        <p className={hint}>Arrange grades from first to last. Learners repeat in the same grade, advance one grade or graduate from the last grade.</p>
+        <ol className="space-y-1">{order.map((id,i)=><li key={id} className="flex items-center gap-2 rounded-md bg-muted px-3 py-1">
+          <span className="flex-1">{i+1}. {names[id]??"Unavailable"} {i===order.length-1?"· Graduation":""}</span>
+          {([-1,1] as const).map(d=><Button type="button" size="sm" variant="outline" key={d}
+            disabled={i+d<0||i+d>=order.length} aria-label={"Move "+names[id]+(d<0?" up":" down")}
+            onClick={()=>move(i,d)}>{d<0?"↑":"↓"}</Button>)}
+        </li>)}</ol>
+      </>}
+      </>}
+    </>}
+  </fieldset>}
+      {task==="Assessment weights" && <fieldset disabled={!!grade&&custom?.weights==null} className={section}>
+    <h2 className="text-lg font-semibold">Assessment weighting · {grade?.name??"School defaults"}</h2>
+    <label className="flex items-center gap-2"><input type="checkbox" checked={!!Object.keys(weights).length}
+      onChange={e=>change({weights:e.target.checked?{exam:100}:{}})}/>Set percentages by assessment type</label>
+    {Object.keys(weights).length ? <>
+      <p className={hint}>Use 0 to exclude a type. Each subject needs a score in every weighted type. Individual weights still apply within each type.</p>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {categories.map(key=><label className="capitalize" key={key}>{key} %<Input type="number" min={0} max={100}
+          value={weights[key]??0} onChange={e=>change({weights:{...weights,[key]:Number(e.target.value)}})}/></label>)}
+      </div>
+      <p aria-live="polite" className={total===100?"font-semibold":"text-destructive"}>Total {total}% of 100%</p>
+    </>:<p className={hint}>Each assessment uses its own weight.</p>}
+  </fieldset>}
+      {task==="Admission numbers" && <section className={section}>
+    <h2 className="text-lg font-semibold">Student admission numbers</h2>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label>Prefix<Input maxLength={12} pattern="[A-Z0-9\-]*" title="Use letters, digits or hyphens" placeholder="Optional" value={numbering.prefix}
+        onChange={e=>change({numbering:{...numbering,prefix:e.target.value.toUpperCase()}})}/></label>
+      <label>Random digits<Input type="number" min={4} max={10} required value={numbering.digits}
+        onChange={e=>change({numbering:{...numbering,digits:Number(e.target.value)}})}/></label>
+    </div>
+    <label className="flex items-center gap-2"><input type="checkbox" checked={numbering.year}
+      onChange={e=>change({numbering:{...numbering,year:e.target.checked}})}/>Include registration year</label>
+    <p className="break-all rounded-lg bg-muted p-3 font-mono">{numbering.prefix}{numbering.year?"YYYY":""}{"#".repeat(Math.min(10,Math.max(0,numbering.digits)))}</p>
+    <p className={hint}>Applies to new learners. Existing numbers remain unchanged.</p>
+  </section>}
+      {task==="Holidays" && <section className={section+" xl:col-span-2"}>
+    <h2 className="text-lg font-semibold">School holidays</h2>
+    <p className={hint}>Both dates are included. New attendance entries and assessments are blocked on these dates.</p>
+    {holidays.map((h,i)=><div className="grid items-end gap-2 md:grid-cols-[1fr_1fr_1fr_auto]" key={i}>
+      {(["name","start","end"] as const).map(key=><label className="min-w-0" key={key}>Holiday {key}
+        <Input required maxLength={70} type={key==="name"?"text":"date"} min={key==="end"?h.start:undefined} value={h[key]}
+          onChange={e=>change({holidays:holidays.map((v,j)=>i===j?{...v,[key]:e.target.value}:v)})}/></label>)}
+      <Button type="button" variant="outline" onClick={()=>change({holidays:holidays.filter((_,j)=>i!==j)})}>Remove holiday</Button>
+    </div>)}
+    <Button type="button" variant="outline" disabled={holidays.length>=250}
+      onClick={()=>change({holidays:[...holidays,{name:"",start:"",end:""}]})}>Add holiday</Button>
+  </section>}
+
   </>
 }

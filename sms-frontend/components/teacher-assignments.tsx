@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskViews } from "@/components/task-views"
 import {useState,type FormEvent} from "react"
 import api from "@/lib/axios-setup"
 import {Button} from "./ui/button"
@@ -62,30 +63,37 @@ export function Assignments({id,course,refresh,today}:Scope & {refresh:()=>void}
   }
   if(!list.rows)return <Load {...list}/>
   const rows=list.rows.filter(t=>t.subject_id===course.subject_id)
+  const reviewing=rows.find(t=>t.id===open)
   return <>
-    <section className={panel}>
-      <h2 className="text-xl font-bold">Assignments</h2>
-      <form className="grid gap-4 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();save(e.currentTarget)}}>
-        <label className="sm:col-span-2">Title<input name="title" className={field} required minLength={2} maxLength={200}/></label>
-        <label className="sm:col-span-2">Instructions<textarea name="instructions" className={field} required minLength={2}/></label>
-        <label>Due (optional, local time)<input className={field} type="datetime-local" name="due_at"/></label>
-        <label>Mark date<input name="mark_date" className={field} type="date" required defaultValue={today}/>
-          <span className={muted}>Choose a school day in the term that should receive this mark.</span></label>
-        <label>Relative weight<input className={field} name="weight" type="number" required min="0.0001" max="999.9999" step="0.0001" defaultValue="1"/>
-          <span className={muted}>Use 2 to count twice as much as 1 within the same category.</span></label>
-        <label>Maximum score<input name="max_score" className={field} type="number" required min="0.01" step="0.01" defaultValue="100"/></label>
-        <Button disabled={busy}>Save draft</Button>
-      </form>
-      {message&&<p role="status">{message}</p>}
-    </section>
-    {!rows.length&&<p>No assignments yet.</p>}
-    {rows.map(t=><article key={t.id} className={panel}>
-      <div><h3 className="text-lg font-semibold">{t.title}</h3>
-        <p className={muted}>{t.status} · {t.assessment_id?"Linked to mark book":t.mark_date?"Links on publication":"Unlinked"} · {t.mark_date} · Weight {Number(t.weight)} · {t.max_score} marks · {t.due_at?"Due "+new Date(t.due_at).toLocaleString():"No deadline"}</p></div>
-      <p className="whitespace-pre-wrap">{t.instructions}</p>
-      {t.status==="draft"?<Button disabled={busy} onClick={()=>save(undefined,t.id)}>Publish to class</Button>:
-        <Button variant="outline" aria-expanded={open===t.id} onClick={()=>select(open===t.id?"":t.id)}>{open===t.id?"Hide":"View"} submissions</Button>}
-      {open===t.id&&<Answers id={id} task={t} refresh={refresh}/>}
-    </article>)}
+    {message&&<p role="status">{message}</p>}
+    <TaskViews label="Assignment tasks" tasks={[
+      { label: "Class assignments", icon: "list", content: <>
+        {!rows.length&&<p>No assignments yet.</p>}
+        {(reviewing?[reviewing]:rows).map(t=><article key={t.id} className={panel}>
+          <div><h3 className="text-lg font-semibold">{t.title}</h3>
+            <p className={muted}>{t.status} · {t.assessment_id?"Linked to mark book":t.mark_date?"Links on publication":"Unlinked"} · {t.mark_date} · Weight {Number(t.weight)} · {t.max_score} marks · {t.due_at?"Due "+new Date(t.due_at).toLocaleString():"No deadline"}</p></div>
+          <p className="whitespace-pre-wrap">{t.instructions}</p>
+          {t.status==="draft"?<Button disabled={busy} onClick={()=>save(undefined,t.id)}>Publish to class</Button>:
+            <Button variant="outline" aria-expanded={open===t.id} onClick={()=>select(open===t.id?"":t.id)}>{open===t.id?"Back to assignments":"View submissions"}</Button>}
+          {open===t.id&&<Answers id={id} task={t} refresh={refresh}/>}
+        </article>)}
+      </> },
+      { label: "Create assignment", icon: "add", content: <>
+        <section className={panel}>
+          <h2 className="text-xl font-bold">Create assignment</h2>
+          <form className="grid gap-4 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();save(e.currentTarget)}}>
+            <label className="sm:col-span-2">Title<input name="title" className={field} required minLength={2} maxLength={200}/></label>
+            <label className="sm:col-span-2">Instructions<textarea name="instructions" className={field} required minLength={2}/></label>
+            <label>Due (optional, local time)<input className={field} type="datetime-local" name="due_at"/></label>
+            <label>Mark date<input name="mark_date" className={field} type="date" required defaultValue={today}/>
+              <span className={muted}>Choose a school day in the term that should receive this mark.</span></label>
+            <label>Relative weight<input className={field} name="weight" type="number" required min="0.0001" max="999.9999" step="0.0001" defaultValue="1"/>
+              <span className={muted}>Use 2 to count twice as much as 1 within the same category.</span></label>
+            <label>Maximum score<input name="max_score" className={field} type="number" required min="0.01" step="0.01" defaultValue="100"/></label>
+            <Button disabled={busy}>Save draft</Button>
+          </form>
+        </section>
+      </> },
+    ]}/>
   </>
 }

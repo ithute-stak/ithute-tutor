@@ -77,24 +77,23 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
       })}</div></fieldset>
   }
   return <form onSubmit={save} className="space-y-4">
-    <fieldset disabled={busy} className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
-      <div className="grid min-w-0 gap-4 xl:col-span-2 xl:grid-cols-2">
-        <section className={panel}>
-          <h2 className="text-lg font-semibold">Attendance &amp; examinations</h2>
-          <p className="text-muted-foreground">Choose at least one day per row. These rules apply to new entries within an open term.</p>
-          {weekdays("attendance_days","Record attendance on")}
-          {weekdays("exam_days","Schedule exams on")}
-        </section>
-        <section className={panel}>
-          <h2 className="text-lg font-semibold">Staff leave</h2>
-          <label>Maximum calendar days per request
-            <Input type="number" min={1} max={366} placeholder="No limit" value={rules.leave_limit??""}
-              onChange={e=>change({leave_limit:e.target.value?Number(e.target.value):null})}/></label>
-          <p className="text-muted-foreground">Includes the first and last day. Leave blank to remove the limit.</p>
-        </section>
-      </div>
-      <AcademicOptions key={config.revision+":"+school} catalog={catalog} rules={rules} change={change}/>
+    <fieldset disabled={busy} className="min-w-0 space-y-4">
+      <AcademicOptions key={school} catalog={catalog} rules={rules} change={change}
+        attendance={<section className={panel}>
+      <h2 className="text-lg font-semibold">Attendance &amp; examinations</h2>
+      <p className="text-muted-foreground">Choose at least one day per row. These rules apply to new entries within an open term.</p>
+      {weekdays("attendance_days","Record attendance on")}
+      {weekdays("exam_days","Schedule exams on")}
+    </section>}
+        leave={<section className={panel}>
+      <h2 className="text-lg font-semibold">Staff leave</h2>
+      <label>Maximum calendar days per request
+        <Input type="number" min={1} max={366} placeholder="No limit" value={rules.leave_limit??""}
+          onChange={e=>change({leave_limit:e.target.value?Number(e.target.value):null})}/></label>
+      <p className="text-muted-foreground">Includes the first and last day. Leave blank to remove the limit.</p>
+    </section>}/>
     </fieldset>
+    <p className="text-sm text-muted-foreground">Save school rules applies all pending changes across tasks and grades.</p>
     {error && <p role="alert" className="text-destructive">{error} <Button variant="link" type="button" onClick={()=>reload(attempt+1)}>Discard and reload</Button></p>}
     <div className="flex flex-wrap items-center gap-3">
       <Button disabled={busy||draft===saved.rules}>{busy?"Saving…":"Save school rules"}</Button>
