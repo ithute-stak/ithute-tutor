@@ -38,7 +38,7 @@ def test_quiz_teacher_ownership_and_score_integrity_are_enforced():
 def test_quiz_drafts_are_staff_visible_but_not_learner_visible():
     code = source("routes/quiz.py")
     assert 'if context.role in {"student","prefect"}:' in code
-    assert "if not assessment.is_published or not _student_can_take" in code
+    assert "if not (assessment.quiz_open or assessment.is_published) or not _student_can_take" in code
     assert "elif context.is_platform_admin or context.role in ASSESSMENT_STAFF" in code
     assert "questions cannot change after learner attempts have started" in code
 

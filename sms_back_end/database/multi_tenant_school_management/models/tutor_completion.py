@@ -81,6 +81,9 @@ class Lesson(Base):
 
 class Assignment(Base):
     __tablename__ = "assignments"
+    assessment_id = Column(UUID(as_uuid=True), ForeignKey("assessments.id"), unique=True)
+    mark_date = Column(Date)
+    weight = Column(Numeric(7, 4), nullable=False, default=1, server_default="1")
 
     school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)
     class_id = Column(UUID(as_uuid=True), ForeignKey("classes.id", ondelete="CASCADE"), nullable=False, index=True)

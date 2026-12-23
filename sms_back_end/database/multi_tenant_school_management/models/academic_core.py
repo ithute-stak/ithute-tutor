@@ -110,6 +110,7 @@ class TimetableEntry(Base):
 
 class Assessment(Base):
     __tablename__ = "assessments"
+    quiz_open = Column(Boolean, nullable=False, default=False, server_default="false")
 
     school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)
     academic_year_id = Column(UUID(as_uuid=True), ForeignKey("academic_years.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -139,6 +140,7 @@ class Assessment(Base):
 
 class AssessmentResult(Base):
     __tablename__ = "assessment_results"
+    grade_source = Column(String(16))
 
     school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)
     assessment_id = Column(UUID(as_uuid=True), ForeignKey("assessments.id", ondelete="CASCADE"), nullable=False, index=True)
