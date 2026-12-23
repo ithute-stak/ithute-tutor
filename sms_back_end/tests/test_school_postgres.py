@@ -2747,3 +2747,95 @@ def test_applicant_workflow(workspace, monkeypatch):
         assert client.post(public+"/track",json=query).json()["status"]=="expired"
         assert client.post(portal+"/logout",headers=family).is_success
         assert client.get(portal+"/home",headers=family).status_code==401
+
+
+def test_programme_registration(workspace):
+    from datetime import date
+    from database.multi_tenant_school_management.models import (
+        Grade, Subject, Class, SchoolClass, SchoolGradeSubject, Student, StudentEnrollment,
+        Person, ParentStudent,
+    )
+    from database.multi_tenant_school_management.models.tutor_completion import MasteryRecord, Lesson
+    from utils.school_context import SchoolContext
+    db,user,(a,b),_=workspace
+    ctx=select_school(db,user,b)
+    student=User(username="Learner",role="student",email=f"{uuid4()}@example.org",school_id=b.id)
+    parent=User(username="Family",role="parent",email=f"{uuid4()}@example.org",auth_user_id=uuid4())
+    grade=Grade(name=uuid4().hex)
+    subject=Subject(name=uuid4().hex)
+    db.add_all([student,parent,grade,subject])
+    db.flush()
+    room=Class(name="A",grade_id=grade.id)
+    other=Class(name="B",grade_id=grade.id)
+    db.add_all([room,other,SchoolMembership(school_id=b.id,user_id=student.id,role="student")])
+    db.flush()
+    db.add_all([Person(id=student.id,first_name="Test",last_name="Child",gender="female",
+                       date_of_birth=date(2014,1,1),nationality="Mosotho"),
+                Student(id=student.id,class_id=room.id,admission_number=uuid4().hex),
+                SchoolClass(school_id=b.id,class_id=room.id,capacity=25),
+                SchoolClass(school_id=b.id,class_id=other.id,capacity=25),
+                SchoolGradeSubject(school_id=b.id,grade_id=grade.id,subject_id=subject.id,
+                                   daily_credit_hours=1,weekly_credit_hours=5)])
+    db.flush()
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear
+    from routes import programmes as p, lms
+    from utils.registration import selected
+    year = AcademicYear(school_id=b.id, name="Year", start_date=date(2027,1,1), end_date=date(2027,12,31))
+    art, music = Subject(name=uuid4().hex), Subject(name=uuid4().hex)
+    db.add_all([year, art, music])
+    db.flush()
+    for item in (art, music):
+        db.add(SchoolGradeSubject(school_id=b.id, grade_id=grade.id, subject_id=item.id,
+                                  daily_credit_hours=1, weekly_credit_hours=2))
+    for item in (subject, art, music):
+        db.add(Lesson(school_id=b.id, subject_id=item.id, class_id=room.id, title=item.name, status="published"))
+    e = StudentEnrollment(student_id=student.id, school_id=b.id, class_id=room.id, academic_year_id=year.id,
+                          start_date=year.start_date)
+    db.add(e)
+    db.commit()
+    assert selected(db, e) is None
+    data = dict(school_id=b.id, revision=0, programme="Programme", name="Course", year=year.id,
+                grade=grade.id, start=year.start_date, end=year.end_date, capacity=1,
+                min_credits=5, max_credits=5, min_choices=1, max_choices=1,
+                units=[dict(subject=x.id, core=x==subject, credits=3 if x==subject else 2)
+                       for x in (subject, art, music)])
+    c = p.save_course(p.Course(**data), db, ctx)
+    assert p.directory(db,ctx)["learners"][0]["id"] == e.id
+    def approve(keys, rev=0, course=c):
+        return p.approve(p.Approval(school_id=b.id, placement=e.id, course=course.id if course else None,
+                         course_revision=course.revision if course else 0, revision=rev, electives=keys), db, ctx)
+    for bad in ([], [art.id, music.id], [art.id, art.id], [subject.id], [uuid4()]):
+        with pytest.raises(HTTPException):
+            approve(bad)
+    assert approve([art.id])["credits"] == 5
+    assert selected(db,e) == {subject.id, art.id}
+    with pytest.raises(HTTPException):
+        approve([music.id])
+    from database.multi_tenant_school_management.models.academic_core import AcademicTerm, Assessment, AssessmentResult
+    term = AcademicTerm(school_id=b.id, academic_year_id=year.id, name="First", start_date=year.start_date, end_date=year.end_date)
+    db.add(term)
+    db.flush()
+    exam = Assessment(school_id=b.id, academic_year_id=year.id, term_id=term.id, class_id=room.id,
+                      subject_id=art.id, title="Art", assessment_date=year.start_date, max_score=10)
+    db.add(exam)
+    db.flush()
+    db.add(AssessmentResult(school_id=b.id, assessment_id=exam.id, student_id=student.id, score=8))
+    db.commit()
+    from routes.academic_core import mark_sheet
+    assert mark_sheet(exam.id, db, ctx)[0]["id"] == student.id
+    approve([music.id], 1)
+    assert mark_sheet(exam.id, db, ctx) == []
+    assert db.query(AssessmentResult).filter_by(assessment_id=exam.id).one().score == 8
+    assert selected(db,e) == {subject.id, music.id}
+    assert {x.subject_id for x in lms.list_lessons(None,None,db,SchoolContext(b.id,"student",student.id))} == selected(db,e)
+    assert db.execute(text("SELECT count(*) FROM subject_registrations")).scalar() == 2
+    approve([],2,None)
+    assert selected(db,e) is None
+    from database.session import bind_actor
+    with SessionLocal(bind=db.get_bind(), join_transaction_mode="create_savepoint") as second:
+        bind_actor(second, user.id)
+        other = select_school(second, user, a)
+        with pytest.raises(HTTPException):
+            p.manage(other)
+        assert not p.catalog(second, b.id)
+        assert not second.execute(text("SELECT count(*) FROM subject_registrations")).scalar()

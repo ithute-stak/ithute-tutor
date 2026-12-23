@@ -1,3 +1,4 @@
+from utils.registration import includes, excluded_placements
 from collections import defaultdict
 from datetime import date, time
 from decimal import Decimal
@@ -196,6 +197,7 @@ def _enrolled(db: Session, school_id: UUID, student_id: UUID, class_id: UUID | N
     )
     if class_id is not None:
         query = query.filter(StudentEnrollment.class_id == class_id)
+        query = query.with_for_update()
     enrollment = query.first()
     if enrollment is None:
         raise HTTPException(404, "Student is not currently enrolled in this school/class")
@@ -544,6 +546,8 @@ def sync_grade(db, assessment, student_id, score, source):
     if assessment.is_locked:
         raise HTTPException(409, "Assessment results are locked")
     enrollment = _enrolled(db, assessment.school_id, student_id, assessment.class_id)
+    if not includes(db, enrollment, assessment.subject_id):
+        raise HTTPException(409, "Learner is outside this subject roster")
     if enrollment.academic_year_id and enrollment.academic_year_id != assessment.academic_year_id:
         raise HTTPException(409, "Learner belongs to a different academic year")
     if score is None or not 0 <= score <= assessment.max_score:
@@ -603,7 +607,9 @@ def upsert_assessment_result(
         raise HTTPException(422, "Remove the score for absent or excused learners")
     if assessment.is_locked:
         raise HTTPException(409, "Assessment results are locked")
-    _enrolled(db, context.school_id, payload.student_id, assessment.class_id)
+    placement = _enrolled(db, context.school_id, payload.student_id, assessment.class_id)
+    if not includes(db, placement, assessment.subject_id):
+        raise HTTPException(409, "Learner is outside this subject roster")
     if payload.score is not None and payload.score > assessment.max_score:
         raise HTTPException(400, "Score cannot exceed assessment maximum")
     item = db.query(AssessmentResult).filter_by(school_id=context.school_id, assessment_id=assessment.id,
@@ -861,11 +867,13 @@ def mark_sheet(assessment_id: UUID, db: Session = Depends(get_db),
         AssessmentResult.assessment_id == assessment.id
     )).filter(StudentEnrollment.school_id == context.school_id, StudentEnrollment.class_id == assessment.class_id,
               StudentEnrollment.is_current.is_(True)).order_by(Person.last_name, Person.first_name)
+    rows = rows.all()
+    excluded = excluded_placements(db, context.school_id, [e.id for e, *_ in rows], assessment.subject_id)
     linked = linked_source(db, assessment)
     return [dict(id=s.id, name=f"{p.first_name} {p.last_name}", number=s.admission_number,
                  linked=linked, source=r.grade_source if r else None, score=str(r.score) if r and r.score is not None else "",
                  state="absent" if r and r.is_absent else "excused" if r and r.is_excused else "score",
-                 remarks=r.remarks or "" if r else "", saved=bool(r)) for _, p, s, r in rows]
+                 remarks=r.remarks or "" if r else "", saved=bool(r)) for e, p, s, r in rows if e.id not in excluded]
 
 
 @router.get("/report-cards/{student_id}/pdf")

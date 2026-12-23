@@ -66,6 +66,7 @@ from utils.authContextMiddleware import AuthContextMiddleware
 from routes import workspace_access
 from routes import school_users
 from routes import records
+from routes import programmes
 from routes import school_services
 from routes import school_setup
 from routes import register
@@ -185,6 +186,7 @@ def dependency_health():
 app.include_router(workspace_access.router)
 app.include_router(school_users.router)
 app.include_router(records.router)
+app.include_router(programmes.router)
 app.include_router(school_services.router)
 app.include_router(school_setup.router)
 app.include_router(register.router)

@@ -251,3 +251,16 @@ School and platform administrators use School Configurations → School records.
 * Students with active enrolment and their linked guardians see only fields explicitly shared with them. A guardian sees only their own guardian fields. Teacher records and the learner journal stay private to administrators. The journal is append-only through the API.
 * CSV exports include all people of the selected type in this school, identifying columns and fields explicitly enabled for export. The directory search does not restrict exports. Exports and changes are audited without recording the field values in the access log.
 * Create departments, associate subjects, then grant teachers their eligible departments and subjects. Turn on assignment restrictions only when the school is ready. A new teaching assignment requires a matching department and explicit subject approval. Existing assignments are preserved. Confirm teacher eligibility after changing the department list.
+
+## Phase 5 — course offerings and subject registration
+
+Before deploying the API, upgrade through tutor20270115_programmes and grant the runtime role SELECT, INSERT, UPDATE on course_offerings and SELECT, INSERT on subject_registrations. Confirm forced school row security on both tables. There is no backfill. Rolling back the API restores full class visibility, so keep registrations closed until the school has verified the release.
+
+School administrators, principals, vice principals and platform administrators use School Configurations → Programmes. A grade with offered subjects and an open academic year are prerequisites.
+
+* Add a course under a new or existing programme name. Level, department and cohort are school-defined labels on that offering. Cohort dates must fit the year and overlap the placement. They describe delivery and do not schedule access. Close registration to prevent new approvals. Use another offering for a different grade or year.
+* Select compulsory and elective subjects and enter whole credit units. Zero credits allow a course to use elective counts alone. Blank capacity and maximums are unlimited. Capacity counts current and scheduled registrations. Changes to an offering apply when a manager approves a registration again.
+* In Subject registration, search by learner or admission number and review the placement. Select a course and electives, then approve. Approval replaces the subject set for this placement. Restore full class curriculum to release the place. Finish outstanding assignments awaiting marking and quizzes before removing their subjects.
+* Approvals are versioned. Existing marks remain stored. Current mark sheets, learner lessons, assignments, quizzes, practice and learner and family timetable views use the approved subjects. Attendance remains class-wide. A new placement starts with the full class curriculum. Review selections after transfers or rollover.
+
+This first release uses staff approval. It does not add learner requests, a programme progression engine, automatic fees, term-specific registration windows or a separate credit transcript.
