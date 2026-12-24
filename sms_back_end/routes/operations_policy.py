@@ -33,6 +33,16 @@ class Policy(Scoped):
     stock: bool = False
     transfers: bool = False
     maintenance: bool = False
+    labels: Literal["off", "Code128", "QR"] = "off"
+    hold_days: int | None = Field(None, ge=1, le=3650)
+    hold_limit: int | None = Field(None, ge=1)
+    trips: list[Annotated[str, Field(min_length=1, max_length=60)]] = Field(default_factory=list, max_length=40)
+    purchasing: bool = False
+    separate_approval: bool = True
+    depreciation: bool = False
+    preventive: bool = False
+    reports: bool = False
+    custody: bool = False
 
 
 class Extension(Scoped):
@@ -93,7 +103,18 @@ def latest(db, sid, action, item=None):
     return {row["item"]: row for row in rows.scalars()}
 
 
-def change(db, ctx, item, cmd):
+def check_units(db, sid, key, total):
+    if total != 1:
+        if latest(db, sid, "asset.custody", key).get(str(key), {}).get("holder"):
+            raise HTTPException(409, "Return the assigned asset first")
+        basis = latest(db, sid, "asset.basis", key).get(str(key))
+        if basis and not basis.get("retired"):
+            raise HTTPException(409, "Retire the valuation before changing units")
+    if not total and latest(db, sid, "asset.schedule", key).get(str(key), {}).get("active"):
+        raise HTTPException(409, "Retire the maintenance schedule first")
+
+
+def change(db, ctx, item, cmd, *, commit=True):
     sid = ctx.school_id
     rules = policy(db, sid)
     last = latest(db, sid, "asset.activity", item.id).get(str(item.id), {})
@@ -118,6 +139,7 @@ def change(db, ctx, item, cmd):
         total = item.quantity + (cmd.units if kind == "receive" else -cmd.units)
         if not 0 <= total <= 2147483647:
             raise HTTPException(409, "Check available stock and quantity")
+        check_units(db, sid, item.id, total)
         item.quantity = total
     elif kind == "transfer":
         if before == cmd.destination or not item.quantity:
@@ -133,7 +155,8 @@ def change(db, ctx, item, cmd):
                  previous_location=before, location=item.location, previous_quantity=cmd.expected,
                  quantity=item.quantity, version=cmd.version+1, ticket=ticket)
     record(db, sid, ctx.user_id, "asset.activity", event)
-    db.commit()
+    if commit:
+        db.commit()
     return event
 
 

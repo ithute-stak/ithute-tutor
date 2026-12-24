@@ -5,12 +5,15 @@ import {toast} from "sonner"
 import api from "@/lib/axios-setup"
 import {config, field, panel} from "./portal-controls"
 import {failure} from "./school-services"
+import {SuitePanel, type Suite, type Section, type Selection} from "./operations-suite"
 import {Button} from "./ui/button"
 
 type Policy = {
   school_id:string; revision:number; loan_limit:number|null; loan_days:number|null
   renewals:number; block_overdue:boolean; reorder:number|null; seats:Record<string,number>
   stock:boolean; transfers:boolean; maintenance:boolean
+  hold_days:number|null; hold_limit:number|null; trips:string[]; labels:string
+  preventive:boolean; depreciation:boolean; custody:boolean; purchasing:boolean; separate_approval:boolean; reports:boolean
 }
 const labels = {receive:"Receive stock",issue:"Issue stock",transfer:"Move asset",repair:"Open maintenance",complete:"Complete maintenance"}
 type Action = keyof typeof labels
@@ -18,7 +21,8 @@ type Asset = {
   id:string; code:string; name:string; quantity:number; version:number; low:boolean
   location:string|null; ticket:{reason:string;due:string}|null
 }
-type Desk = {
+export type Desk = {
+  suite:Suite
   school_id:string; policy:Policy|null; today:string; actions:Action[]
   routes?:{id:string;name:string;used:number;seats:number|null}[]
   loans?:{id:string;title:string;learner:string|null;due:string;remaining:number}[]
@@ -26,14 +30,16 @@ type Desk = {
   history?:{at:string;item:string;version:number;kind:Action;code:string;reason:string;
     previous_quantity:number;quantity:number;location:string|null;previous_location:string|null}[]
 }
-type Save = (path:string, body:object, post?:boolean)=>Promise<void>
+export type Save = (path:string, body:object, post?:boolean)=>Promise<void>
 const base="/api/operations/"
 const grid="grid gap-4 sm:grid-cols-2 xl:grid-cols-3"
 const small="text-sm text-muted-foreground"
 
 function Settings({rules,routes,save}:{rules:Policy;routes:Desk["routes"];save:Save}){
-  const numbers = {loan_limit:"Books per learner",loan_days:"Days from checkout or renewal",renewals:"Renewals per loan",reorder:"Low stock at or below"}
-  const switches = {block_overdue:"Block lending and renewal for overdue borrowers",stock:"Receive and issue stock",transfers:"Move assets between locations",maintenance:"Open maintenance jobs"}
+  const numbers = {loan_limit:"Books per learner",loan_days:"Days from checkout or renewal",renewals:"Renewals per loan",reorder:"Low stock at or below",hold_days:"Reservation days including today",hold_limit:"Reservations per learner"}
+  const switches = {block_overdue:"Block lending and renewal for overdue borrowers",stock:"Receive and issue stock",transfers:"Move assets between locations",maintenance:"Open maintenance jobs",
+    preventive:"Preventive schedules", custody:"Individual asset assignments",depreciation:"Straight-line depreciation",
+    purchasing:"Purchase orders",separate_approval:"Require a different order approver",reports:"Operational reports and CSV downloads"}
   return <details className={panel}>
     <summary className="cursor-pointer font-semibold">School rules</summary>
     <form className="space-y-4" onSubmit={e=>{
@@ -41,18 +47,24 @@ function Settings({rules,routes,save}:{rules:Policy;routes:Desk["routes"];save:S
       const form=new FormData(e.currentTarget)
       const number=(key:string)=>form.get(key)?Number(form.get(key)):null
       const seats=Object.fromEntries((routes??[]).filter(r=>form.get(r.id)).map(r=>[r.id,number(r.id)]))
-      void save("controls",{school_id:rules.school_id,revision:rules.revision,seats,
+      void save("controls",{school_id:rules.school_id,revision:rules.revision,seats,labels:form.get("labels"),
+        trips:String(form.get("trips")).split("\n").map(t=>t.trim()).filter(Boolean),
         ...Object.fromEntries(Object.keys(numbers).map(k=>[k,number(k)])),
         ...Object.fromEntries(Object.keys(switches).map(k=>[k,form.has(k)]))})
     }}>
       <p className={small}>Leave optional limits blank to remove them. Zero renewals disables extensions. Low stock alerts apply to every asset in this school.</p>
       <div className={grid}>{(Object.keys(numbers) as (keyof typeof numbers)[]).map(k=>
         <label key={k}>{numbers[k]}<input className={field} type="number" name={k} required={k==="renewals"}
-          min={k==="reorder"||k==="renewals"?0:1} max={k==="loan_days"?3650:undefined} defaultValue={rules[k]??""}/></label>)}
+          min={k==="reorder"||k==="renewals"?0:1} max={k==="loan_days"||k==="hold_days"?3650:undefined} defaultValue={rules[k]??""}/></label>)}
+        <label>Barcode format<select className={field} name="labels" defaultValue={rules.labels}>
+          <option value="off">Disabled</option><option value="Code128">Code 128</option><option value="QR">QR code</option>
+        </select></label>
+        <label>Trip names, one per line<textarea className={field} name="trips" defaultValue={rules.trips.join("\n")}/></label>
         {routes?.map(r=><label key={r.id}>Seats · {r.name}<input type="number" className={field} name={r.id} min={Math.max(1,r.used)} defaultValue={r.seats??""}/></label>)}
       </div>
       <div className={grid}>{(Object.keys(switches) as (keyof typeof switches)[]).map(k=>
         <label key={k}><input type="checkbox" defaultChecked={rules[k]} name={k}/> {switches[k]}</label>)}</div>
+      <p className={small}>Leave reservation days or trip names blank to disable new entries. Enable stock receipts to receive orders. Only school leadership can approve purchases.</p>
       <Button>Save school rules</Button>
     </form>
   </details>
@@ -115,6 +127,8 @@ export function OperationsControls({school}:{school:string}){
     }catch(e){setError(failure(e));toast.error(failure(e))}
     finally{setBusy(false)}
   }
+  const [selection,choose]=useState<Selection>({})
+  const [section,setSection]=useState<Section>("Overview")
   const [query,setQuery]=useState("")
   const [filter,setFilter]=useState("all")
   const assets=data?.assets?.filter(a=>
@@ -126,6 +140,8 @@ export function OperationsControls({school}:{school:string}){
     {error&&<p role="alert" className="text-destructive">{error}</p>}
     {!data&&!error&&<p role="status">Loading records…</p>}
     {data?.policy&&<Settings rules={data.policy} routes={data.routes} save={save}/>}
+    {data?.suite&&<SuitePanel data={data} save={save} section={section} select={setSection} selection={selection} choose={choose}/>}
+    {section==="Overview"&&<>
     {data?.routes&&<section className={panel}>
       <h3 className="font-semibold">Route occupancy</h3>
       {!data.routes.length&&<p className={small}>Add a route under Transport to assign seats.</p>}
@@ -165,6 +181,7 @@ export function OperationsControls({school}:{school:string}){
             (h.previous_location||"Unset")+" → "+h.location:h.previous_quantity+" → "+h.quantity+" units"}</p>
         </div>)}
       </section>
+    </>}
     </>}
   </fieldset>
 }
