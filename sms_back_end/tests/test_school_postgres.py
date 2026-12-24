@@ -3173,3 +3173,61 @@ def test_learner_leave(workspace, monkeypatch):
     with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
         bind_school(separate,a.id)
         assert separate.scalar(text("SELECT count(*) FROM learner_leave"))==0
+
+
+def test_assessment_templates_and_custom_grade_weights(workspace):
+    from datetime import date, timedelta
+    from decimal import Decimal
+    from pydantic import ValidationError
+    from routes import academic_core as ac
+    from routes.school_setup import configure, Setup, options
+    from routes.register import classes
+    from database.multi_tenant_school_management.models import Grade, Subject
+    from utils.school_policy import Rules, rules_for
+    from database.session import bind_school
+    db,user,(a,b),_=workspace
+    ctx=select_school(db,user,b)
+    db.add_all([Grade(name=uuid4().hex),Subject(name=uuid4().hex)])
+    db.flush()
+    catalog=options(db,ctx)
+    grade=catalog["grades"][0]["id"]
+    subject=catalog["subjects"][0]["id"]
+    start=date(2027,1,4)
+    dates=dict(start_date=start,end_date=date(2027,4,1))
+    configure(Setup(school_id=b.id,calendar=dict(name="Year",**dates,terms=[dict(name="Term",**dates)]),
+                    classes=[dict(grade_id=grade,name=uuid4().hex,capacity=5,subjects=[subject])]),db,ctx)
+    room=classes(db,ctx)["rooms"][0]
+    term=db.query(ac.AcademicTerm).filter_by(school_id=b.id).one()
+    cfg=ac.get_configuration(db,ctx)
+    data=cfg.rules.model_dump()
+    data.update(categories=[dict(name="Oral",exam_days=True)],exam_days=[2,3],
+                holidays=[dict(name="Closed",start=start+timedelta(days=1),end=start+timedelta(days=1))],
+                grade_rules={grade:dict(weights={"Oral":30,"test":70})},
+                periods=[dict(name="Speaking",category="Oral",first_day=1,last_day=5,max_score=20,weight="0.5")])
+    with pytest.raises(ValidationError):
+        Rules(**{**data,"categories":[dict(name="Oral"),dict(name="oral")]})
+    with pytest.raises(ValidationError):
+        Rules(**{**data,"weights":{"Foreign":100}})
+    cfg.rules=Rules(**data)
+    saved=ac.save_configuration(cfg,db,ctx)
+    opts=ac.assessment_options(term.id,db,ctx)
+    chosen=opts["periods"][0]
+    assert chosen["suggested"]==start+timedelta(days=2)
+    assert saved.rules.for_grade(room["grade"]).percentage({"Oral":[Decimal("0.9"),1],"test":[Decimal("0.7"),1]})==76
+    assert saved.rules.weights=={}
+    test=ac.AssessmentCreate(academic_year_id=term.academic_year_id,term_id=term.id,class_id=room["id"],
+        subject_id=subject,title="Oral exercise",assessment_type="Oral",period_template="Speaking",
+        assessment_date=chosen["suggested"],max_score=chosen["max_score"],weight=chosen["weight"])
+    for fields in (dict(assessment_type="Foreign"),dict(assessment_date=start),dict(assessment_date=start+timedelta(days=9))):
+        with pytest.raises(HTTPException):
+            ac.create_assessment(test.model_copy(update=fields),db,ctx)
+    item=ac.create_assessment(test,db,ctx)
+    assert item.assessment_type=="Oral" and item.max_score==20 and item.weight==Decimal("0.5")
+    saved.rules.periods=[]
+    saved.rules.categories[0].active=False
+    ac.save_configuration(saved,db,ctx)
+    assert "Oral" not in ac.assessment_options(term.id,db,ctx)["categories"]
+    assert db.get(ac.Assessment,item.id).assessment_type=="Oral"
+    with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as other:
+        bind_school(other,a.id)
+        assert "Oral" not in rules_for(other,a.id).available_categories()

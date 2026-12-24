@@ -1,5 +1,6 @@
 "use client"
 
+import {AssessmentFields} from "./assessment-fields"
 import {DailyCorrection,LessonRegister} from "@/components/lesson-register"
 
 import { FormDialog } from "@/components/ui/form-dialog"
@@ -70,7 +71,7 @@ export function Attendance({id,course,today,lessons}:Scope & {lessons?:boolean})
   </section>
 }
 
-type Exam={weight:number,id:string,title:string,assessment_date:string,max_score:string,is_locked:boolean,is_published:boolean}
+type Exam={assessment_type:string,weight:number,id:string,title:string,assessment_date:string,max_score:string,is_locked:boolean,is_published:boolean}
 type Mark={linked?:string,source?:string,id:string,name:string,number:string,score:string,state:string,remarks:string,saved:boolean}
 const exams="/api/academic/assessments"
 
@@ -130,6 +131,7 @@ function Sheet({test,id,reviewTerm}:{test:Exam,id:string,reviewTerm?:string}){
 }
 
 function Tests({id,course,term,marks}:{id:string,course:Course,term:Term,marks:boolean}){
+  const [version,reset]=useState(0)
   const list=useList<Exam>(id,exams+"?term_id="+term.id+"&class_id="+course.class_id+"&subject_id="+course.subject_id)
   const [selected,select]=useState("")
   const [message,notify]=useState("")
@@ -142,7 +144,7 @@ function Tests({id,course,term,marks}:{id:string,course:Course,term:Term,marks:b
     try{
       await api.post(exams,{...Object.fromEntries(new FormData(form)),term_id:term.id,academic_year_id:course.academic_year_id,
         class_id:course.class_id,subject_id:course.subject_id},config(id))
-      form.reset();notify("Assessment created. Open Marks to record scores.");list.reload()
+      form.reset();reset(n=>n+1);notify("Assessment created. Open Marks to record scores.");list.reload()
     }catch(e){notify(failure(e))}
     finally{setBusy(false)}
   }
@@ -155,16 +157,12 @@ function Tests({id,course,term,marks}:{id:string,course:Course,term:Term,marks:b
     <TaskViews label="Assessment tasks" tasks={[
       { label: "Term assessments", icon: "list", content: <>
         {!list.rows.length&&<p>No assessments for this term.</p>}
-        {list.rows.map(t=><div key={t.id} className="border-t pt-3"><strong>{t.title}</strong> · {t.assessment_date} · {t.max_score} marks · Weight {Number(t.weight)} · {t.is_locked?"Locked":t.is_published?"Published":"Draft"}</div>)}
+        {list.rows.map(t=><div key={t.id} className="border-t pt-3"><strong>{t.title}</strong> · {t.assessment_type} · {t.assessment_date} · {t.max_score} marks · Weight {Number(t.weight)} · {t.is_locked?"Locked":t.is_published?"Published":"Draft"}</div>)}
       </> },
       { label: "New assessment", icon: "add", dialog: true, busy, feedback: message, content: <>
         <form onSubmit={create} className="grid gap-3 sm:grid-cols-2">
           <label>Assessment title<input className={field} name="title" required minLength={2} maxLength={160}/></label>
-          <label>Type<select className={field} name="assessment_type">{["test","exam","quiz","project","assignment","practical","other"].map(s=><option key={s}>{s}</option>)}</select></label>
-          <label>Date<input className={field} required type="date" name="assessment_date" min={term.start} max={term.end}/></label>
-            <label>Relative weight<input className={field} name="weight" type="number" required min="0.0001" max="999.9999" step="0.0001" defaultValue="1"/>
-              <span className={muted}>Use 2 to count twice as much as 1 within the same category.</span></label>
-          <label>Maximum mark<input className={field} name="max_score" type="number" required min="0.01" step="0.01" defaultValue="100"/></label>
+          <AssessmentFields key={id+term.id+version} school={id} term={term.id} start={term.start} end={term.end}/>
           <Button disabled={busy}>Create assessment</Button>
         </form>
       </> },

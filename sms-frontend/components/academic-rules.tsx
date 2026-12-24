@@ -3,7 +3,7 @@ import { useState } from "react"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 
-const categories = ["assignment","quiz","test","project","practical","exam","other"]
+const standard = ["assignment","quiz","test","project","practical","exam","other"]
 type Option={id:string;name:string}
 export type Catalog={grades:(Option & {subjects:Option[]})[];subjects:Option[];minimum_courses:number}
 type Promotion = { average:number; pass_mark:number; subjects:number
@@ -14,6 +14,8 @@ type Report={template:"standard"|"detailed"|"summary";signature:string;report_ti
 export type Override = {promotion:Promotion|"manual"|null;weights:Weights|null;grades:Band[]|null;report:Report|null}
 const inherit:Override={promotion:null,weights:null,grades:null,report:null}
 export type AcademicRules = Report & {
+  categories?: {name:string,active:boolean,exam_days:boolean}[]
+  periods?: {name:string,category:string,first_day:number,last_day:number,max_score:string,weight:string}[]
   grades:Band[]
   grade_rules:Record<string,Override>
   promotion:Promotion|null
@@ -28,6 +30,20 @@ function invalidScale(grades:Band[]){
     new Set(grades.map(g=>g.label.trim().toLowerCase())).size!==grades.length
 }
 export function invalidRules(r:AcademicRules,catalog:Catalog){
+  const categories=r.categories??[]
+  const names=new Set([...standard,"__proto__","constructor","prototype"])
+  for(const c of categories){
+    const key=c.name.trim().toLowerCase()
+    if(!key||names.has(key))return "Choose distinct assessment category names."
+    names.add(key)
+  }
+  const periods=new Set<string>()
+  for(const p of r.periods??[]){
+    const key=p.name.trim().toLowerCase()
+    if(key.length<2||periods.has(key)||p.first_day<1||p.last_day<p.first_day||!Number(p.max_score)||!Number(p.weight))return "Check template names, dates and marks."
+    if(!standard.includes(p.category)&&!categories.some(c=>c.active&&c.name===p.category))return "Choose active categories for all period templates."
+    periods.add(key)
+  }
   const issue=" grading scale must start at 0% and have increasing thresholds and unique labels."
   if(invalidScale(r.grades))return "School"+issue
   if(!r.report_title.trim())return "Enter the school report title."
@@ -51,7 +67,7 @@ export function invalidRules(r:AcademicRules,catalog:Catalog){
 
 const section="space-y-3 rounded-2xl border bg-card p-5 text-sm min-w-0"
 const hint="text-muted-foreground"
-export function AcademicOptions({rules,change:update,catalog,attendance,leave}:{attendance:React.ReactNode,leave:React.ReactNode,catalog:Catalog,rules:AcademicRules,change:(v:Partial<AcademicRules>)=>void}){
+export function AcademicOptions({saved,rules,change:update,catalog,attendance,leave}:{saved:AcademicRules,attendance:React.ReactNode,leave:React.ReactNode,catalog:Catalog,rules:AcademicRules,change:(v:Partial<AcademicRules>)=>void}){
   const [selected,select]=useState("")
   const grade=catalog.grades.find(g=>g.id===selected)
   const custom=grade?rules.grade_rules[grade.id]:undefined
@@ -89,8 +105,15 @@ export function AcademicOptions({rules,change:update,catalog,attendance,leave}:{
     ids.splice(index+delta,0,grade)
     change({promotion:{...promotion,grade_order:ids}})
   }
+  const extra=rules.categories??[]
+  const periods=rules.periods??[]
+  const categories=[...standard,...extra.map(c=>c.name)]
+  const active=[...standard,...extra.filter(c=>c.active).map(c=>c.name)]
+  function period(i:number,patch:Partial<typeof periods[number]>){
+    update({periods:periods.map((p,j)=>i===j?{...p,...patch}:p)})
+  }
   const total=Object.values(weights).reduce((a,b)=>a+b,0)
-  const tasks = ["Attendance and exams", "Staff leave", "Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules", "Admission numbers", "Holidays"]
+  const tasks = ["Attendance and exams", "Staff leave", "Assessment categories", "Period templates", "Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules", "Admission numbers", "Holidays"]
     const [task, setTask] = useState(tasks[0])
     return <>
       <label className="block text-sm font-medium">Rule to configure
@@ -100,6 +123,36 @@ export function AcademicOptions({rules,change:update,catalog,attendance,leave}:{
         </select>
       </label>
       {task==="Attendance and exams" && attendance}
+      {task==="Assessment categories"&&<section className={section}>
+        <h3 className="font-semibold">School assessment categories</h3>
+        <p className={hint}>Standard categories include {standard.join(", ")}. Set percentages under Assessment weights. Retiring a category keeps its marks and weights.</p>
+        {extra.map((c,i)=>{
+          const fixed=saved.categories?.some(x=>x.name===c.name)
+          function edit(patch:Partial<typeof c>){update({categories:extra.map((v,j)=>i===j?{...v,...patch}:v)})}
+          return <div key={i} className="space-y-3 border-t pt-3">
+            <label className="block">Category name<Input required readOnly={fixed} maxLength={40} value={c.name} onChange={e=>edit({name:e.target.value})}/></label>
+            <label className="block"><input type="checkbox" checked={c.exam_days} onChange={e=>edit({exam_days:e.target.checked})}/> Apply exam weekday restrictions</label>
+            {fixed?<label className="block"><input type="checkbox" checked={c.active} onChange={e=>edit({active:e.target.checked})}/> Available for new assessments</label>:
+              <Button type="button" variant="outline" onClick={()=>update({categories:extra.filter((_,j)=>i!==j)})}>Remove</Button>}
+          </div>
+        })}
+        <Button type="button" onClick={()=>update({categories:[...extra,{name:"",active:true,exam_days:false}]})}>Add category</Button>
+      </section>}
+      {task==="Period templates"&&<section className={section}>
+        <h3 className="font-semibold">Reusable assessment periods</h3>
+        <p className={hint}>Day 1 is the first calendar day of each term. Templates appear when the full period fits and at least one assessment day is allowed. Marks and weight are editable defaults.</p>
+        {periods.map((p,i)=><div key={i} className="grid gap-3 border-t pt-3 sm:grid-cols-2">
+          <label>Template name<Input required minLength={2} maxLength={100} value={p.name} onChange={e=>period(i,{name:e.target.value})}/></label>
+          <label>Category<select className="block w-full rounded-lg border bg-card p-2" required value={p.category} onChange={e=>period(i,{category:e.target.value})}>
+            <option value="">Select category</option>{active.map(x=><option key={x}>{x}</option>)}</select></label>
+          <label>First day<Input type="number" min={1} required value={p.first_day||""} onChange={e=>period(i,{first_day:Number(e.target.value)})}/></label>
+          <label>Last day<Input type="number" min={p.first_day||1} required value={p.last_day||""} onChange={e=>period(i,{last_day:Number(e.target.value)})}/></label>
+          <label>Maximum mark<Input type="number" min="0.01" step="0.01" max="99999999.99" required value={p.max_score} onChange={e=>period(i,{max_score:e.target.value})}/></label>
+          <label>Relative weight<Input type="number" min="0.0001" step="0.0001" max="999.9999" required value={p.weight} onChange={e=>period(i,{weight:e.target.value})}/></label>
+          <Button type="button" variant="outline" onClick={()=>update({periods:periods.filter((_,j)=>j!==i)})}>Remove template</Button>
+        </div>)}
+        <Button type="button" onClick={()=>update({periods:[...periods,{name:"",category:"",first_day:1,last_day:1,max_score:"",weight:"1"}]})}>Add template</Button>
+      </section>}
       {task==="Staff leave" && leave}
       {["Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules"].includes(task) && <section className={section}>
         <label className="block max-w-lg font-medium">Apply rules to
@@ -218,7 +271,7 @@ export function AcademicOptions({rules,change:update,catalog,attendance,leave}:{
       <p className={hint}>Use 0 to exclude a type. Each subject needs a score in every weighted type. Individual weights still apply within each type.</p>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {categories.map(key=><label className="capitalize" key={key}>{key} %<Input type="number" min={0} max={100}
-          value={weights[key]??0} onChange={e=>change({weights:{...weights,[key]:Number(e.target.value)}})}/></label>)}
+          value={Object.hasOwn(weights,key)?weights[key]:0} onChange={e=>change({weights:{...weights,[key]:Number(e.target.value)}})}/></label>)}
       </div>
       <p aria-live="polite" className={total===100?"font-semibold":"text-destructive"}>Total {total}% of 100%</p>
     </>:<p className={hint}>Each assessment uses its own weight.</p>}

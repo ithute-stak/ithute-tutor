@@ -108,7 +108,8 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
       {view==="edit"&&<Button type="button" variant="outline" onClick={()=>setView("history")}>Change history</Button>}
     </div>
     {view==="history"?<PolicyHistory school={school} restore={pending||dirty?undefined:previous=>{
-      setDraft(previous)
+      const retired=(config.rules.categories??[]).filter(c=>!previous.categories?.some(x=>x.name===c.name))
+      setDraft({...previous,categories:[...(previous.categories??[]),...retired.map(c=>({...c,active:false}))],periods:previous.periods??[]})
       setError("")
       setNotice("Restored to draft. Review before saving.")
       setView("edit")
@@ -126,7 +127,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
       <p className="text-sm">Leave blank to apply now. A future date starts at midnight in the school’s time zone. Cancel a pending change before scheduling another.</p>
     </section>:<>
     <fieldset disabled={busy} className="min-w-0 space-y-4">
-      <AcademicOptions key={school} catalog={catalog} rules={rules} change={change}
+      <AcademicOptions saved={config.rules} key={school} catalog={catalog} rules={rules} change={change}
         attendance={<section className={panel}>
       <h2 className="text-lg font-semibold">Attendance &amp; examinations</h2>
       <p className="text-muted-foreground">Choose at least one day per row. These rules apply to new entries within an open term.</p>
