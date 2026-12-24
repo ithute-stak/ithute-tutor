@@ -12,6 +12,7 @@ export const sections=[
   ["marks","Marks",PencilLine],
   ["timetable","Timetable",CalendarDays],
   ["assignments","Assignments",BookOpen],
+  ["paths","Learning paths",BookOpen],
   ["notices","Announcements",Bell],
 ] as const
 

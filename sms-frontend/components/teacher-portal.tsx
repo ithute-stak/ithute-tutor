@@ -1,4 +1,5 @@
 "use client"
+import {ManagePaths} from "./learning-paths"
 import {DatedSchedule} from "./dated-schedule"
 
 import {useEffect,useState} from "react"
@@ -85,6 +86,7 @@ export function TeacherPortal({id,school}:{id:string,school:string}){
         </select>
       </label>
       {tab==="attendance"?<Attendance lessons={home.lessons} key={course.id} id={id} course={course} today={home.today}/>:
+       tab==="paths"?home.learning&&course.current?<ManagePaths key={course.id} school={id} room={course.class_id} subject={course.subject_id} teacher/>:<p>Learning paths require an active course and online learning.</p>:
        tab==="assignments"?home.learning&&course.current?<Assignments key={course.id} id={id} course={course} today={home.today} refresh={refresh}/>:
        <p>{home.learning?"Choose a current teaching assignment.":"Online assignments are disabled for this school."}</p>:
        <Assessments key={course.id} id={id} course={course} today={home.today} marks={tab==="marks"}/>}

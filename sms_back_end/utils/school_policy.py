@@ -143,6 +143,8 @@ class Gradebook(Fields):
 
 
 class Rules(ReportTemplate):
+    learning_paths: bool = False
+    teacher_paths: bool = False
     gradebook: Gradebook = Field(default_factory=Gradebook)
     categories: list[AssessmentCategory] = Field(default_factory=list)
     periods: list[PeriodTemplate] = Field(default_factory=list)

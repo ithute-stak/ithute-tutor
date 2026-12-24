@@ -1,4 +1,5 @@
 "use client"
+import {LearnerPaths} from "./learning-paths"
 
 import {SharedRecord} from "./school-records"
 
@@ -70,6 +71,7 @@ function Contents({id,tab,data,refresh}:{id:string,tab:string,data:Student,refre
         <Resource url={l.resource_url} label="Open learning resource"/>
       </details>)}
     </> },
+    { label: "Learning paths", icon: "list", content: <LearnerPaths key={id} school={id} lessons={data.lessons} subjects={data.subjects}/> },
     { label: "Study plans", icon: "calendar", available: Boolean(data.study_plans?.length), content: <>
       <Plans plans={data.study_plans}/>
     </> },

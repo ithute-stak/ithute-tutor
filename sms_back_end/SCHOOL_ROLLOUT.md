@@ -413,3 +413,27 @@ The existing calculation is unchanged until a contribution is enabled.
   record. It does not publish reports or send email. Reviewed PDFs remain the
   stored version until the existing preview and publication process issues a
   replacement. Schools using on-demand PDFs still generate them on request.
+
+## Phase 9 — Learning paths
+
+Apply tutor20270122_paths before starting the API. Give the application role
+SELECT, INSERT and UPDATE on learning_paths and only SELECT and INSERT on
+lesson_progress. Both use forced school row security.
+
+- In School Configurations, choose Learning paths in school rules. The learning
+  module must be available. Enabling paths and allowing teacher management
+  are independent opt-ins. Changes support the usual review and scheduling.
+- Managers use Learning centre → Lessons → Learning paths. Select a class and
+  subject with published lessons. Teachers with permission use Learning paths
+  in a current assignment, publish their own lessons and manage their own paths.
+  A manager can edit any path. If a manager adds another author's lesson to a
+  teacher path, that teacher must remove the unavailable step to save a change.
+- Choose lessons, reorder and save a draft or publish to the class. Paths stay
+  attached to that class and subject until withdrawn. Progress lists show only
+  current eligible enrolments. A new enrolment starts fresh.
+- Students use Learning materials → Learning paths. Ordered paths require
+  earlier steps to be completed first. Reading published lessons remains
+  unrestricted within the enrolled course. Self-reported completion has no
+  effect on assessments, marks or informal practice.
+- Withdrawing a path or disabling paths preserves progress. Only steps in the
+  current list count. Removing and restoring a step restores its completion.

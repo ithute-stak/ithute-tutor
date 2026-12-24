@@ -857,6 +857,62 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     learner = SchoolContext(b.id, "student", student.id)
     from routes import lms
     monkeypatch.setattr(lms, "notify_user", lambda *args, **kwargs: None)
+    from routes import learning_paths as paths
+    subject = assignment.subject_id
+    assert not paths.manage(dest, subject, db, ctx)["enabled"]
+    assert not paths.mine(db, learner)["enabled"]
+    steps = []
+    for title in ("Introduction", "Revision"):
+        lesson = lms.create_lesson(lms.LessonCreate(class_id=dest, subject_id=subject, title=title), db, staff)
+        lms.publish_lesson(lesson.id, db, staff)
+        steps.append(lesson.id)
+    plan = paths.Path(school_id=b.id, room=dest, subject=subject, title="Unit one",
+                      published=False, ordered=True, steps=steps)
+    settings = get_configuration(db, ctx)
+    settings.rules.learning_paths = True
+    settings = save_configuration(settings, db, ctx)
+    with pytest.raises(HTTPException, match="editing"):
+        paths.save(plan, db, staff)
+    settings.rules.teacher_paths = True
+    save_configuration(settings, db, ctx)
+    with pytest.raises(HTTPException, match="assigned"):
+        paths.manage(dest, subject, db, outsider)
+    with pytest.raises(HTTPException, match="distinct"):
+        paths.save(plan.model_copy(update={"steps": steps[:1]*2}), db, staff)
+    draft_path = paths.save(plan, db, staff)
+    assert not paths.mine(db, learner)["paths"]
+    plan = plan.model_copy(update=dict(draft_path, published=True))
+    published = paths.save(plan, db, staff)
+    with pytest.raises(HTTPException, match="changed"):
+        paths.save(plan, db, staff)
+    work = paths.mine(db, learner)
+    mark = paths.Completion(**published, school_id=b.id, placement=work["placement"], lesson=steps[1])
+    with pytest.raises(HTTPException, match="earlier"):
+        paths.complete(mark, db, learner)
+    with pytest.raises(HTTPException, match="unavailable"):
+        paths.complete(mark.model_copy(update={"school_id":a.id}), db, learner)
+    for step in [*steps, steps[0]]:
+        paths.complete(mark.model_copy(update={"lesson":step}), db, learner)
+    assert paths.mine(db, learner)["paths"][0]["done"] == steps
+    assert paths.manage(dest, subject, db, staff)["paths"][0]["progress"][0]["count"] == 2
+    paths.save(plan.model_copy(update=dict(published, published=False)), db, ctx)
+    assert not paths.mine(db, learner)["paths"]
+    with pytest.raises(HTTPException, match="changed"):
+        paths.complete(mark, db, learner)
+    flexible = paths.save(plan.model_copy(update=dict(id=None, revision=0, ordered=False)), db, ctx)
+    paths.complete(mark.model_copy(update=flexible), db, learner)
+    assert paths.mine(db, learner)["paths"][0]["done"] == [steps[1]]
+    settings = get_configuration(db, ctx)
+    settings.rules.learning_paths = False
+    settings.rules.teacher_paths = False
+    save_configuration(settings, db, ctx)
+    assert not paths.mine(db, learner)["enabled"]
+    with pytest.raises(HTTPException, match="unavailable"):
+        paths.complete(mark.model_copy(update=flexible), db, learner)
+    with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
+        bind_school(separate,a.id)
+        assert not separate.scalar(text("SELECT count(*) FROM learning_paths"))
+        assert not separate.scalar(text("SELECT count(*) FROM lesson_progress"))
     task = lms.create_assignment(lms.AssignmentCreate(
         class_id=dest, subject_id=assignment.subject_id, title="Practice", instructions="Show working"), db, staff)
     lms.publish_assignment(task.id, db, staff)
