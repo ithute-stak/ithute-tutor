@@ -53,7 +53,6 @@ def create_student_attendance(
     ),
 ):
     leave.lock_admins(db,context.school_id)
-    leave.unlocked(leave.config(db,context.school_id),payload.attendance_date)
     request_id=leave.approved(db,context.school_id,payload.attendance_date).get(payload.student_id)
     if request_id and payload.status!="excused":
         raise HTTPException(409,"Approved leave must be recorded as excused.")
@@ -69,6 +68,7 @@ def create_student_attendance(
     )
     if enrollment is None:
         raise HTTPException(status_code=404, detail="Student is not enrolled in this school")
+    leave.unlocked(leave.config(db,context.school_id),payload.attendance_date,db,enrollment.class_id,context)
     if payload.classroom_id is not None and enrollment.class_id != payload.classroom_id:
         raise HTTPException(status_code=400, detail="Student is not enrolled in the selected class")
 
@@ -138,7 +138,7 @@ def update_student_attendance(
     if attendance is None:
         raise HTTPException(status_code=404, detail="Attendance record not found in this school")
 
-    leave.protect(db,context.school_id,attendance)
+    leave.protect(db,context.school_id,attendance,context)
     open_period(db, context.school_id, attendance.attendance_date)
     if payload.status is not None and payload.status not in {"present", "late", "absent", "excused"}:
         raise HTTPException(422, "Invalid attendance status")
@@ -165,7 +165,7 @@ def delete_student_attendance_route(
     entry = _school_record(db, attendance_id, context)
     if entry is None:
         raise HTTPException(status_code=404, detail="Attendance record not found in this school")
-    leave.protect(db,context.school_id,entry)
+    leave.protect(db,context.school_id,entry,context)
     open_period(db, context.school_id, entry.attendance_date)
     attendance = delete_attendance(db, attendance_id)
     if not attendance:

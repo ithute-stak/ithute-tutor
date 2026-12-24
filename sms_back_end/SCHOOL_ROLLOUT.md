@@ -307,3 +307,29 @@ Managers review school-wide requests in the class register. The monthly report
 uses the selected class and register month and counts only recorded days.
 Future approvals appear in the register for teachers to save as excused on the day.
 Cancellation reverses only linked marks, subject to open periods and locks.
+
+### Phase 7 · Lesson registers and attendance lock exceptions
+
+Apply tutor20270120_lessons before updating the API. Grant SELECT, INSERT and
+UPDATE on lesson_attendance to the restricted runtime role. Check that forced
+school row security is enabled. Keep records in place on application rollback.
+
+* School Configurations → Attendance & leave → Edit leave settings enables
+  lesson registers per school. Existing schools stay on daily attendance.
+  A teacher opens Attendance for a class and subject, chooses the school date
+  and selects Lesson attendance. Managers use the class register.
+* A lesson follows its original timetable occurrence, including a moved booking.
+  Marked occurrences cannot be moved or skipped and their periods cannot be
+  deleted. Only enrolled learners registered for that subject appear. Approved
+  leave displays as excused without overwriting a previous lesson absence.
+  Recorded present or late lessons conflict with leave approval.
+* Daily totals, family attendance and report cards continue to count daily
+  marks only. Save the daily register independently. Disabling lesson marking
+  hides lesson registers and retains saved marks.
+* Set a lock through a school date, then use Add exception. Choose a class,
+  locked date, daily or lesson register, inclusive expiry and reason. Only
+  managers can use it unless assigned teachers are included. A lesson window
+  covers that class's lessons on the chosen day. Revoke a window to end it early.
+  Exception windows cannot reopen closed terms, change enrolment or bypass
+  teacher assignment checks. Lock changes, grants, revocations and corrections
+  are written to the school audit log. Expiry uses the school's local date.

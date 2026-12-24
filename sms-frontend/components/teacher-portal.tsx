@@ -11,7 +11,7 @@ import {useSection} from "./teacher-navigation"
 import {Attendance,Assessments,type Course} from "./teacher-records"
 import {config,field,muted,panel} from "./portal-controls"
 
-type Home={today:string,learning:boolean,teaching_assignments:Course[],schedule:(Slot & {assignment_id:string})[],
+type Home={lessons?:boolean,today:string,learning:boolean,teaching_assignments:Course[],schedule:(Slot & {assignment_id:string})[],
   pending_marking:{class_id:string,subject_id:string}[],notices?:Notice[]}
 
 function room(c:Course){return c.grade.replace(/^Grade-/,"Grade ")+" · "+c.classroom}
@@ -84,7 +84,7 @@ export function TeacherPortal({id,school}:{id:string,school:string}){
           {courses.map(c=><option key={c.id} value={c.id}>{room(c)} · {c.subject} · {period(c)}</option>)}
         </select>
       </label>
-      {tab==="attendance"?<Attendance key={course.id} id={id} course={course} today={home.today}/>:
+      {tab==="attendance"?<Attendance lessons={home.lessons} key={course.id} id={id} course={course} today={home.today}/>:
        tab==="assignments"?home.learning&&course.current?<Assignments key={course.id} id={id} course={course} today={home.today} refresh={refresh}/>:
        <p>{home.learning?"Choose a current teaching assignment.":"Online assignments are disabled for this school."}</p>:
        <Assessments key={course.id} id={id} course={course} today={home.today} marks={tab==="marks"}/>}

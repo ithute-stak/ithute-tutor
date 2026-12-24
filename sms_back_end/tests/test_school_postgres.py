@@ -731,6 +731,61 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
         assert not separate.scalar(text("SELECT count(*) FROM schedule_rules"))
         assert not separate.scalar(text("SELECT count(*) FROM school_rooms"))
     remove_period(period.id,db,ctx)
+    from routes import learner_leave as leave, lesson_register as lessons
+    assert lessons.read(dest,today,None,db,staff) is None
+    first,second=[create_timetable_entry(slot.model_copy(update=dict(
+        day_of_week=today.isoweekday(),start_time=later.starts.replace(hour=h),
+        end_time=later.ends.replace(hour=h+1))),db,ctx) for h in (10,11)]
+    cfg=leave.configure(leave.Rules(school_id=b.id,revision=0,locked_through=today,lessons=True),db,ctx)
+    assert len(lessons.read(dest,today,None,db,staff))==2
+    def roll_for(t):
+        return lessons.Roll(school_id=b.id,original=today,period=t.id,day=today,room=dest,
+            assignment=classes_assignment.id,marks={student.id:dict(status="present",revision=0)})
+    w=leave.ExceptionWindow(room=dest,day=today,scope="lesson",through=today,reason="Late submission")
+    cfg.exceptions=[w]
+    cfg=leave.configure(cfg,db,ctx)
+    with pytest.raises(HTTPException,match="locked"):
+        lessons.save(roll_for(first),db,staff)
+    cfg.exceptions[0].teachers=True
+    cfg=leave.configure(cfg,db,ctx)
+    with pytest.raises(HTTPException,match="locked"):
+        mark(dest,roll,db,staff)
+    with pytest.raises(HTTPException):
+        lessons.save(roll_for(first),db,outsider)
+    for t in (first,second):
+        assert lessons.save(roll_for(t),db,staff)["recorded"]==1
+    with pytest.raises(HTTPException,match="changed"):
+        lessons.save(roll_for(first),db,staff)
+    assert len(get_all_student_attendance(db,staff))==1
+    assert leave.monthly(dest,today,db,ctx)[0]["late"]==1
+    assert all(i["rows"][0]["status"]=="present" for i in lessons.read(dest,today,None,db,staff))
+    with pytest.raises(HTTPException,match="recorded"):
+        remove_period(first.id,db,ctx)
+    with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
+        bind_school(separate,a.id)
+        assert not separate.scalar(text("SELECT count(*) FROM lesson_attendance"))
+    assert classes(db,staff)["lessons"] and my_portal(db,staff)["lessons"]
+    with pytest.raises(HTTPException,match="locked"):
+        leave.unlocked(cfg,today,db,src,staff,"lesson")
+    with monkeypatch.context() as m:
+        m.setattr(leave,"school_today",lambda *_:today+timedelta(days=1))
+        with pytest.raises(HTTPException,match="locked"):
+            lessons.save(roll_for(first),db,staff)
+    cfg.exceptions=[w.model_copy(update={"scope":"daily"})]
+    cfg=leave.configure(cfg,db,ctx)
+    leave.unlocked(cfg,today,db,dest,ctx)
+    from routes.register import Correction, correct
+    correction=Correction(school_id=b.id,student=student.id,day=today,previous="late",status="present")
+    assert roster(dest,today,db,ctx)[0]["correctable"]
+    correct(dest,correction,db,ctx)
+    with pytest.raises(HTTPException,match="changed"):
+        correct(dest,correction,db,ctx)
+    correct(dest,correction.model_copy(update={"previous":"present","status":"late"}),db,ctx)
+    with pytest.raises(HTTPException,match="locked"):
+        lessons.save(roll_for(first),db,ctx)
+    cfg.exceptions=[]
+    cfg.locked_through=None
+    leave.configure(cfg,db,ctx)
     publish_assessment(exam.id, True, db, ctx)
     assert _family_snapshot(db,ctx,student.id)["results"][0]["score"] == 45
     card = report_card(student.id, term.id, db, ctx)

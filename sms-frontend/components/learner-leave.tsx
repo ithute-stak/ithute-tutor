@@ -10,7 +10,8 @@ import {failure} from "./school-services"
 import {field,muted,panel,config,useList,Load} from "./portal-controls"
 
 const base="/api/learner-leave"
-type Rules={revision:number,school_id:string,guardians:boolean,learners:boolean,categories:string[],maximum:number|null,backdate:number|null,reason_required:boolean,locked_through:string|null}
+type WindowRule={room:string,day:string,scope:"daily"|"lesson",through:string,teachers:boolean,reason:string}
+type Rules={lessons:boolean,exceptions:WindowRule[],revision:number,school_id:string,guardians:boolean,learners:boolean,categories:string[],maximum:number|null,backdate:number|null,reason_required:boolean,locked_through:string|null}
 type Entry={id:string,name?:string,category:string,reason:string,starts:string,ends:string,status:string,days:string[]}
 type Mine=Pick<Rules,"categories"|"maximum"|"reason_required">&{enabled:boolean,requests:Entry[]}
 
@@ -42,29 +43,70 @@ function useLeave<T>(school:string,path:string){
 
 export function LeaveSettings({school}:{school:string}){
   const {data,error,busy,reload,save}=useLeave<Rules>(school,"/rules")
+  const [adding,add]=useState(false)
+  const [rooms,setRooms]=useState<{id:string,name:string}[]>([])
+  useEffect(()=>{
+    const controller=new AbortController()
+    api.get("/api/workspace/register",{...config(school),signal:controller.signal}).then(res=>{
+      if(!controller.signal.aborted)setRooms(res.data.rooms)
+    }).catch(e=>{if(!controller.signal.aborted)toast.error(failure(e))})
+    return ()=>controller.abort()
+  },[school])
   if(!data)return <Load error={error} reload={reload}/>
+  const exceptions=data.exceptions??[]
   return <section className={panel}>
-    <h2 className="text-xl font-semibold">Learner leave</h2>
+    <h2 className="text-xl font-semibold">Attendance and learner leave</h2>
+    <p>Lesson registers {data.lessons?"enabled":"disabled"} · Daily totals stay separate.</p>
     <p>{[data.guardians&&"Guardians",data.learners&&"Learners"].filter(Boolean).join(" · ")||"Requests disabled"} · {data.categories.length} categories</p>
     <p className={muted}>{data.locked_through?"Attendance locked through "+data.locked_through:"No additional attendance lock"}</p>
     <FormDialog title="Edit leave settings" busy={busy} feedback={error}>
       <form className="space-y-4" onSubmit={e=>{
         e.preventDefault()
         const f=new FormData(e.currentTarget)
-        void save("rules",{revision:data.revision,guardians:f.has("guardians"),learners:f.has("learners"),reason_required:f.has("reason_required"),
+        void save("rules",{revision:data.revision,lessons:f.has("lessons"),exceptions,guardians:f.has("guardians"),learners:f.has("learners"),reason_required:f.has("reason_required"),
           categories:String(f.get("categories")).split("\n").map(x=>x.trim()).filter(Boolean),
           maximum:f.get("maximum")||null,backdate:f.get("backdate")||null,locked_through:f.get("locked_through")||null})
       }}>
+        <label className="block"><input name="lessons" type="checkbox" defaultChecked={data.lessons}/> Enable lesson attendance</label>
         {(["guardians","learners","reason_required"] as const).map((key,i)=><label key={key} className="block">
           <input type="checkbox" name={key} defaultChecked={data[key]}/> {["Allow guardian requests","Allow learner requests","Require a reason"][i]}</label>)}
         <label className="block">Categories, one per line<textarea className={field} name="categories" defaultValue={data.categories.join("\n")}/></label>
         <p className={muted}>Leave limits blank for unlimited requests within the active placement and open year.</p>
         <label className="block">Maximum school days per request<input className={field} name="maximum" type="number" min={1} defaultValue={data.maximum??""}/></label>
         <label className="block">Days allowed in the past<input className={field} name="backdate" type="number" min={0} defaultValue={data.backdate??""}/></label>
-        <label className="block">Lock daily attendance through<input className={field} type="date" name="locked_through" defaultValue={data.locked_through??""}/></label>
+        <label className="block">Lock daily and lesson attendance through<input className={field} type="date" name="locked_through" defaultValue={data.locked_through??""}/></label>
         <Button disabled={busy}>Save settings</Button>
       </form>
     </FormDialog>
+    <h3 className="font-semibold">Lock exceptions</h3>
+    <p className={muted}>Reopen one register for one class and date. Expiry includes the full school day. Closed terms and holidays still apply.</p>
+    {exceptions.map((w,i)=><div className="space-y-1 border-t pt-3 wrap-anywhere" key={i}>
+      <strong>{rooms.find(r=>r.id===w.room)?.name??"Class"} · {w.scope} · {w.day}</strong>
+      <p>Through {w.through} · {w.teachers?"Managers and assigned teachers":"Managers only"}</p>
+      <p>{w.reason}</p>
+      <Button variant="outline" disabled={busy} onClick={()=>{
+        if(window.confirm("Revoke this exception?"))void save("rules",{...data,exceptions:exceptions.filter(x=>x!==w)})
+      }}>Revoke</Button>
+    </div>)}
+    {error&&!adding&&<p role="alert">{error}</p>}
+    {data.locked_through?<Button onClick={()=>add(true)} disabled={busy}>Add exception</Button>:<p className={muted}>Set an attendance lock first.</p>}
+    {adding&&<FormDialog title="Add exception" busy={busy} feedback={error} onDismiss={()=>add(false)}>
+      <form className="space-y-3" onSubmit={async e=>{
+        e.preventDefault()
+        const f=new FormData(e.currentTarget)
+        if(await save("rules",{...data,exceptions:[...exceptions,{...Object.fromEntries(f),teachers:f.has("teachers")}]}))add(false)
+      }}>
+        <label className="block">Class<select required name="room" className={field}><option value="">Select class</option>
+          {rooms.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
+        <label className="block">Register<select name="scope" className={field}><option value="daily">Daily</option>
+          {data.lessons&&<option value="lesson">Lessons</option>}</select></label>
+        <label className="block">Locked date<input type="date" required name="day" className={field} max={data.locked_through??undefined}/></label>
+        <label className="block">Allow changes through<input type="date" required name="through" className={field}/></label>
+        <label className="block"><input type="checkbox" name="teachers"/> Include assigned teachers</label>
+        <label className="block">Reason<textarea required name="reason" className={field} maxLength={500}/></label>
+        <Button disabled={busy}>Grant exception</Button>
+      </form>
+    </FormDialog>}
   </section>
 }
 

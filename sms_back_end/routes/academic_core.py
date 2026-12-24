@@ -934,6 +934,9 @@ def remove_period(entry_id: UUID, db: Session = Depends(get_db),
                   context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
     from routes.workspace_access import record
     db.query(School).filter_by(id=context.school_id).with_for_update().one()
+    if db.scalar(text("SELECT 1 FROM lesson_attendance WHERE school_id=:sid AND period=:id"),
+                 dict(sid=context.school_id,id=entry_id)):
+        raise HTTPException(409,"This period has recorded attendance.")
     if db.scalar(text("SELECT 1 FROM lesson_changes WHERE school_id=:sid AND period=:id"),dict(sid=context.school_id,id=entry_id)):
         raise HTTPException(409,"Restore individual lesson changes first.")
     entry = db.query(TimetableEntry).filter_by(id=entry_id, school_id=context.school_id).with_for_update().first()

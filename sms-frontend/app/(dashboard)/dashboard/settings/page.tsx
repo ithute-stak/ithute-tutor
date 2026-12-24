@@ -60,7 +60,7 @@ function Workspace({id,name,manage,finance,records}:{records:boolean,id:string,n
         return ()=>window.removeEventListener("hashchange",sync)
     },[])
     const sections=[...(manage?[["overview","Overview"]]:[]),["calendar","Calendar"],
-        ...(manage?[["rules","School rules"],["reports","Report cards"],["programmes","Programmes"],["leave","Learner leave"]]:[]),...(records?[["records","School records"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
+        ...(manage?[["rules","School rules"],["reports","Report cards"],["programmes","Programmes"],["leave","Attendance & leave"]]:[]),...(records?[["records","School records"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
     const active=sections.some(([key])=>key===hash)?hash:sections[0][0]
     return <main className="mx-auto w-full max-w-7xl space-y-5 p-3 sm:p-6">
         <header className="ithute-cover rounded-2xl p-5 sm:p-7 text-white">
