@@ -275,6 +275,7 @@ def test_real_transfer_preserves_finance_and_attendance(workspace):
         bind_school(original, source)
         assert original.query(FeePayment).one().amount_paid == 100
         assert not original.query(StudentEnrollment).one().is_current
+        assert original.query(StudentEnrollment).one().departure_identity["name"] == "Test Learner"
         assert not original.query(SchoolMembership).filter_by(user_id=user_id).one().is_active
 
 
@@ -1170,6 +1171,7 @@ def test_payroll_ledger_and_payslip(workspace):
 
 
 def test_billing_and_receipt(workspace, tmp_path, monkeypatch):
+    from database.multi_tenant_school_management.models import academic_core  # Register enrolment foreign keys.
     from datetime import date
     from routes.finance_management.desk import fees,bill
     from routes.finance_management.feePayment import create_payment,receipt
@@ -1959,7 +1961,8 @@ def test_extended_configuration_validation(workspace):
     assert rules_for(db, a.id).promotion is None
 
 
-def test_year_end_mixed_rollover(workspace, monkeypatch):
+@pytest.mark.parametrize("leaving", [False, True])
+def test_year_end_mixed_rollover(workspace, monkeypatch, leaving):
     from datetime import date
     from database.multi_tenant_school_management.models import (
         Class, Grade, SchoolClass, Student, StudentEnrollment, Person, Subject)
@@ -2019,6 +2022,35 @@ def test_year_end_mixed_rollover(workspace, monkeypatch):
     with pytest.raises(HTTPException, match="places"):
         end.preview(plan.model_copy(update={"decisions":[*plan.decisions[:2],
             end.Choice(enrollment=pupils[2].id, action="promote", destination=rooms[1])]}), db, ctx)
+    from routes import leavers
+    monkeypatch.setattr(leavers, "school_today", lambda *_: date(2027, 1, 1))
+    from fastapi import Response
+    from database.multi_tenant_school_management.models import FeeInvoice
+    from routes.finance_management.batches import log
+    registrar = SchoolContext(b.id, "registrar", user.id)
+    if leaving:
+        plan.decisions[1] = end.Choice(enrollment=pupils[1].id, action="leave")
+        with pytest.raises(HTTPException, match="disabled"):
+            end.preview(plan, db, ctx)
+        with pytest.raises(HTTPException, match="disabled"):
+            leavers.register(Response(), db=db, ctx=registrar)
+        cmd = leavers.Policy(school_id=b.id, allow_departure=True, alumni=True, leavers=True,
+            registrar=True, certificates=True, balances=True, title="Departure confirmation", signatory="Registrar")
+        with pytest.raises(HTTPException, match="School changed"):
+            leavers.configure(cmd.model_copy(update={"school_id":a.id}), db, ctx)
+        saved = leavers.configure(cmd, db, ctx)
+        assert not leavers.policy(db,a.id).leavers
+        with pytest.raises(HTTPException, match="Settings changed"):
+            leavers.configure(cmd, db, ctx)
+        with pytest.raises(HTTPException, match="departure reason"):
+            end.preview(plan, db, ctx)
+        plan.decisions[1].leave_reason = "Relocation"
+        with pytest.raises(HTTPException, match="unavailable"):
+            leavers.certificate(pupils[1].id,db,ctx)
+        db.add(FeeInvoice(school_id=b.id,student_id=pupils[1].student_id,invoice_number=uuid4().hex,
+            assignment_id=log(db,ctx,"plan",{"summary":{"currency":"ZAR"}}),
+            amount_due=45,amount_paid=0,balance=45,status="unpaid"))
+        db.commit()
     reviewed = end.preview(plan, db, ctx)
     confirm = end.Confirm(school_id=b.id, preview=reviewed["preview"], confirm=True)
     assert all(row.is_current for row in pupils)
@@ -2048,14 +2080,35 @@ def test_year_end_mixed_rollover(workspace, monkeypatch):
     assert old.is_current and all(row.is_current for row in pupils)
     confirm.preview = end.preview(plan, db, ctx)["preview"]
     result = end.complete(confirm, db, ctx)
-    assert result["counts"] == {"graduate":1,"promote":1,"repeat":1}
+    assert result["counts"] == {"graduate":1,"promote":1,("leave" if leaving else "repeat"):1}
     assert old.is_closed and term.is_closed and new.is_current
     assert db.query(AcademicTerm).filter_by(academic_year_id=new.id).one().is_current
-    assert [p.status for p in pupils] == ["completed","completed","graduated"]
+    assert [p.status for p in pupils] == ["completed","withdrawn" if leaving else "completed","graduated"]
     assert all(p.end_date == old.end_date and not p.is_current for p in pupils)
     assert not db.query(SchoolMembership).filter_by(school_id=b.id,user_id=pupils[2].student_id).one().is_active
-    assert {r["id"]:r["class_id"] for r in read_students(db,ctx)} == {
-        pupils[0].student_id:rooms[1], pupils[1].student_id:rooms[0]}
+    expected = {pupils[0].student_id:rooms[1]}
+    if leaving:
+        from io import BytesIO
+        from pypdf import PdfReader
+        assert pupils[1].withdrawal_reason == "Relocation"
+        assert not db.query(SchoolMembership).filter_by(school_id=b.id,user_id=pupils[1].student_id).one().is_active
+        entries = leavers.register(Response(), "Test Learner", 0, db, registrar)["entries"]
+        assert {r["status"] for r in entries} == {"withdrawn","graduated"}
+        result_pdf = leavers.certificate(pupils[1].id, db, registrar)
+        contents = PdfReader(BytesIO(result_pdf.body)).pages[0].extract_text()
+        assert "Departure confirmation" in contents and "Withdrawn" in contents
+        assert "Relocation" not in contents and "ZAR" not in contents
+        assert leavers.balances(pupils[1].id, Response(), db, ctx) == {"ZAR":"45.00"}
+        with pytest.raises(HTTPException):
+            leavers.admin(registrar)
+        with pytest.raises(HTTPException):
+            leavers.certificate(pupils[1].id, db, SchoolContext(a.id,"school_admin",user.id))
+        leavers.configure(saved.model_copy(update={"certificates":False}),db,ctx)
+        with pytest.raises(HTTPException, match="disabled"):
+            leavers.certificate(pupils[1].id,db,registrar)
+    else:
+        expected[pupils[1].student_id] = rooms[0]
+    assert {r["id"]:r["class_id"] for r in read_students(db,ctx)} == expected
     assert report_card(pupils[2].student_id,term.id,db,ctx)["class_id"] == str(rooms[0])
     assert any(h["action"] == "year_end.complete" for h in end.history(db,ctx))
     assert end.register_pdf(result["id"],db,ctx).body.startswith(b"%PDF")

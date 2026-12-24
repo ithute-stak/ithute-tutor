@@ -1,5 +1,6 @@
 from sqlalchemy import Boolean, Column, Date, ForeignKey, String, UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, deferred
+from sqlalchemy.dialects.postgresql import JSONB
 
 from database.base import Base
 
@@ -21,6 +22,7 @@ class StudentEnrollment(Base):
     start_date = Column(Date)
     end_date = Column(Date, nullable=True)
     status = Column(String(32), nullable=False, default="active")  # active|withdrawn|transferred|graduated|completed
+    departure_identity = deferred(Column(JSONB, nullable=True))
     withdrawal_reason = Column(String(500), nullable=True)
     transfer_destination = Column(String(255), nullable=True)
     is_current = Column(Boolean, default=True, nullable=False)

@@ -19,6 +19,7 @@ from database.multi_tenant_school_management.models.academic_core import (
 from database.multi_tenant_school_management.models.student_transfer import StudentTransfer
 from routes.academic_core import ACADEMIC_MANAGERS, progression_scores, validate_progression
 from routes.workspace_access import record
+from routes.leavers import policy as departure_policy
 from utils.school_context import SchoolContext, require_school_roles
 from utils.school_date import school_today
 from utils.school_policy import configuration
@@ -33,7 +34,8 @@ class Fields(BaseModel):
 
 class Choice(Fields):
     enrollment: UUID
-    action: Literal["promote", "repeat", "graduate"]
+    action: Literal["promote", "repeat", "graduate", "leave"]
+    leave_reason: str = Field(default="", max_length=500)
     destination: UUID | None = None
 
 
@@ -108,7 +110,7 @@ def _workspace(db, sid, lock=False):
     if db.query(StudentTransfer).filter(StudentTransfer.source_school_id == sid,
         StudentTransfer.student_id.in_(ids), StudentTransfer.status.in_(["released","under_review"])).first():
         blockers.append("Resolve outstanding outgoing transfers.")
-    identities = {s.id: (s.admission_number, f"{p.first_name} {p.last_name}" if p else s.admission_number)
+    identities = {s.id: (s.admission_number, f"{p.first_name} {p.last_name}" if p else None)
                   for s, p in db.query(Student, Person).outerjoin(Person, Person.id == Student.id)
                   .filter(Student.id.in_(ids))}
     rule = config.rules.promotion
@@ -122,9 +124,11 @@ def _workspace(db, sid, lock=False):
         mean, decision = score(e)
         number, name = identities[e.student_id]
         applicable = config.rules.for_grade(rooms[e.class_id]["grade"]).promotion
-        learners.append(dict(annual=bool(applicable and applicable.basis == "annual"), enrollment=e.id, student=e.student_id, room=e.class_id, name=name,
+        learners.append(dict(annual=bool(applicable and applicable.basis == "annual"), enrollment=e.id, student=e.student_id, room=e.class_id, name=name or number, has_identity=bool(name),
                              number=number, mean=mean, recommendation=decision))
-    data = dict(grade_order=order, annual=annual, final_id=past[-1].id, first_id=future[0].id, school_id=sid, source=source.id, target=target.id, year=source.name, next_year=target.name,
+    departures = departure_policy(db, sid)
+    data = dict(allow_departure=departures.allow_departure, departure_revision=departures.revision,
+                grade_order=order, annual=annual, final_id=past[-1].id, first_id=future[0].id, school_id=sid, source=source.id, target=target.id, year=source.name, next_year=target.name,
                 end=source.end_date, start=target.start_date, final_term=past[-1].name,
                 first_term=future[0].name, revision=config.revision, learners=learners,
                 rooms=list(rooms.values()), blockers=blockers)
@@ -148,6 +152,14 @@ def _review(data, plan):
     overrides = 0
     for learner in data["learners"]:
         c = choices[learner["enrollment"]]
+        if c.action == "leave":
+            if not data.get("allow_departure"):
+                raise HTTPException(422, "Leaving at year-end is disabled for this school.")
+            if not c.leave_reason or c.destination is not None:
+                raise HTTPException(422, "Give a departure reason and leave the destination empty.")
+            continue
+        if c.leave_reason:
+            raise HTTPException(422, "Remove the departure reason for a continuing learner.")
         order = data.get("grade_order")
         if order:
             grade = rooms[learner["room"]]["grade"]
@@ -226,17 +238,24 @@ def complete(payload: Confirm, db: Session = Depends(get_db), context: SchoolCon
     if _review(data, plan) != previous:
         raise HTTPException(409, "The reviewed information changed. Reload and preview again.")
     choices = {c.enrollment:c for c in plan.decisions}
-    graduated = []
+    identities = {l["enrollment"]: dict(name=l["name"], number=l["number"]) for l in data["learners"] if l["has_identity"]}
+    departing = []
     for old in outgoing:
         c = choices[old.id]
         old.is_current = False
         old.end_date = source.end_date
         old.academic_year_id, old.academic_year = source.id, source.name
         old.status = "graduated" if c.action == "graduate" else "completed"
-        if c.action == "graduate":
-            graduated.append(old.student_id)
+        if c.action == "leave":
+            old.status = "withdrawn"
+            old.withdrawal_reason = c.leave_reason
+        if c.action in ("graduate", "leave"):
+            identity = identities.get(old.id)
+            if identity:
+                old.departure_identity = identity
+            departing.append(old.student_id)
     db.query(SchoolMembership).filter(SchoolMembership.school_id == sid,
-        SchoolMembership.user_id.in_(graduated), SchoolMembership.role.in_(["student","prefect"])
+        SchoolMembership.user_id.in_(departing), SchoolMembership.role.in_(["student","prefect"])
     ).update({"is_active":False}, synchronize_session="fetch")
     source.is_closed, source.is_current = True, False
     for term in past:
@@ -274,10 +293,16 @@ def register_pdf(entry_id: UUID, db: Session = Depends(get_db), context: SchoolC
     people = {str(s.id):(s.admission_number, f"{p.first_name} {p.last_name}" if p else "")
               for s,p in db.query(Student, Person).outerjoin(Person, Person.id == Student.id)
               .filter(Student.id.in_(ids))}
+    snapshots = {str(key): data for key, data in db.query(
+        StudentEnrollment.id, StudentEnrollment.departure_identity).filter(
+        StudentEnrollment.school_id == sid, StudentEnrollment.id.in_([UUID(k) for k in choices]),
+        StudentEnrollment.departure_identity.isnot(None))}
     lines = [("Total learners", len(ids))]
     for learner in review["roster"]:
         action = choices[learner["enrollment"]]
         number, name = people.get(learner["student"], ("Archived learner", ""))
+        if snapshot := snapshots.get(learner["enrollment"]):
+            number, name = snapshot["number"], snapshot["name"]
         destination = rooms.get(action["destination"], "Leaving school")
         lines.append((f'{number} {name} / {rooms[learner["room"]]} to {destination}',
                       action["action"].title()))

@@ -1,5 +1,6 @@
 "use client"
 
+import {Leavers} from "@/components/leavers"
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect, useState} from "react"
@@ -14,9 +15,9 @@ import api from "@/lib/axios-setup"
 
 type Room={id:string,name:string,grade:string,capacity:number,reserved:number}
 type Learner={annual:boolean,enrollment:string,room:string,name:string,number:string,mean:number|null,recommendation:string|null}
-type Year={grade_order:string[],annual:boolean,school_id:string,source:string,target:string,year:string,next_year:string,end:string,start:string,
+type Year={allow_departure:boolean,grade_order:string[],annual:boolean,school_id:string,source:string,target:string,year:string,next_year:string,end:string,start:string,
   first_term:string,final_term:string,learners:Learner[],rooms:Room[],blockers:string[]}
-type Choice={enrollment:string,action:string,destination:string|null}
+type Choice={leave_reason?:string,enrollment:string,action:string,destination:string|null}
 type Plan={source:string,target:string,decisions:Choice[],reason:string}
 type Counts=Record<string,number>
 type Entry={id:string,created_at:string,action:string,year:string,next_year:string,counts:Counts,plan:Plan}
@@ -24,7 +25,7 @@ type Review={workspace:Year,preview:string,counts:Counts,blockers:string[],overr
 const url="/api/academic/year-end"
 const select="w-full min-w-0 rounded-lg border bg-background p-2 text-sm"
 const panel="min-w-0 space-y-4 rounded-2xl border bg-card p-4 sm:p-6"
-const labels:Record<string,string>={promote:"Promote",repeat:"Repeat",graduate:"Graduate"}
+const labels:Record<string,string>={promote:"Promote",repeat:"Repeat",graduate:"Graduate",leave:"Leave school"}
 const summary=(c:Counts)=>[...Object.keys(labels)].map(k=>labels[k]+" "+(c[k]||0)).join(" · ")
 
 function Register({id}:{id:string}){
@@ -34,16 +35,18 @@ function Register({id}:{id:string}){
 export default function YearEnd(){
   const {workspace,loading}=useSchoolWorkspace()
   if(loading)return <p className="p-6">Loading school…</p>
+  if(workspace?.role==="registrar"&&!workspace.is_platform_admin)return <Leavers key={workspace.school.id} school={workspace.school.id} admin={false}/>
   if(!workspace || !(workspace.is_platform_admin || ["school_admin","principal","vice_principal"].includes(workspace.role)))
     return <p className="p-6">Select a school where you manage academic years.</p>
-  return <Planner key={workspace.school.id} school={workspace.school.id} name={workspace.school.name}/>
+  return <Planner admin={!!workspace.is_platform_admin||workspace.role==="school_admin"} key={workspace.school.id} school={workspace.school.id} name={workspace.school.name}/>
 }
 
-function Planner({school,name}:{school:string,name:string}){
+function Planner({school,name,admin}:{school:string,name:string,admin:boolean}){
   const [year,setYear]=useState<Year>()
   const [history,setHistory]=useState<Entry[]>([])
   const [error,setError]=useState("")
   const [needsCalendar,setNeedsCalendar]=useState(false)
+  const [revision,refresh]=useState(0)
   const [done,setDone]=useState<Entry>()
   useEffect(()=>{
     const controller=new AbortController()
@@ -61,7 +64,7 @@ function Planner({school,name}:{school:string,name:string}){
       if(!controller.signal.aborted)setHistory(data)
     }).catch(()=>{if(!controller.signal.aborted)setError("Could not load rollover history. Refresh to try again.")})
     return ()=>controller.abort()
-  },[school])
+  },[school,revision])
   const saved=history.find(h=>h.action==="year_end.preview" && h.plan.source===year?.source && h.plan.target===year?.target)
   return <main className="mx-auto max-w-7xl space-y-5 p-3 sm:p-6">
     <header className="rounded-2xl ithute-cover p-5 text-white sm:p-7">
@@ -87,8 +90,9 @@ function Planner({school,name}:{school:string,name:string}){
           <h2 className="font-semibold">Next academic year needed</h2>
           <p>Save the next academic year and its terms before planning class placements.</p>
           <Link className="font-medium text-primary underline" href="/dashboard/settings#calendar">Configure next year</Link>
-        </section>:year?<Decisions year={year} saved={saved} finish={setDone}/>:!error && <p>Loading placements…</p>}
+        </section>:year?<Decisions key={revision} year={year} saved={saved} finish={setDone}/>:!error && <p>Loading placements…</p>}
       </> },
+      { label: "Leavers and alumni", icon: "people", content: <Leavers key={done?.id??school} school={school} admin={admin} changed={()=>{setYear(undefined);refresh(v=>v+1)}}/> },
       { label: "Completed rollovers", icon: "list", available: Boolean(history.some(h=>h.action==="year_end.complete")), content: <>
         {history.some(h=>h.action==="year_end.complete") && <section className={panel}>
           <h2 className="font-semibold">Completed rollovers</h2>
@@ -116,6 +120,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
     (l.name+" "+l.number).toLowerCase().includes(query.trim().toLowerCase()))
   const order=year.grade_order
   const decisions=(room:string)=>Object.entries(labels).filter(([kind])=>{
+    if(kind==="leave")return year.allow_departure
     if(!order.length||!room||kind==="repeat")return true
     return (rooms[room]?.grade===order.at(-1))===(kind==="graduate")
   })
@@ -126,7 +131,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
   })
   const ready=year.learners.filter(l=>{
     const c=choices[l.enrollment]
-    return c && (c.action==="graduate" || (c.destination && rooms[c.destination]))
+    return c && (c.action==="graduate" || (c.action==="leave"&&c.leave_reason?.trim()) || (c.destination && rooms[c.destination]))
   }).length
   const totals:Counts=Object.fromEntries(year.rooms.map(r=>[r.id,r.reserved]))
   for(const c of Object.values(choices))if(c.destination)totals[c.destination]++
@@ -163,7 +168,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
         <div className="rounded-xl bg-muted px-4 py-3 font-semibold">{ready} of {year.learners.length} allocated</div>
       </div>
       {(review?.blockers??year.blockers).map(b=><p className="text-sm font-medium" key={b}>{b}</p>)}
-      <p className="text-sm text-muted-foreground">Each learner uses the rules for their outgoing grade. {order.length?"Promotion follows the configured grade sequence.":""} Repeaters stay in the same grade. Graduation ends this school’s learner access.</p>
+      <p className="text-sm text-muted-foreground">Each learner uses the rules for their outgoing grade. {order.length?"Promotion follows the configured grade sequence.":""} Repeaters stay in the same grade. Graduation and departure end this school’s learner access.</p>
       {saved && !review && !Object.keys(choices).length && <Button variant="outline" onClick={()=>{
         const ids=new Set(year.learners.map(l=>l.enrollment))
         setChoices(Object.fromEntries(saved.plan.decisions.filter(c=>ids.has(c.enrollment)).map(c=>[c.enrollment,c])))
@@ -177,7 +182,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
           <option value="">All classes</option>{year.rooms.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
         <label className="text-sm">Find learner<Input placeholder="Name or number" value={query} onChange={e=>setQuery(e.target.value)}/></label>
         <label className="text-sm">Bulk decision<select className={select} disabled={!filter} value={action} onChange={e=>{setAction(e.target.value);setDest("")}}>
-          <option value="">Choose decision</option>{decisions(filter).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+          <option value="">Choose decision</option>{decisions(filter).filter(([k])=>k!=="leave").map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
         <label className="text-sm">Bulk destination<select className={select} value={dest} disabled={!action||action==="graduate"} onChange={e=>setDest(e.target.value)}>
           <option value="">Choose class</option>{filter && allowed(filter,action).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
         <Button className="self-end" variant="outline" disabled={!visible.length||!filter||!action||(!dest&&action!=="graduate")}
@@ -190,10 +195,10 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
           return <div key={l.enrollment} className="grid items-center gap-3 border-t py-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
             <div className="min-w-0 break-words"><strong>{l.name}</strong><p>{l.number} · {rooms[l.room].name}</p></div>
             <p>{l.annual?"Annual":"Final term"} · {l.mean==null?"No score":l.mean+"%"} · {l.recommendation??"Staff decision"}</p>
-            {review?<><strong>{labels[choice.action]}</strong><span>{choice.destination?rooms[choice.destination].name:"Leaving school"}</span></>:<>
+            {review?<><strong>{labels[choice.action]}</strong><span>{choice.destination?rooms[choice.destination].name:choice.leave_reason||"Leaving school"}</span></>:<>
               <select className={select} aria-label={"Decision "+l.number} value={choice?.action??""} onChange={e=>assign([l],e.target.value,e.target.value==="repeat"?l.room:"")}>
                 <option value="">Undecided</option>{decisions(l.room).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>
-              {choice?.action && choice.action!=="graduate" && <select className={select} aria-label={"Destination "+l.number} value={choice.destination??""}
+              {choice?.action==="leave"?<Input aria-label={"Departure reason "+l.number} placeholder="Departure reason" maxLength={500} value={choice.leave_reason??""} onChange={e=>setChoices({...choices,[l.enrollment]:{...choice,leave_reason:e.target.value}})}/>:choice?.action && choice.action!=="graduate" && <select className={select} aria-label={"Destination "+l.number} value={choice.destination??""}
                 onChange={e=>assign([l],choice.action,e.target.value)}><option value="">Choose class</option>
                 {allowed(l.room,choice.action).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select>}
             </>}
@@ -209,7 +214,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
       {review && <>
         <p className="font-semibold">{summary(review.counts)} · Exceptions {review.overrides}</p>
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>
-          I reviewed every placement and authorise closing {year.year}, graduating the selected learners and activating {year.next_year}. This cannot be undone here.</label>
+          I reviewed every placement and authorise closing {year.year}, closing the selected graduate and leaver enrolments and activating {year.next_year}. This cannot be undone here.</label>
       </>}
       {error && <p role="alert" className="text-destructive">{error}</p>}
       <div className="flex flex-wrap gap-2">

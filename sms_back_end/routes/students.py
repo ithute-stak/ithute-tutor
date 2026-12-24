@@ -218,6 +218,9 @@ def close_student_enrollment(
     if enrollment.start_date and payload.effective_date < enrollment.start_date:
         raise HTTPException(400, "Closure date cannot be before enrolment start date")
     enrollment.end_date = payload.effective_date
+    if payload.status in ("withdrawn", "transferred", "graduated"):
+        from routes.leavers import capture
+        capture(db, enrollment)
     enrollment.status = payload.status
     enrollment.withdrawal_reason = payload.reason
     enrollment.transfer_destination = payload.transfer_destination

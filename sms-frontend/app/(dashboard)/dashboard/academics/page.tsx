@@ -138,7 +138,7 @@ export default function AcademicCenterPage() {
           <h1 className="text-3xl font-bold tracking-tight">{workspace?.school.name ?? "School"} Academic Center</h1>
           <p className="mt-2 max-w-3xl text-sm text-muted-foreground">Run the academic calendar, teaching assignments, timetable, assessments, marks and report-card workflow inside this school workspace.</p>
         </div>
-        {canManage && <Button asChild variant="outline"><Link href="/dashboard/year-end">Academic year-end</Link></Button>}
+        {(canManage || workspace?.role==="registrar") && <Button asChild variant="outline"><Link href="/dashboard/year-end">{canManage?"Academic year-end":"Leavers and alumni"}</Link></Button>}
         {canManage && <Button asChild><Link href="/dashboard/settings#calendar">Configure calendar</Link></Button>}
         <Button variant="outline" onClick={() => void refresh()}>Refresh</Button>
       </div>
