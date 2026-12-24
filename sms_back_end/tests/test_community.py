@@ -115,6 +115,57 @@ def test_study_network(workspace):
     configure(host)
     send(host,"remove",public,post)
     assert not read(guest)["posts"]
+    features = net.social.Features(**{k:True for k in net.social.switches})
+    with pytest.raises(HTTPException):
+        send(owner,"post",public,channel="story",body="Disabled")
+    configure(host,features=features)
+    assert not read(guest)["groups"][0]["features"]["chat"]
+    with pytest.raises(HTTPException):
+        send(guest,"post",public,channel="chat",body="Blocked")
+    configure(other,features=features)
+    for kind in ("profile","story","chat","live"):
+        send(owner,"post",public,channel=kind,body="Learn together")
+        item = read(guest,view=kind)["posts"][0]
+        assert item["channel"] == kind
+        assert not read(guest)["posts"]
+        with pytest.raises(HTTPException):
+            send(guest,"share",public,item["id"])
+    with session(host) as s:
+        net.scope(s, host, host.school_id)
+        s.execute(text("UPDATE study_entries SET expires=clock_timestamp() WHERE channel='story' AND gid=:gid"),dict(gid=public))
+        s.commit()
+    assert not read(guest,view="story")["posts"]
+    assert read(host,view="story")["posts"]
+    room = item["id"]
+    send(guest,"comment",public,room,body="Question")
+    assert read(owner,view="live")["posts"][0]["comments"][0]["body"]=="Question"
+    with pytest.raises(HTTPException):
+        send(guest,"end",public,room)
+    send(owner,"end",public,room)
+    assert not read(guest,view="live")["posts"]
+    with pytest.raises(HTTPException):
+        send(guest,"comment",public,room,body="Late")
+    with pytest.raises(HTTPException):
+        send(owner,"post",public,channel="rich",body="Bad upload",details=dict(image="QUJD"))
+    send(owner,"post",public,channel="rich",body="Revision",details=dict(heading="Photosynthesis",
+         code="x = 1",options=["Day","Night"]))
+    rich = read(guest,view="discover",search="photosyn")["posts"][0]["id"]
+    assert not read(guest,view="discover",search="chemistry")["posts"]
+    send(guest,"react",public,rich,choice="Helpful")
+    send(guest,"react",public,rich,choice="Curious")
+    send(guest,"vote",public,rich,choice="Day")
+    with pytest.raises(HTTPException):
+        send(guest,"vote",public,rich,choice="Impossible")
+    row = read(guest)["posts"][0]
+    assert row["votes"] == {"Day":1} and row["reactions"] == {"Curious":1}
+    assert read(guest)["groups"][0]["unread"] > 0
+    send(guest,"seen",public)
+    assert not read(guest)["groups"][0]["unread"]
+    configure(other)
+    assert not read(guest)["posts"] and not read(guest,view="chat")["posts"]
+    with pytest.raises(HTTPException):
+        send(guest,"comment",public,rich,body="Restricted")
+    configure(host)
     send(guest,"leave",public)
     send(guest,"join",public)
     send(owner,"block",private,req.id)
@@ -127,3 +178,30 @@ def test_study_network(workspace):
         assert not s.scalar(text("SELECT count(*) FROM study_entries WHERE gid=:g"),dict(g=private))
     with pytest.raises(HTTPException):
         read(SchoolContext(a.id,"student",uuid4()))
+
+
+def test_image_sanitisation():
+    import base64
+    from io import BytesIO
+    from PIL import Image, PngImagePlugin
+
+    source = BytesIO()
+    info = PngImagePlugin.PngInfo()
+    info.add_text("location","private location")
+    Image.new("RGB",(1500,500),"teal").save(source,format="PNG",pnginfo=info)
+    result = net.social.clean_image(base64.b64encode(source.getvalue()))
+    payload = base64.b64decode(result)
+    assert b"private location" not in payload
+    with Image.open(BytesIO(payload)) as image:
+        assert image.format == "JPEG" and image.size == (900,300)
+
+
+def test_independent_group_policy():
+    local = net.social.Features(story=True, story_hours=6, live=True, live_minutes=20,
+                                reactions=True, labels=["Helpful","Curious"])
+    host = net.social.Features(story=True, story_hours=2, live=True, live_minutes=60,
+                               reactions=True, labels=["Helpful","Inspiring"])
+    flags = net.social.effective(local,host.model_dump())
+    assert flags["story_hours"] == 2 and flags["live_minutes"] == 20
+    assert flags["labels"] == ["Helpful"]
+    assert not flags["chat"] and not flags["profile"]

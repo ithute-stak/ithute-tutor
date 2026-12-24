@@ -714,6 +714,37 @@ the community. Check the school policy for student participation before opting i
   participation is paused. They can dismiss a report, remove content, block a
   member or close a group. A block stops participation and leaves prior content
   available for review. Remove inappropriate posts separately.
-- Text is user supplied. Remind learners to avoid personal details. This release
+- Text is user supplied. Remind learners to avoid personal details. The initial release
   does not provide direct messaging, external publication, media uploads or
   automated content screening. Use Refresh discussions to retrieve updates.
+
+### Optional learning tools
+
+Install the updated backend requirements and apply `tutor20270130_social` before
+updating the web app. The migration extends existing tables under the same RLS
+policies. No school settings are automatically enabled. Under Operations →
+Learning community, select each tool separately. A learner needs the tool enabled
+by both their own school and the group host. Host administrators can still review
+content for moderation. Turning a tool off hides it without deleting records.
+
+- Profiles are group-specific introductions, subjects, colours and learning goals
+  attached to an alias. Updating one replaces the visible profile in that group.
+- Rich posts support a heading, code or formula text, one illustration and a poll
+  with two to six distinct choices. Each member can change or withdraw their vote.
+  The server decodes a static JPEG, PNG or WebP and writes a smaller JPEG without
+  original metadata. Images are stored with the post and are not public URLs.
+  Review moderation and storage capacity before enabling uploads.
+- Stories are text cards. The host and participating school set lifetimes in hours.
+  At creation the shorter duration applies. Expiry hides content from learners
+  and retains it for host moderation. Refresh an open page to see changes immediately.
+- Configure up to eight reaction names. Only shared names can be used. Like is
+  separate. Sharing remains restricted to ordinary posts in their original group.
+- Chat messages are visible to the group. Group owners start and end timed live
+  study rooms with a shared question and answer thread. The shorter school time
+  limit applies when the room starts. Chat and live views poll every four seconds
+  while visible. There is no private inbox, audio or video calling.
+- Activity alerts count new posts, stories, messages, rooms and replies from
+  other members. Mark a group read to reset the count. These are in-app counts
+  refreshed on navigation or polling, without email or device push.
+- Discover searches titles, text and code in joined groups and ranks matches by
+  likes and reactions, with the most recent first for ties.
