@@ -10,6 +10,7 @@ import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 
+import {Widgets} from "./portal-experience"
 import {Cover,Shortcuts} from "./dashboard-home"
 import {Notices, Plans, type Notice, type Slot} from "./family-hub"
 import type {StudyPlan} from "@/api/tutor"
@@ -145,6 +146,11 @@ export function ParentPortal({id}:{id:string,school:string}){
   const [revision,refresh]=useState(0)
   const [failed,setFailed]=useState(false)
   useEffect(()=>{
+    const sync=()=>refresh(n=>n+1)
+    window.addEventListener("tutor-notice-read",sync)
+    return ()=>window.removeEventListener("tutor-notice-read",sync)
+  },[])
+  useEffect(()=>{
     const controller=new AbortController()
     api.get<Family>("/api/portal/me",{headers:{"X-School-ID":id},signal:controller.signal}).then(({data})=>{
       if(data.portal!=="parent")throw new Error()
@@ -174,12 +180,12 @@ export function ParentPortal({id}:{id:string,school:string}){
       </section>}
       {tab!=="notices"&&!profile&&<p>No learners linked to this school account. Contact the school office.</p>}
       {tab==="profile"&&active&&<SharedRecord key={id+active.student_id} school={id} student={active.student_id}/>}
-      {tab==="profile"?<Shortcuts prefix="/dashboard?family="
+      {tab==="profile"?<Widgets items={{shortcuts:<Shortcuts prefix="/dashboard?family="
         items={sections.slice(1).filter(([key])=>active||key==="notices")}
         summary={{notices:unread+" unread",...active&&{
               fees:money(active.currency,active.statement.balance)+" outstanding",attendance:count(active.attendance_days.length,"day")+" recorded",
               timetable:count(active.schedule.length,"weekly period"),results:count(active.results.length,"published result"),classwork:count(active.assignments.length,"assignment")
-        }}}/>:tab==="notices"?<><h2 className="text-xl font-bold">Announcements</h2>
+        }}}/>}}/>:tab==="notices"?<><h2 className="text-xl font-bold">Announcements</h2>
         {family.notices?.length?<Notices id={id} manage={false} items={family.notices} refresh={()=>refresh(n=>n+1)}/>:<p className={panel}>No school announcements yet.</p>}
       </>:active&&<section className={panel}><h2 className="mb-3 text-xl font-bold">{title}</h2><Records child={active} tab={tab}/></section>}
     </>}

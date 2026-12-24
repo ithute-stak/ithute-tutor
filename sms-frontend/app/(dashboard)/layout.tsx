@@ -1,4 +1,5 @@
 import {DashboardProvider} from "@/components/dashboard-home"
+import {Experience,MobileSpacer} from "@/components/portal-experience"
 import React from "react";
 import {StaffTraining} from "@/components/staff-training"
 
@@ -23,11 +24,12 @@ export default function DashboardLayout({children}: Readonly<DashboardLayoutProp
                     } as React.CSSProperties
                 }
             >
+                <DashboardProvider><Experience>
                 <AppSidebar/>
                 <SidebarInset className="min-w-0">
                     <SiteHeader/>
                     <StaffTraining/>
-                    <DashboardProvider><SchoolWorkspaceGate>
+                    <SchoolWorkspaceGate>
                         <div className="flex flex-1 flex-col">
                             <div className="@container/main flex flex-1 flex-col gap-2">
                                 <div className="tutor-content flex w-full min-w-0 flex-col gap-4 p-3 sm:p-4 lg:px-6 lg:py-5">
@@ -35,8 +37,10 @@ export default function DashboardLayout({children}: Readonly<DashboardLayoutProp
                                 </div>
                             </div>
                         </div>
-                    </SchoolWorkspaceGate></DashboardProvider>
+                    </SchoolWorkspaceGate>
+                    <MobileSpacer/>
                 </SidebarInset>
+                </Experience></DashboardProvider>
             </SidebarProvider>
         </SchoolWorkspaceProvider>
     );

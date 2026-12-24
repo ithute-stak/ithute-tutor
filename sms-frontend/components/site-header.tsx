@@ -6,11 +6,10 @@ import Link from "next/link"
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 
-import { Bell, Building2, Check, ChevronsUpDown } from "lucide-react"
-import { Button } from "@/components/ui/button"
+import { Building2, Check, ChevronsUpDown } from "lucide-react"
 
 import { UserDropdown } from "@/app/(visitors)/_components/user_drop_down"
-import { ThemeToggle } from "@/components/ui/theme-toggle"
+import {Toolbar} from "./portal-experience"
 
 import {
     DropdownMenu,
@@ -21,7 +20,7 @@ import {
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 
-import { useNotifications } from "@/provider/notification_provider"
+
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 
 export function SiteHeader() {
@@ -33,13 +32,6 @@ export function SiteHeader() {
         hasMultipleSchools,
         switchSchool,
     } = useSchoolWorkspace()
-
-    const {
-        notifications,
-        unreadCount,
-        markAllAsRead,
-        clearNotifications,
-    } = useNotifications()
 
     const getBreadcrumbs = (path: string) => {
         const segments = path.split("/").filter(Boolean)
@@ -189,81 +181,7 @@ export function SiteHeader() {
                     workspace && schoolIdentity
                 )}
 
-                <DropdownMenu
-                    onOpenChange={(open) => {
-                        if (open) markAllAsRead()
-                    }}
-                >
-                    <DropdownMenuTrigger asChild>
-                        <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Notifications"
-                            className="relative"
-                        >
-                            <Bell className="h-5 w-5" />
-
-                            {unreadCount > 0 && (
-                                <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1 text-xs font-bold text-white">
-                                    {unreadCount > 99 ? "99+" : unreadCount}
-                                </span>
-                            )}
-                        </Button>
-                    </DropdownMenuTrigger>
-
-                    <DropdownMenuContent align="end" className="w-80 max-w-[calc(100vw-1rem)]">
-                        <DropdownMenuLabel className="flex items-center justify-between">
-                            <span>Notifications</span>
-
-                            {notifications.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={clearNotifications}
-                                    className="text-xs text-muted-foreground hover:text-foreground"
-                                >
-                                    Clear
-                                </button>
-                            )}
-                        </DropdownMenuLabel>
-
-                        <DropdownMenuSeparator />
-
-                        {notifications.length === 0 ? (
-                            <DropdownMenuItem className="text-muted-foreground">
-                                No notifications yet
-                            </DropdownMenuItem>
-                        ) : (
-                            <div className="max-h-96 overflow-y-auto">
-                                {notifications.map((item) => (
-                                    <DropdownMenuItem
-                                        key={item.id}
-                                        className="flex cursor-pointer flex-col items-start gap-1 whitespace-normal"
-                                    >
-                                        <div className="flex w-full items-center justify-between gap-2">
-                                            <span className="font-medium">
-                                                {item.title}
-                                            </span>
-
-                                            {!item.isRead && (
-                                                <span className="h-2 w-2 rounded-full bg-red-500" />
-                                            )}
-                                        </div>
-
-                                        <span className="text-xs text-muted-foreground">
-                                            {item.message}
-                                        </span>
-
-                                        <span className="text-[11px] text-muted-foreground">
-                                            {new Date(item.createdAt).toLocaleString()}
-                                        </span>
-                                    </DropdownMenuItem>
-                                ))}
-                            </div>
-                        )}
-                    </DropdownMenuContent>
-                </DropdownMenu>
-
-                <ThemeToggle />
+                {workspace&&<Toolbar school={workspace.school.id}/>}
                 <UserDropdown />
             </div>
         </header>

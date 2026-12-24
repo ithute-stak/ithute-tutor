@@ -940,3 +940,33 @@ without deleting prior preferences. Reset order changes the school's defaults.
 Saves use the existing school audit log and reject conflicting revisions.
 Shortcut ordering never grants access. Existing enrolment and role checks still
 apply and the portal's navigation remains available. No schema change is required.
+
+### Phase 15 · Widgets, navigation and notification centre
+
+In **School Configurations → Dashboards**, choose a portal and select which
+widgets appear and their order. The school controls the mobile navigation bar,
+notification centre and personal pins per portal. The other staff overview
+totals apply to management accounts with a management summary. Existing school
+service permissions still control access to pages and data.
+
+- The school can set Light, Dark or System and allow a personal override.
+  Appearance preferences are scoped to the current school and user. Selecting
+  School default clears the override. Turning overrides off retains preferences
+  for later use without applying them.
+- Personal pins lead the portal navigation. Administrators have a pinned sidebar
+  section. The mobile bar shows Home, up to two personal pins, Inbox if enabled,
+  and Menu. Home remains first in each portal.
+- Admin analytics are opt-in. Enable the relevant chart and keep its widget
+  selected. Daily attendance compares each recorded status as a percentage of
+  all daily marks over consecutive equal school-local periods. The difference
+  is shown in percentage points. Missing periods have no comparison. Application
+  status counts cover all intakes and represent current status, not transitions.
+- The centre uses stored notifications addressed to the current member in this
+  school. Opening it does not change read status. Search, filter by unread, mark
+  an item read or unread, or mark the displayed page read. It refreshes on focus,
+  when an event arrives and every minute while visible. It sends no external
+  messages. Turning off the centre leaves existing portal announcements intact.
+
+Existing settings are read with defaults. No data migration or new database
+permissions are required. Test with two separate school memberships before
+school rollout and confirm role visibility, mobile navigation and theme reset.

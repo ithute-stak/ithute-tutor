@@ -7,6 +7,7 @@ import type { StudyPlan } from "@/api/tutor"
 import { registrationLabel } from "@/components/registration-review"
 import { SchoolDownload } from "@/components/school-download"
 import Link from "next/link"
+import {Widgets} from "@/components/portal-experience"
 import {Cover,Shortcuts,management,AttendanceTrend} from "@/components/dashboard-home"
 import { GraduationCap, Presentation, BookOpen, ClipboardCheck, ArrowUpRight, CheckCircle2, Circle } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -98,6 +99,11 @@ export default function Page() {
   const [portal, setPortal] = useState<Portal>()
   const [failed, setFailed] = useState(false)
   const id = workspace?.school.id
+  useEffect(()=>{
+    const sync=()=>refresh(n=>n+1)
+    window.addEventListener("tutor-notice-read",sync)
+    return ()=>window.removeEventListener("tutor-notice-read",sync)
+  },[])
   useEffect(() => {
     if (!id) return
     const controller = new AbortController()
@@ -116,9 +122,9 @@ export default function Page() {
     <TaskViews key={school.id} label="Dashboard tasks" tasks={[
       { label: "Overview", icon: "overview", content: <>
         {portal?.portal === "management" && <>
-          <Metrics items={[["Enrolled students", portal.active_students, GraduationCap], ["Teachers", portal.teachers, Presentation],
+          <Widgets items={{metrics:<Metrics items={[["Enrolled students", portal.active_students, GraduationCap], ["Teachers", portal.teachers, Presentation],
             ["Classes", portal.classes, BookOpen], ["Awaiting marking", portal.pending_submissions, ClipboardCheck]]}/>
-          {admin&&<><AttendanceTrend/><Shortcuts items={management} prefix="/dashboard/"/></>}
+          ,attendance:admin&&<AttendanceTrend/>,shortcuts:admin&&<Shortcuts items={management} prefix="/dashboard/"/>}}/>
         </>}
         {portal?.portal === "teacher" && <Metrics items={[["Teaching assignments", portal.teaching_assignments.length, BookOpen],
           ["Recent work awaiting marking", portal.pending_marking.length, ClipboardCheck]]}/>}
@@ -130,7 +136,7 @@ export default function Page() {
         </article>)}
         {portal?.portal === "parent" && (portal.children.length ? portal.children.map(child => <Learning key={child.student_id} learner={child}/>) :
           portal.scheduled?.length ? null : <p>No enrolled learners are linked to your account at this school.</p>)}
-        {portal?.portal === "staff" && <p>Choose a school service from the navigation menu.</p>}
+        {portal?.portal === "staff" && <><p>Choose a school service from the navigation menu.</p><Widgets items={{}}/></>}
       </> },
       { label: "Registration", icon: "add", available: Boolean(admin && portal?.portal==="management"), content: <>
         {portal?.portal==="management"&&<>

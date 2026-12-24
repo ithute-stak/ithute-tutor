@@ -4,6 +4,8 @@ import * as React from "react"
 import {StudentNavigation} from "./student-navigation"
 import {TeacherNavigation} from "./teacher-navigation"
 import {ParentNavigation} from "./parent-navigation"
+import {management,useDashboard} from "./dashboard-home"
+import {useSidebar} from "./ui/sidebar"
 import { NavMain } from "@/components/nav-main"
 import { ChartNoAxesCombined, ShieldCheck } from "lucide-react"
 import { NavUser } from "@/components/nav-user"
@@ -28,6 +30,9 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const learner = workspace?.role==="student" || workspace?.role==="prefect"
   const teacher = workspace?.role==="teacher" || workspace?.role==="class_teacher"
   const family = workspace?.role==="parent" || workspace?.role==="guardian"
+  const {view}=useDashboard()
+  const {setOpenMobile}=useSidebar()
+  const pins=view?.audience==="admin"?view.pins.flatMap(k=>management.filter(([id])=>id===k)):[]
   const data = sidebarData(user)
   if (workspace && (workspace.is_platform_admin || ["school_admin","principal","vice_principal"].includes(workspace.role))) {
     data.navMain.find(item=>item.title==="Assessments & Results")?.items?.push({title:"Report monitoring",url:"/dashboard/report-monitor",icon:<ChartNoAxesCombined/>})
@@ -74,6 +79,11 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
       <SidebarContent>
         {!loading && workspace && ((family || teacher || learner) ?
           <React.Suspense>{learner?<StudentNavigation/>:teacher?<TeacherNavigation/>:<ParentNavigation/>}</React.Suspense> : <>
+        {!!pins.length&&<nav aria-label="Pinned pages" className="px-4 pt-3">
+          <p className="text-xs font-semibold tracking-wide text-sidebar-primary">Pinned</p>
+          {pins.map(([key,label,Icon])=><Link key={key} href={"/dashboard/"+key} onClick={()=>setOpenMobile(false)}
+            className="flex min-h-11 items-center gap-2 text-sm hover:underline"><Icon size={16}/>{label}</Link>)}
+        </nav>}
         <NavMain items={[...data.navMain,...data.navSecondary]} />
         </>)}
       </SidebarContent>
