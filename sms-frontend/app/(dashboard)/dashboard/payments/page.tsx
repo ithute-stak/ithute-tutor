@@ -1,4 +1,5 @@
 "use client"
+import {FeePlanning} from "@/components/fee-planning"
 
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
@@ -188,14 +189,17 @@ function Finance({initial}:{initial:string}){
   const fees=["school_admin","cashier","accountant","bursar"].includes(role)
   const payroll=["school_admin","payroll_officer","accountant","hr_manager"].includes(role)
   if(!fees&&!payroll)return <p>Finance access required.</p>
+  const planner=fees&&role!=="cashier"
+  const planning=planner&&tab==="planning"
   const pay=payroll&&(!fees||tab==="payroll")
   const {id,name,currency}=workspace.school
   return <main className="mx-auto w-full max-w-5xl space-y-5 p-4 md:p-8">
     <h1 className="text-2xl font-semibold">{name} · Finance</h1>
-    <nav className="flex gap-3">
-      {fees&&<Button variant={pay?"outline":"default"} onClick={()=>setTab("fees")}>Student fees</Button>}
+    <nav className="flex flex-wrap gap-3">
+      {fees&&<Button variant={pay||planning?"outline":"default"} onClick={()=>setTab("fees")}>Student fees</Button>}
+      {planner&&<Button variant={planning?"default":"outline"} onClick={()=>setTab("planning")}>Fee planning</Button>}
       {payroll&&<Button variant={pay?"default":"outline"} onClick={()=>setTab("payroll")}>Payroll</Button>}
     </nav>
-    <LedgerView key={id+pay} id={id} role={role} pay={pay} currency={currency}/>
+    {planning?<FeePlanning key={id} school={id}/>:<LedgerView key={id+pay} id={id} role={role} pay={pay} currency={currency}/>}
   </main>
 }
