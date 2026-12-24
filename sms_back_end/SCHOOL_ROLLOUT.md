@@ -619,3 +619,25 @@ Do not enter credentials. There is no external gateway or live payment action.
 
 Disable each option to stop new activity. Existing audit history remains available.
 No schema changes are required.
+
+## Phase 12 · Leaving school and graduation
+
+Run the additive tutor20270126_leavers migration before updating the application.
+It adds a nullable departure identity to the existing school-scoped enrolment.
+Roll back application images without removing the column. Removing it would lose
+historical names and admission numbers. Existing previews need a fresh review.
+
+In Academic year-end → Leavers and alumni, a school administrator can independently
+enable individual year-end departures, graduate and leaver registers, registrar
+read access, leaving certificates and separate administrator-only invoice checks.
+Every switch starts off. The certificate heading, signatory and note are editable.
+The register uses the school calendar date and includes closed enrolments only.
+
+- A departure requires an individual reason and no next class. The atomic rollover
+  closes membership for departing learners. No fee lookup participates in confirmation.
+- New departures retain the admission number and name visible before closure.
+  Earlier records without an identity are flagged for review. No historical identity
+  is guessed or imported from another school. Certificates omit reasons and finances.
+- The invoice check groups open balances by currency. Legacy invoices use school currency.
+  It does not apply credits or change any payment.
+- Per-row retries, reversal checks and ceremony registration remain separate follow-up work.

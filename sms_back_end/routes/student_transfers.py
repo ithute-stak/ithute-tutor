@@ -513,6 +513,8 @@ def accept_transfer(
     if source_enrollment.start_date and payload.start_date > source_enrollment.start_date:
         source_end = payload.start_date - timedelta(days=1)
     source_enrollment.end_date = source_end
+    from routes.leavers import capture
+    capture(db, source_enrollment)
     source_enrollment.status = "transferred"
     source_enrollment.transfer_destination = "Transferred through !thute Tutor"
     source_enrollment.is_current = False
