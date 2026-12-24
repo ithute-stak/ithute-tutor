@@ -592,3 +592,30 @@ after posting learner invoices. The old schema cannot represent their source.
    process callbacks or post receipts. Keep online collection gated
    until provider configuration, settlement ownership, sandbox replay
    checks and reconciliation are in place.
+
+## Phase 11 payment operations
+
+Under Finance → Payment settings, school administrators opt in separately for each school.
+Provider names are public labels. They also identify the method used on posted receipts.
+Do not enter credentials. There is no external gateway or live payment action.
+
+- Guardian reminders go to portal announcements on the selected days relative to the due
+  date, starting at the selected local hour. The worker checks every five minutes.
+  Blank days disable reminders. A missed day is not backfilled. A scheduled marker
+  in fee_actions points to the authorising settings revision and survives notice deletion.
+- Enable Invoice access and sandbox checkout to test an outstanding invoice under
+  Parent portal → Fees. Approve, decline, cancel or simulate an amount discrepancy.
+  Reconciliation compares the simulated settlement with the frozen amount and current
+  invoice balance and currency. With automatic review off, use Reconcile on pending rows.
+  A matched simulation never settles an invoice. Review exceptions by testing again.
+- Statement comparison accepts CSV with header `reference,amount,currency`. Paste up to
+  1,000 rows for one configured provider. Review missing, repeated and mismatched rows
+  before correcting data at its source. Comparison records summary counts only.
+- Enable receipt export with two distinct accounts for a full snapshot of posted receipts.
+  The CSV has paired debit and credit rows. Existing receipts have no currency snapshot,
+  so both statement comparison and export assume the current school currency. Confirm
+  historical currency before use. Deduplicate by receipt number on subsequent imports.
+  Sandbox records never enter this export.
+
+Disable each option to stop new activity. Existing audit history remains available.
+No schema changes are required.

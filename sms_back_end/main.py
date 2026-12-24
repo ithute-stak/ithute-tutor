@@ -76,7 +76,7 @@ from routes import school_services
 from routes import school_setup
 from routes import register
 from routes import families
-from routes.finance_management import desk, planning, batches, family_invoices
+from routes.finance_management import desk, planning, batches, family_invoices, operations
 from utils.startup_seed import run_startup_seed
 from ws import connection_api
 
@@ -89,6 +89,15 @@ async def quiz_loop():
         except Exception:
             logging.exception("Failed to check quiz deadlines")
         await asyncio.sleep(15)
+
+
+async def reminder_loop():
+    while True:
+        try:
+            await asyncio.to_thread(operations.remind_schools)
+        except Exception:
+            logging.exception("Failed to check fee reminders")
+        await asyncio.sleep(300)
 
 
 async def activation_loop():
@@ -107,12 +116,14 @@ async def lifespan(app: FastAPI):
     run_startup_seed()
     worker = asyncio.create_task(activation_loop())
     deadlines = asyncio.create_task(quiz_loop())
+    reminders = asyncio.create_task(reminder_loop())
     try:
         yield
     finally:
         worker.cancel()
         deadlines.cancel()
-        await asyncio.gather(worker, deadlines, return_exceptions=True)
+        reminders.cancel()
+        await asyncio.gather(worker, deadlines, reminders, return_exceptions=True)
 
 
 app = FastAPI(
@@ -218,6 +229,7 @@ app.include_router(desk.router)
 app.include_router(planning.router)
 app.include_router(batches.router)
 app.include_router(family_invoices.router)
+app.include_router(operations.router)
 app.include_router(onboarding.router)
 app.include_router(school.router)
 app.include_router(person.router)

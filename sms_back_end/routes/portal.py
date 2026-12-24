@@ -1,4 +1,4 @@
-from routes.finance_management import family_invoices
+from routes.finance_management import family_invoices, operations
 from utils.registration import selected
 from decimal import Decimal
 from uuid import UUID
@@ -117,12 +117,14 @@ def _profile(db, sid, enrollment):
 
 def _statement(db, sid, student):
     access = family_invoices.policy(db, sid)
+    config = operations.settings(db, sid)
     invoices = db.query(FeeInvoice).filter_by(school_id=sid, student_id=student).order_by(
         FeeInvoice.created_at.desc(), FeeInvoice.id).all()
     payments = db.query(FeePayment).filter_by(school_id=sid, student_id=student).order_by(
         FeePayment.created_at.desc(), FeePayment.id).all()
     return dict(
         invoices=[dict(pdf_id=i.id if access.allows(i) else None,
+                       checkout=operations.offer(db, config, i) if access.allows(i) else None,
                        number=i.invoice_number, description=i.description, year=i.academic_year,
                        due=i.due_date, billed=str(i.amount_due or 0), paid=str(i.amount_paid or 0),
                        balance=str(i.balance or 0), status=i.status) for i in invoices],
