@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from database.employee_management.model.employee import Employee
 from database.multi_tenant_school_management.models.administration import PurchaseOrder, SchoolExpense, StaffLeaveRequest, Supplier
 from database.session import get_db
+from routes.operations_policy import latest
 from utils.school_context import SchoolContext, require_school_roles
 
 router = APIRouter(prefix="/administration", tags=["HR, Procurement & Expenses"])
@@ -132,6 +133,8 @@ def update_purchase_order(order_id: UUID, payload: PurchaseOrderStatus, db: Sess
     order = db.query(PurchaseOrder).filter(PurchaseOrder.id == order_id, PurchaseOrder.school_id == context.school_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="purchase order not found")
+    if latest(db, context.school_id, "supply.order", order.id):
+        raise HTTPException(409, "Manage this stock order in the Operations service desk")
     order.status = payload.status
     if payload.status == "approved":
         order.approved_by = context.user_id

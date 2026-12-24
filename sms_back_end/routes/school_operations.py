@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from sqlalchemy.exc import IntegrityError
 from routes.workspace_access import record, lock_admins
-from routes import operations_policy as ops
+from routes import operations_policy as ops, operations_suite as suite
 from sqlalchemy import text
 from fastapi import Response
 from utils.school_date import school_today
@@ -24,10 +24,10 @@ from database.session import get_db
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/operations", tags=["School Operations"])
-MANAGERS = ("school_admin", "principal", "vice_principal", "registrar")
-LIBRARY = (*MANAGERS, "librarian")
-TRANSPORT = (*MANAGERS, "transport_manager")
-INVENTORY = (*MANAGERS, "procurement_officer", "store_keeper")
+MANAGERS = suite.MANAGERS
+LIBRARY = suite.LIBRARY
+TRANSPORT = suite.TRANSPORT
+INVENTORY = suite.STORES
 
 
 class CalendarCreate(BaseModel):
@@ -110,6 +110,7 @@ def borrow_book(payload: LoanCreate, db: Session = Depends(get_db), context: Sch
     if db.query(LibraryLoan).filter_by(school_id=context.school_id, student_id=payload.student_id,
                                       book_id=book.id, returned_at=None).first():
         raise HTTPException(409, "This learner already has this book")
+    suite.claim(db, context, book, payload.student_id)
     book.copies_available -= 1
     loan = LibraryLoan(
         school_id=context.school_id,
@@ -234,6 +235,7 @@ def count_asset(item_id: UUID, payload: StockCount, db: Session = Depends(get_db
         raise HTTPException(409, "Complete maintenance before recounting")
     if item.quantity != payload.expected:
         raise HTTPException(409, "Stock count changed. Refresh and check the current quantity.")
+    ops.check_units(db, context.school_id, item_id, payload.quantity)
     item.quantity = payload.quantity
     record(db,context.school_id,context.user_id,"asset.count",{"asset":str(item.id),**payload.model_dump()})
     db.commit()
@@ -251,6 +253,8 @@ def configure(payload: ops.Policy, db: Session = Depends(get_db),
     used = {r["id"]: r["used"] for r in ops.occupancy(db, sid)}
     if any(k not in used or used[k] > v for k, v in payload.seats.items()):
         raise HTTPException(422, "Check active routes and occupied seats")
+    if len(set(t.casefold() for t in payload.trips)) != len(payload.trips):
+        raise HTTPException(422, "Trip names must be unique")
     saved = payload.model_copy(update={"revision": payload.revision+1})
     record(db, sid, context.user_id, "operations.policy", saved.model_dump(mode="json"))
     db.commit()
@@ -265,11 +269,12 @@ def desk(response: Response, db: Session = Depends(get_db),
     rules = ops.policy(db, sid)
     admin = context.is_platform_admin or context.role == "school_admin"
     result = {"policy": rules if admin else None, "school_id": sid}
+    roster = learners(db, context) if admin or context.role in (*LIBRARY, *TRANSPORT) else []
     if admin or context.role in TRANSPORT:
         result["routes"] = [dict(**r, seats=rules.seats.get(r["id"])) for r in ops.occupancy(db, sid)]
     if admin or context.role in LIBRARY:
         versions = ops.latest(db, sid, "library.renew")
-        names = {s["id"]: s["name"] for s in learners(db, context)}
+        names = {s["id"]: s["name"] for s in roster}
         titles = {b.id: b.title for b in books(db, context)}
         result["loans"] = [
             dict(id=l.id, title=titles.get(l.book_id), learner=names.get(l.student_id),
@@ -291,6 +296,7 @@ def desk(response: Response, db: Session = Depends(get_db),
             SELECT created_at, details FROM tutor_access_log
             WHERE school_id=:sid AND action='asset.activity' ORDER BY created_at DESC, id DESC LIMIT 25
         """), {"sid": sid})]
+    result["suite"] = suite.overview(db, context, rules, result, roster)
     return result
 
 
@@ -309,6 +315,8 @@ def renew(loan_id: UUID, payload: ops.Extension, db: Session = Depends(get_db),
     version = ops.latest(db, sid, "library.renew", loan_id).get(str(loan_id), {}).get("version", 0)
     if version >= rules.renewals:
         raise HTTPException(409, "No renewals available")
+    if rules.hold_days and suite.waiting(db, sid, loan.book_id):
+        raise HTTPException(409, "A learner is waiting for this title")
     ops.lending_for_renewal(db, sid, rules, loan, payload.due_at)
     record(db, sid, context.user_id, "library.renew", dict(item=str(loan_id), version=version+1,
            previous=loan.due_at.isoformat(), due=payload.due_at.isoformat()))
@@ -326,3 +334,6 @@ def activity(item_id: UUID, payload: ops.Activity, db: Session = Depends(get_db)
     if not item:
         raise HTTPException(404, "Asset not found")
     return ops.change(db, context, item, payload)
+
+
+router.include_router(suite.router)
