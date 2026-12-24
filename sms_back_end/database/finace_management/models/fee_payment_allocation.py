@@ -1,4 +1,4 @@
-from sqlalchemy import Column, UUID, ForeignKey, Numeric
+from sqlalchemy import Column, UUID, String, ForeignKey, Numeric
 from sqlalchemy.orm import relationship
 
 from database.base import Base
@@ -10,6 +10,7 @@ from database.base import Base
 
 class FeePaymentAllocation(Base):
     __tablename__ = "fee_payment_allocations"
+    allocation_kind = Column(String, nullable=True)
 
     payment_id = Column(
         UUID(as_uuid=True),

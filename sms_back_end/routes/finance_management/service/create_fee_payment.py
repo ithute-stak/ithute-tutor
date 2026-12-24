@@ -1,5 +1,6 @@
 """Serialize billing and receipts per school, keeping allocations and credits balanced."""
 import logging
+from .plan_guard import managed, policy
 from decimal import Decimal
 from uuid import uuid4
 
@@ -43,6 +44,8 @@ def billing_context(db, student_id):
 
 
 def issue(db, student_id, config, grade_id):
+    if managed(db, config.school_id, student_id, config.year_start, config.year_end):
+        return 0
     plans = db.query(FeePlan).filter_by(feeConfig_id=config.id, grade_id=grade_id).all()
     if len(plans) != 1:
         raise HTTPException(409, "Configure exactly one fee plan for this grade")
@@ -106,7 +109,7 @@ def allocate(db, invoices, payment_id, amount, kind, partial=True):
         inv.balance -= used
         inv.status = "partial" if inv.balance else "paid"
         amount -= used
-        db.add(FeePaymentAllocation(payment_id=payment_id, invoice_id=inv.id, amount_allocated=used))
+        db.add(FeePaymentAllocation(payment_id=payment_id, invoice_id=inv.id, amount_allocated=used, allocation_kind=kind))
         applied.append(dict(type=kind, quarter=inv.quarter, invoice=inv.invoice_number,
                             allocated=str(used), balance=str(inv.balance), status=inv.status))
     return amount, applied
@@ -140,7 +143,10 @@ async def create_student_payment_nit(db, payLoad):
     if not outstanding(db, sid, learner):
         issue(db, learner, config, grade)
     invoices = outstanding(db, sid, learner)
-    credits = apply_credit(db, sid, learner, invoices)
+    # Managed plans can reserve credits for an explicit finance review.
+    eligible = invoices if policy(db, sid)["credit"] == "automatic" else [
+        i for i in invoices if i.assignment_id is None]
+    credits = apply_credit(db, sid, learner, eligible)
     if not config.allow_late_payments and any(
         i.balance and i.due_date and i.due_date < school_today(db, sid) for i in invoices
     ):

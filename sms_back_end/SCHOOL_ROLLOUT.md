@@ -517,3 +517,55 @@ Existing fee plans, learner invoices, credit applications and payment
 collection remain on the existing billing workflow. Do not use the existing
 billing button to test a draft. The next stage requires separate learner
 assignments, batch comparisons, exceptions and duplicate prevention.
+
+## Phase 10 — Reviewed learner billing
+
+Apply tutor20270125_fee_runs before the API. The runtime needs only SELECT
+and INSERT on fee_actions and fee_drafts. Both tables force school row
+security. Existing invoices keep their original fee_plan_id. A new learner
+invoice instead references a school-local assignment through assignment_id.
+Each assignment can issue at most one invoice per due date. Do not downgrade
+after posting learner invoices. The old schema cannot represent their source.
+
+### School setup and review
+
+1. Set the school billing period and payment rules in Student fees. Configure
+   academic years and enrolments, then save the school's grade drafts in Fee
+   planning. No standard quarterly plan is needed for an assigned learner.
+2. In Fees & Billing → Learner billing, select the academic year. School
+   administrators manage the school-wide settings. Administrators, bursars
+   and accountants manage plans, preview and confirm batches and view reports.
+   Cashiers retain the existing receipt workflow.
+3. In Learner plans, assign a specific draft revision to a placement. Changes
+   to the original draft do not silently change the assigned amounts.
+   An additional fixed learner discount requires a reason. The schedule
+   redistributes the discounted total using the selected weights. Holds
+   and assignments prevent the standard billing workflow from automatically
+   creating a second plan for the same period. Release restores standard
+   billing for unissued plans. Posted assignments are immutable.
+4. Review a sample under Bulk invoices before enabling posting. The school
+   controls whether to include reserved seats, apply credit automatically
+   and stop the whole batch on exceptions. Posting, scheduled placements
+   and automatic credit on new plans default to off. Existing direct grade
+   billing and course registration invoices remain separate.
+5. Select learners individually or select the filtered list. Check amounts,
+   due dates, credits and skipped rows. Confirming creates invoices only for
+   eligible learners. A changed preview requires fresh review. Only the
+   reviewer can post that preview. Replaying the same request returns its
+   saved outcome. A new preview skips issued or overlapping school fee
+   invoices even if already paid. Zero instalments do not generate bills.
+6. Exceptions shows current problems. Correct the source data, assign another
+   draft or record a hold. Batch history retains skipped and successful rows.
+   Select exceptions from history for a fresh review. Under strict posting,
+   a conflict rolls back the entire batch. Otherwise each learner's invoices
+   and allocations are one unit of work.
+7. Allocate credit reviews the learner's existing positive credits from
+   payments at this school against outstanding invoices overlapping the
+   selected year, earliest due first. Automatic application at issue targets
+   the reviewed new invoices only. No money is transferred and no receipt is
+   created by a batch. Residual credit stays with the learner.
+8. Collections covers the school for the selected date range. Receipts use
+   payment dates in school local time. Invoice totals use due dates and
+   current balances, including amounts settled outside the range. Credit
+   is part of allocations. Only allocations recorded after this migration
+   distinguish credit from direct payment. Historic values are not guessed.
