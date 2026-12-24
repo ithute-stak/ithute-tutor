@@ -406,6 +406,8 @@ def create_timetable_entry(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS)),
 ):
+    from routes.rooms import conflicts as dated_conflicts, key as room_key
+    db.query(School).filter_by(id=context.school_id).with_for_update().one()
     if payload.end_time <= payload.start_time:
         raise HTTPException(400, "Timetable end time must be after start time")
     year = _year(db, context.school_id, payload.academic_year_id)
@@ -438,6 +440,14 @@ def create_timetable_entry(
     )
     if overlap:
         raise HTTPException(409, "Teacher, room or class already has a timetable entry in this time slot")
+    dated_conflicts(db,context.school_id,payload.start_time,payload.end_time,payload.room,assignment,
+                    term.start_date,term.end_date,payload.day_of_week)
+    if room_key(payload.room):
+        same_slot=db.query(TimetableEntry.room).filter_by(school_id=context.school_id,term_id=term.id,
+            day_of_week=payload.day_of_week).filter(TimetableEntry.start_time<payload.end_time,
+            TimetableEntry.end_time>payload.start_time)
+        if any(room_key(name)==room_key(payload.room) for name, in same_slot):
+            raise HTTPException(409,"Room already has a timetable entry.")
     item = TimetableEntry(school_id=context.school_id, **payload.model_dump())
     db.add(item)
     db.commit()

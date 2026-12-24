@@ -631,7 +631,39 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
         change_term(term.id,"close",db,ctx)
     slot = TimetableEntryCreate(academic_year_id=data["year"],term_id=term.id,
         teaching_assignment_id=classes_assignment.id,day_of_week=1,start_time="08:00",end_time="09:00",room="Lab")
+    from routes import rooms
+    from datetime import timedelta
+    monday = term.start_date + timedelta(days=(-term.start_date.weekday()) % 7)
     period = create_timetable_entry(slot,db,ctx)
+    assert "Lab" in rooms.calendar(monday,db,ctx)["unconfirmed"]
+    lab = rooms.save_room(rooms.Room(school_id=b.id,name="LAB",revision=0,capacity=10,facilities=["Sink"]),db,ctx)["id"]
+    other_room = rooms.save_room(rooms.Room(school_id=b.id,name="Library",revision=0),db,ctx)["id"]
+    assert not rooms.calendar(monday,db,ctx)["unconfirmed"]
+    with pytest.raises(HTTPException):
+        rooms.save_room(rooms.Room(school_id=a.id,name="Wrong school",revision=0),db,ctx)
+    with pytest.raises(HTTPException):
+        rooms.manage(staff)
+    reserve = rooms.Booking(school_id=b.id,revision=0,day=monday,starts="08:00",ends="09:00",
+                            room=lab,size=10,purpose="Interview")
+    with pytest.raises(HTTPException,match="Weekly"):
+        rooms.book(reserve,db,ctx)
+    with pytest.raises(HTTPException,match="Weekly"):
+        rooms.book(reserve.model_copy(update=dict(room=other_room,assignment=classes_assignment.id)),db,ctx)
+    later = rooms.Booking(**{**reserve.model_dump(),"starts":"09:00","ends":"10:00"})
+    with pytest.raises(HTTPException,match="capacity"):
+        rooms.book(later.model_copy(update=dict(size=11)),db,ctx)
+    booking=rooms.book(later,db,ctx)["id"]
+    assert rooms.calendar(monday,db,ctx)["bookings"][0]["id"] == booking
+    with pytest.raises(HTTPException,match="reserved"):
+        rooms.book(later,db,ctx)
+    with pytest.raises(HTTPException,match="reserved"):
+        create_timetable_entry(slot.model_copy(update=dict(start_time=later.starts,end_time=later.ends)),db,ctx)
+    moved = later.model_copy(update=dict(id=booking,revision=1,day=monday+timedelta(days=1)))
+    rooms.book(moved,db,ctx)
+    assert not rooms.calendar(monday,db,ctx)["bookings"]
+    with pytest.raises(HTTPException,match="changed"):
+        rooms.book(moved,db,ctx)
+    rooms.cancel(rooms.Change(id=booking,revision=2,school_id=b.id),db,ctx)
     with pytest.raises(HTTPException,match="already"):
         create_timetable_entry(slot,db,ctx)
     from routes.portal import _family_snapshot
