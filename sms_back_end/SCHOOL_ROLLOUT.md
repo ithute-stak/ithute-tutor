@@ -490,3 +490,30 @@ points, the latest sitting or the best sitting for each skill. The minimum
 counts distinct sittings, including retakes. Clear the threshold for progress
 only. Changing portfolio rules recalculates the view without editing marks,
 questions, published reports or informal practice.
+
+## Phase 10 — Fee planning preview
+
+Apply tutor20270124_fee_drafts and grant the runtime SELECT and INSERT on
+fee_drafts. Forced school row security restricts reading and appending. Each
+edit stores a new revision. Concurrent changes to an older revision are
+rejected. No plans are created automatically.
+
+School administrators, bursars and accountants can open Fees & Billing →
+Fee planning. Select an academic year that has not closed and a grade with
+a class at the school. Name each item, enter the amount in school currency
+and choose a fixed or percentage discount per item. Percentage discounts
+round half up to the nearest cent on each line.
+
+Use one due date for a single payment. Generate dates at a chosen number
+of months apart or add custom dates. Generation preserves the original
+day where possible and otherwise uses the last day of that month. Adjust
+relative weights after generation. All dates must be inside the chosen year.
+The server allocates whole cents proportionally, distributing leftover
+cents by largest remainder and then earliest date. Review the schedule
+before saving. Copy a draft to compare a different grade or year.
+
+These are per-learner proposals only. No enrolment is assigned to a draft.
+Existing fee plans, learner invoices, credit applications and payment
+collection remain on the existing billing workflow. Do not use the existing
+billing button to test a draft. The next stage requires separate learner
+assignments, batch comparisons, exceptions and duplicate prevention.

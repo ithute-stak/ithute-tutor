@@ -3430,3 +3430,57 @@ def test_gradebook_rounding_incomplete_and_exempt():
     assert metrics(Gradebook(),rows)=={}
     with pytest.raises(ValidationError):
         Gradebook(gpa=[dict(minimum=50,points=2)])
+
+
+def test_school_fee_planning(workspace):
+    from datetime import date
+    from decimal import Decimal
+    from pydantic import ValidationError
+    from database.session import bind_school
+    from database.multi_tenant_school_management.models import Grade, Class, SchoolClass, FeeInvoice
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear
+    from routes.finance_management import planning as fp
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    year = AcademicYear(name="Sample", school_id=b.id, start_date=date(2028,1,1), end_date=date(2028,12,31))
+    grade = Grade(name=uuid4().hex)
+    db.add_all([year,grade])
+    db.flush()
+    room = Class(grade_id=grade.id, name="A")
+    db.add(room)
+    db.flush()
+    db.add(SchoolClass(school_id=b.id, class_id=room.id, capacity=30))
+    db.commit()
+    def plan(count):
+        return fp.Plan(school_id=b.id, year=year.id, grade=grade.id, name="Standard",
+            items=[dict(name="Tuition",amount="100.05",kind="percent",discount=10),
+                   dict(name="Books",amount=15,kind="fixed",discount="5.03")],
+            schedule=[dict(due=date(2028,1+i*(12//count),1),weight=1) for i in range(count)])
+    for count in [1,4,12]:
+        result = fp.preview(plan(count), db, ctx)
+        assert result["net"] == "100.01"
+        assert sum(Decimal(p["amount"]) for p in result["schedule"]) == Decimal("100.01")
+    assert result["schedule"][0]["amount"] == "8.34"
+    with pytest.raises(ValidationError):
+        fp.Item(name="Books", amount=10, kind="percent", discount=101)
+    with pytest.raises(HTTPException, match="School changed"):
+        fp.save(plan(1).model_copy(update={"school_id":a.id}), db, ctx)
+    with pytest.raises(HTTPException, match="grade"):
+        fp.save(plan(1).model_copy(update={"grade":uuid4()}), db, ctx)
+    bad = plan(1)
+    bad.schedule[0].due = date(2029,1,1)
+    with pytest.raises(HTTPException, match="within"):
+        fp.save(bad, db, ctx)
+    saved = fp.save(plan(1), db, ctx)
+    changed = plan(4).model_copy(update=dict(id=saved["id"],revision=1))
+    changed.schedule[0].weight = 2
+    revised = fp.save(changed, db, ctx)
+    assert revised["preview"]["schedule"][0]["amount"] == "40.01"
+    with pytest.raises(HTTPException, match="changed"):
+        fp.save(changed, db, ctx)
+    drafts = fp.catalog(db, ctx)["drafts"]
+    assert len(drafts)==1 and drafts[0].revision==2
+    assert not db.query(FeeInvoice).filter_by(school_id=b.id).count()
+    with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
+        bind_school(separate,a.id)
+        assert not separate.scalar(text("SELECT count(*) FROM fee_drafts"))
