@@ -1328,6 +1328,7 @@ def test_family_access_and_adaptive_practice(workspace, monkeypatch):
     assert child["grade"] == grade.name and child["classroom"] == room.name
     assert child["admission_number"] == db.get(Student,student.id).admission_number
     assert family_statement(student.id,db,family).body.startswith(b"%PDF")
+    invoice_id = exercise_invoice_access(workspace, ctx, student, family, learner)
     with pytest.raises(HTTPException,match="Family access"):
         family_statement(student.id,db,SchoolContext(b.id,"guardian",user.id))
     with pytest.raises(HTTPException,match="already"):
@@ -1376,6 +1377,9 @@ def test_family_access_and_adaptive_practice(workspace, monkeypatch):
     assert b"approved" not in records.export("guardian",db,ctx).body
     with pytest.raises(HTTPException,match="Family access"):
         family_statement(student.id,db,family)
+    from routes.portal import family_invoice
+    with pytest.raises(HTTPException, match="Family access"):
+        family_invoice(student.id, invoice_id, db, family)
     assert not my_portal(db,family)["children"]
     with pytest.raises(HTTPException):
         lms.learner_mastery(student.id,db,family)
@@ -1383,6 +1387,71 @@ def test_family_access_and_adaptive_practice(workspace, monkeypatch):
     exercise_operations(db,ctx,student.id)
     with pytest.raises(HTTPException,match="No active"):
         families.announce(notice,db,ctx)
+
+
+def exercise_invoice_access(workspace, ctx, student, family, learner):
+    from datetime import date
+    from routes.portal import my_portal
+    from utils.school_context import SchoolContext
+    from routes.finance_management import family_invoices as pdf
+    from routes.portal import family_invoice
+    from database.multi_tenant_school_management.models import FeeInvoice
+    from io import BytesIO
+    from pypdf import PdfReader
+
+    db, user, (a, b), _ = workspace
+    inv = FeeInvoice(school_id=b.id, student_id=student.id, invoice_number=uuid4().hex,
+                     assignment_id=pdf.log(db, ctx, "plan", {"summary":{"currency":"ZAR"}}),
+                     description="Class & books", amount_due=125, amount_paid=25, balance=100,
+                     status="partial", academic_year="Test")
+    db.add(inv)
+    db.commit()
+    def listed():
+        return my_portal(db, family)["children"][0]["statement"]["invoices"][0]["pdf_id"]
+    def download(actor=family):
+        return family_invoice(student.id, inv.id, db, actor)
+    assert listed() is None
+    with pytest.raises(HTTPException, match="unavailable"):
+        download()
+    with pytest.raises(HTTPException, match="School changed"):
+        pdf.configure(pdf.Access(school_id=a.id, enabled=True), db, ctx)
+    cmd = pdf.Access(school_id=b.id, enabled=True, instructions="Use <reference> & code",
+                     contact="Accounts office")
+    saved = pdf.configure(cmd, db, ctx)
+    assert not pdf.policy(db, a.id).enabled
+    with pytest.raises(HTTPException, match="Reload"):
+        pdf.configure(cmd, db, ctx)
+    assert listed() == inv.id
+    for actor in (learner, ctx, SchoolContext(b.id,"guardian",user.id), SchoolContext(a.id,"parent",family.user_id)):
+        with pytest.raises(HTTPException, match="Family access"):
+            download(actor)
+    with pytest.raises(HTTPException, match="unavailable"):
+        family_invoice(student.id, uuid4(), db, family)
+    result = download()
+    assert result.headers["cache-control"] == "private, no-store"
+    def contents(response):
+        return PdfReader(BytesIO(response.body)).pages[0].extract_text()
+    body = contents(result)
+    assert all(v in body for v in (inv.invoice_number,"ZAR 100.00","Class & books","Accounts office","Payment instructions"))
+    saved.from_date = date.max
+    saved = pdf.configure(saved, db, ctx)
+    assert listed() is None
+    saved.from_date = None
+    saved = pdf.configure(saved, db, ctx)
+    inv.status, inv.balance, inv.amount_paid = "paid", 0, 125
+    db.commit()
+    assert listed() is None
+    saved.include_settled = True
+    saved = pdf.configure(saved, db, ctx)
+    assert "Payment instructions" not in contents(download())
+    saved.enabled = False
+    saved = pdf.configure(saved, db, ctx)
+    with pytest.raises(HTTPException, match="unavailable"):
+        download()
+    saved.enabled = True
+    pdf.configure(saved, db, ctx)
+    assert listed() == inv.id
+    return inv.id
 
 
 def exercise_operations(db,ctx,student_id):

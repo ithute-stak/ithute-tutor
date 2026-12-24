@@ -569,3 +569,26 @@ after posting learner invoices. The old schema cannot represent their source.
    current balances, including amounts settled outside the range. Credit
    is part of allocations. Only allocations recorded after this migration
    distinguish credit from direct payment. Historic values are not guessed.
+
+### Phase 11 · Family invoice PDFs
+
+1. Deploy after the Phase 10 billing migration. This increment reuses
+   school-scoped, append-only fee actions. Downloads start disabled.
+2. In Finance → Invoice access, an administrator can enable downloads,
+   include settled invoices, set the earliest issue date (inclusive, UTC)
+   and supply public fee enquiries and payment instructions. A blank date
+   includes historical invoices. Avoid secrets. Concurrent edits require
+   reloading. No setting changes existing statement access.
+3. From the parent portal fee statement, select Invoices → Invoice PDF.
+   Tutor checks the guardian link, active enrolment, school, learner and
+   policy on each request. Removing access prevents future downloads.
+   Files already saved on personal devices cannot be withdrawn.
+4. PDFs reflect current balances and current guidance. Paid invoices omit
+   payment instructions. Assigned plans use their recorded currency.
+   Legacy invoices use school currency, so check historical currency
+   before enabling older records. The issue date uses the database
+   timestamp and assumes the standard UTC database timezone.
+5. This release does not send reminders, create checkout sessions,
+   process callbacks or post receipts. Keep online collection gated
+   until provider configuration, settlement ownership, sandbox replay
+   checks and reconciliation are in place.
