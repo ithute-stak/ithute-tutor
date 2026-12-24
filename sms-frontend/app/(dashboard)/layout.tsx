@@ -1,4 +1,5 @@
 import React from "react";
+import {StaffTraining} from "@/components/staff-training"
 
 import {SidebarInset, SidebarProvider} from "@/components/ui/sidebar";
 import {AppSidebar} from "@/components/app-sidebar";
@@ -24,6 +25,7 @@ export default function DashboardLayout({children}: Readonly<DashboardLayoutProp
                 <AppSidebar/>
                 <SidebarInset className="min-w-0">
                     <SiteHeader/>
+                    <StaffTraining/>
                     <SchoolWorkspaceGate>
                         <div className="flex flex-1 flex-col">
                             <div className="@container/main flex flex-1 flex-col gap-2">

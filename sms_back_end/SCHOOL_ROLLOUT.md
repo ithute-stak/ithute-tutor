@@ -856,3 +856,66 @@ Changes that preserve those totals require separate source-record checks.
 Approval is an administrative record. It does not switch on modules, migrate
 learners, execute recovery, send notifications or change balances. Arrange the
 school owner's acceptance and a separate release before enabling any module.
+
+### Phase 14 · Readiness and migration controls
+
+**School Configurations → Rollout review** keeps plans, evidence and decisions in
+the existing school audit log. No migration or school activation runs on deployment.
+The school administrator chooses the target date, reports, local checklist,
+training roles, exercise, recovery interval, restoration time target, permitted
+learner fields and CSV batch limit. Optional controls start empty. A new plan
+starts a fresh evidence cycle. Refresh to recompute the current status using the
+school's local date, staff memberships, latest evidence and report totals.
+
+- Admissions compares enrolment decisions with placements at the same school.
+  Daily attendance checks placement dates and academic years. Learner profiles
+  checks school links and counts record revisions. Use **Export totals CSV** to
+  compare all selected reports with the school's signed source totals. Investigate
+  differences in the relevant registers before approving.
+- Enter a training exercise and select the roles responsible. Staff see only
+  their current assignment on their dashboard. Have a teacher demonstrate
+  attendance for a sample class, a bursar reconcile a sample payment, and an
+  administrator demonstrate restricted access and reversal. Adapt the exercise
+  to the selected roles. Record each person's result and evidence reference
+  after observing the exercise. A failed assessment reopens the requirement.
+- Choose a recovery interval to require a test. Record actual minutes rounded
+  up and a reference to the offline result on the test day. A failed, expired
+  or over-target test prevents approval. The browser never restores a database.
+
+#### Importing existing learner profile values
+
+Select the learner profiles report and active, single-value student fields from
+School records. Set a maximum of 1–500 rows. Use a UTF-8 CSV file of up to 500 KB,
+one field per batch, with the header `admission_number,value`. Keep leading zeros.
+Use synthetic values during training. Select the destination, preview, confirm
+the count and check family visibility before importing. The preview writes an
+audit reference without storing the raw CSV. Missing, inactive or duplicate
+learners, existing values, unsupported fields and invalid data block the batch.
+
+Verify the affected profiles and totals. **Reverse batch** removes only the
+values added by that import and preserves profile revisions. The most recent ten
+batches appear in the workspace. Later field settings or profile edits block
+reversal. Review those records individually. Disable further imports by clearing
+the permitted fields and row limit. Rollout approval and deferral are separate
+from the import permission. This tool never creates identities or imports money.
+
+#### Offline restore drill
+
+Run as an unprivileged operator in an isolated environment with matching
+PostgreSQL binaries on PATH. Use only a trusted full PostgreSQL custom archive.
+The dump contains sensitive data for all tenants. Keep it on an authorised
+encrypted test host with sufficient temporary space. Never upload it to Tutor.
+Prepare a JSON file with counts for the selected school at the backup snapshot,
+using the keys `student_enrollments`, `fee_invoices`, `school_records` and
+`tutor_access_log`. Run from the repository root.
+
+```sh
+python scripts/tutor-restore-drill.py "$ARCHIVE" "$SCHOOL_UUID" "$COUNTS_JSON"
+```
+
+The tool creates an ephemeral loopback-only cluster, restores the dump without
+ownership or grants, compares all four counts, and tests forced isolation of
+school records and the access log using a restricted role. It stops the cluster
+and removes its temporary files. Keep a reference to the result. Investigate
+nonzero exits before approval. Test attachment recovery, external services and
+production role grants separately before an actual recovery.
