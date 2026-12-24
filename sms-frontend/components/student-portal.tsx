@@ -1,4 +1,5 @@
 "use client"
+import {Community} from "./community"
 import {Skills} from "./skills"
 import {LearnerPaths} from "./learning-paths"
 
@@ -32,7 +33,7 @@ function Overview({data}:{data:Student}){
   const submitted=new Set(data.submissions.map(s=>s.assignment_id))
   const remaining=data.assignments.filter(t=>!submitted.has(t.id))
   const summaries:Record<string,string>={
-    assignments:remaining.length+" to submit",submissions:data.submissions.length+" submitted",
+    community:"Study groups and discussions",assignments:remaining.length+" to submit",submissions:data.submissions.length+" submitted",
     courses:"Registration and credit transcript",practice:"Review topics and check your answers",
     quizzes:"View open quizzes",attendance:data.attendance_days.length+" days recorded",
     results:data.results.length+" published",timetable:"Weekly schedule",
@@ -57,6 +58,7 @@ function Overview({data}:{data:Student}){
 }
 
 function Contents({id,tab,data,refresh}:{id:string,tab:string,data:Student,refresh:()=>void}){
+  if(tab==="community")return <Community key={id} school={id}/>
   if(tab==="home")return <><Overview data={data}/><SharedRecord key={id+data.student_id} school={id} student={data.student_id}/></>
   if(!data.learning&&learningTabs.includes(tab))return <p className={panel}>Online learning is disabled for this school.</p>
   if(tab==="notices")return data.notices?.length?<Notices id={id} manage={false} items={data.notices} refresh={refresh}/>:<p>No school announcements yet.</p>
@@ -122,11 +124,11 @@ export function StudentPortal({id,school}:{id:string,school:string}){
     return ()=>controller.abort()
   },[id,revision])
   return <main className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
-    <header className="ithute-cover flex flex-wrap items-center justify-between gap-4 rounded-2xl p-6 text-white">
+    {tab!=="community"&&<header className="ithute-cover flex flex-wrap items-center justify-between gap-4 rounded-2xl p-6 text-white">
       <div><p className="text-xs font-semibold uppercase tracking-widest text-ithute-mint">Student portal</p>
         <h1 className="mt-1 text-2xl font-bold">{school}</h1></div>
       <button className="flex items-center gap-2 rounded-xl border border-white/40 px-4 py-2 text-sm" onClick={refresh}><RefreshCw size={16}/>Refresh</button>
-    </header>
+    </header>}
     {tab!=="home"&&data&&!("status" in data)&&<h2 className="text-xl font-bold">{title}</h2>}
     {error?<p role="alert">{error} Refresh or contact your school office.</p>:!data?<p role="status">Loading your school records…</p>:
       tab==="courses"?<MyCourses key={id+revision} school={id}/>:"status" in data?<ReservedPlace data={data}/>:<Contents key={tab==="practice"?revision:0} id={id} tab={tab} data={data} refresh={refresh}/>}

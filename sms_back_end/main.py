@@ -64,7 +64,7 @@ from routes.finance_management.employee_managemen import (
     school_vice_principal,
     school_principal,
 )
-from routes.social import feed
+from routes.social import feed, community
 from utils.authContextMiddleware import AuthContextMiddleware
 from routes import workspace_access
 from routes import school_users
@@ -283,4 +283,5 @@ app.include_router(school_admin.router)
 app.include_router(school_vice_principal.router)
 app.include_router(school_principal.router)
 app.include_router(feed.router)
+app.include_router(community.router)
 app.include_router(notification.router)

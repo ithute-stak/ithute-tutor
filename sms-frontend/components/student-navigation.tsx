@@ -1,12 +1,13 @@
 "use client"
 
-import {Brain, Bell, BookOpen, CalendarDays, ChartColumn, ClipboardCheck, GraduationCap, ListChecks, FileCheck, NotebookPen} from "lucide-react"
+import {Users, Brain, Bell, BookOpen, CalendarDays, ChartColumn, ClipboardCheck, GraduationCap, ListChecks, FileCheck, NotebookPen} from "lucide-react"
 import Link from "next/link"
 import {usePathname, useSearchParams} from "next/navigation"
 import {SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar} from "./ui/sidebar"
 
 export const sections=[
   ["home","Overview",GraduationCap],
+  ["community","Learning community",Users],
   ["courses","Courses and credits",BookOpen],
   ["assignments","Assignments",NotebookPen],
   ["submissions","Submissions",FileCheck],

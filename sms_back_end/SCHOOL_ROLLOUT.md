@@ -689,3 +689,31 @@ separately. All four start disabled. No existing school is opted in.
   to two decimal places. Until check-in or checkout, planned dates supply the
   corresponding estimate. Cancelled and same-day stays show zero. Overstays
   require review. Estimates do not create invoices or change balances.
+
+## Learning community
+
+Apply `tutor20270129_community` after the boarding migration and refresh runtime
+grants. The community starts disabled. Under Operations → Learning community,
+a school administrator can enable participation, public exchange, student group
+creation and sharing independently. Assign staff to review Reports before opening
+the community. Check the school policy for student participation before opting in.
+
+- Active students and prefects open Learning community in the student portal.
+  They choose a group before composing a text post. The group and a generated
+  learner alias are displayed in the composer. Aliases differ between groups.
+- Public titles and topics are discoverable across schools when both schools
+  enable the community and public exchange. Students join before reading posts.
+  Turning off exchange hides these groups from students until re-enabled.
+- Private titles and topics are discoverable within the host school. The
+  creator approves requests. Membership is required to read discussions.
+  Group visibility is fixed. Close a group to withdraw it.
+- Shares reference the source inside its original group. Removing the source
+  hides its reshares. Disabling sharing prevents new shares. Existing discussions
+  remain stored when participation is paused or a member leaves.
+- Host school administrators can review discussions and reports even while
+  participation is paused. They can dismiss a report, remove content, block a
+  member or close a group. A block stops participation and leaves prior content
+  available for review. Remove inappropriate posts separately.
+- Text is user supplied. Remind learners to avoid personal details. This release
+  does not provide direct messaging, external publication, media uploads or
+  automated content screening. Use Refresh discussions to retrieve updates.
