@@ -109,7 +109,7 @@ export function SchoolRules({school,name}:{school:string,name:string}) {
     </div>
     {view==="history"?<PolicyHistory school={school} restore={pending||dirty?undefined:previous=>{
       const retired=(config.rules.categories??[]).filter(c=>!previous.categories?.some(x=>x.name===c.name))
-      setDraft({...previous,categories:[...(previous.categories??[]),...retired.map(c=>({...c,active:false}))],periods:previous.periods??[]})
+      setDraft({...previous,gradebook:previous.gradebook??config.rules.gradebook,categories:[...(previous.categories??[]),...retired.map(c=>({...c,active:false}))],periods:previous.periods??[]})
       setError("")
       setNotice("Restored to draft. Review before saving.")
       setView("edit")

@@ -569,6 +569,8 @@ def prepare_assessment(payload, db, context):
             raise HTTPException(422,"Check the selected template, category and date.")
     if policy.uses_exam_days(payload.assessment_type) and payload.assessment_date.isoweekday() not in policy.exam_days:
         raise HTTPException(422, "Exams are disabled for this weekday in School Configurations.")
+    if payload.is_published and policy.gradebook.moderation!="off":
+        raise HTTPException(409,"Create a draft and moderate the marks before publication.")
     if payload.is_published and not context.is_platform_admin and context.role not in ACADEMIC_MANAGERS:
         raise HTTPException(403, "Only academic managers can publish results")
     teacher_id = assessment_teacher(db, context, payload)
@@ -667,9 +669,22 @@ def upsert_assessment_result(
     if item is None:
         item = AssessmentResult(school_id=context.school_id, assessment_id=assessment.id, **payload.model_dump())
         db.add(item)
+        if rules_for(db,context.school_id).gradebook.moderation!="off":
+            from routes.gradebook import event
+            event(db,context,assessment,"entered","Initial manual mark",
+                  dict(student=str(payload.student_id),number=db.get(Student,payload.student_id).admission_number,
+                       before="Unmarked",after="absent" if item.is_absent else "excused" if item.is_excused else str(item.score)))
     else:
         if item.grade_source:
             raise HTTPException(409, "Correct this grade in the original assignment or quiz")
+        from routes.gradebook import event
+        if (context.is_platform_admin or context.role in ACADEMIC_MANAGERS) and item.score!=payload.score and payload.score is not None and rules_for(db,context.school_id).gradebook.overrides:
+            raise HTTPException(409,"Use Moderation and history to replace a saved score with a reason.")
+        before = "absent" if item.is_absent else "excused" if item.is_excused else str(item.score)
+        after = "absent" if payload.is_absent else "excused" if payload.is_excused else str(payload.score)
+        if (item.score,item.is_absent,item.is_excused,item.remarks)!=(payload.score,payload.is_absent,payload.is_excused,payload.remarks):
+            event(db,context,assessment,"edit","Mark sheet update",dict(student=str(payload.student_id),
+                number=db.get(Student,payload.student_id).admission_number,before=before,after=after))
         for key, value in payload.model_dump().items():
             setattr(item, key, value)
     db.commit()
@@ -684,7 +699,11 @@ def publish_assessment(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS)),
 ):
+    from routes.gradebook import guard_publication, event, sheet_for
+    from routes.workspace_access import lock_admins
+    lock_admins(db,context.school_id)
     assessment = editable_assessment(db, context, assessment_id)
+    guard_publication(db,context,assessment,lock)
     if lock:
         from database.multi_tenant_school_management.models.tutor_completion import Assignment, AssignmentSubmission
         from database.multi_tenant_school_management.models.tutor_assessment import QuizAttempt
@@ -697,6 +716,7 @@ def publish_assessment(
         sheet = mark_sheet(assessment_id, db, context)
         if not sheet or any(not r["saved"] or (r["state"] == "score" and not r["score"]) for r in sheet):
             raise HTTPException(409, "Complete scores or absence statuses for all current learners before locking")
+    event(db,context,assessment,"published","Published marks",dict(sheet=sheet_for(db,context,assessment)))
     assessment.is_published = True
     if lock:
         assessment.is_locked = True
@@ -759,6 +779,22 @@ def report_card(
     if policy.promotion and policy.promotion.all_subjects:
         expected = curriculum(db, context.school_id).get(grade_id, [])
     subject_results, overall = summarize_results(rows, expected, policy)
+    if policy.gradebook.gpa or policy.gradebook.credits:
+        excused = {str(a.subject_id) for r,a,_ in rows if r.is_excused}
+        excused -= {str(a.subject_id) for r,a,_ in rows if not r.is_excused}
+        for entry in subject_results:
+            if entry["subject_id"] in excused:
+                entry["exempt"] = True
+    from utils.term_indicators import enrich
+    overall, indicators = enrich(db,context.school_id,enrollment,term.id,policy,subject_results,overall)
+    if policy.gradebook.gpa:
+        from utils.registration import selected
+        registered = selected(db, enrollment)
+        published = db.query(Assessment.id,Assessment.subject_id).filter_by(
+            school_id=context.school_id,class_id=enrollment.class_id,term_id=term.id,is_published=True)
+        complete = {a.id for r,a,_ in rows if r.score is not None or r.is_excused}
+        if any(key not in complete for key,subject in published if registered is None or subject in registered):
+            indicators["gpa"] = None
     recommendation = promotion_outcome(policy, subject_results, overall)
     progression_average = None
     if policy.promotion and policy.promotion.basis == "annual":
@@ -771,6 +807,7 @@ def report_card(
     for subject_result in subject_results:
         subject_result["grade"] = policy.grade(subject_result["percentage"])
     return {
+        **indicators,
         "template": policy.template,
         "signature": policy.signature,
         "promotion": recommendation,
@@ -835,6 +872,8 @@ def progression_scores(db, sid, terms, rules, room_grades, student_id=None):
         for term in selected:
             required = courses.get(room_grades[room], []) if full else expected[room, term]
             subjects, mean = summarize_results(results[enrollment.student_id, term], required, policy)
+            from utils.term_indicators import attendance_mean
+            mean,_ = attendance_mean(db,sid,enrollment.student_id,term,policy,mean)
             if not policy.promotion:
                 return mean, None
             if mean is None or any(s["percentage"] is None for s in subjects):
@@ -950,7 +989,10 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
     for subject in card["subjects"] if card["template"] != "summary" else []:
         lines.append((f'{subject["subject"]} ({subject["assessments_count"]} scored)',
                       percent(subject["percentage"], subject["grade"])))
-    lines.append(("Mean across scored subjects", percent(card["overall_percentage"], card["overall_grade"])))
+    from utils.term_indicators import lines as indicator_lines
+    lines.append(("Term average" if "attendance_contribution" in card else "Mean across scored subjects",
+                  percent(card["overall_percentage"], card["overall_grade"])))
+    lines.extend(indicator_lines(card))
     if card["annual_average"] is not None:
         lines.append(("Annual average", percent(card["annual_average"], None)))
     if card["promotion"]:
@@ -1138,6 +1180,11 @@ def save_configuration(payload: PolicyChange, db: Session = Depends(get_db),
             raise HTTPException(409, "New grade settings are available. Reload before saving.")
     if {c.name for c in current.rules.categories} - {c.name for c in payload.rules.categories}:
         raise HTTPException(422,"Retire saved categories to preserve historical marks.")
+    credits=payload.rules.gradebook.credits
+    if credits and credits.subjects:
+        offered={r[0] for r in db.query(SchoolGradeSubject.subject_id).filter_by(school_id=school.id)}
+        if not set(credits.subjects)<=offered:
+            raise HTTPException(422,"Choose credit values for subjects offered by this school.")
     validate_progression(db, school.id, payload.rules)
     previous = current.rules.model_dump(mode="json")
     proposed = payload.rules.model_dump(mode="json")

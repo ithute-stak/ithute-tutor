@@ -27,7 +27,7 @@ type Statement={
 type Active=Profile & {
   currency:string, statement:Statement, schedule:Slot[], attendance:Record<string,number>
   attendance_days:{date:string,status:string}[]
-  reports:{available?:boolean,publication?:string,confirmed?:boolean,id:string,name:string,start:string,average:number|null,grade?:string,
+  reports:{gpa?:number|null,credits?:{earned:number,attempted:number},attendance_contribution?:{rate:number|null,weight:number},available?:boolean,publication?:string,confirmed?:boolean,id:string,name:string,start:string,average:number|null,grade?:string,
     subjects:{subject_id:string,subject:string,percentage:number|null,grade?:string}[]}[]
   results:{id:string,subject:string,term:string,title:string,date:string,score:number|null,maximum:number,absent:boolean,excused:boolean}[]
   lessons:{id:string,title:string,summary:string,body:string}[]
@@ -85,6 +85,9 @@ export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:stri
           <strong>{t.name} · {t.start.slice(0,4)}</strong>
           <strong>Term average · {t.average==null?"Incomplete":t.average+"%"} {t.grade}</strong>
         </div>
+        {t.gpa!==undefined&&<p>Term GPA · {t.gpa??"Incomplete"}</p>}
+        {t.credits&&<p>Term credits earned · {t.credits.earned} / {t.credits.attempted}</p>}
+        {t.attendance_contribution&&<p>Attendance · {t.attendance_contribution.rate==null?"Incomplete":t.attendance_contribution.rate+"%"} · Weight {t.attendance_contribution.weight}%</p>}
         {t.subjects.map(s=><div className="flex justify-between gap-2" key={s.subject_id}>
           <span>{s.subject}</span><b>{s.percentage==null?"Incomplete":s.percentage+"%"} {s.grade}</b>
         </div>)}

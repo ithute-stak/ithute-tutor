@@ -786,7 +786,68 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     cfg.exceptions=[]
     cfg.locked_through=None
     leave.configure(cfg,db,ctx)
+    from routes import gradebook as gb
+    from utils.school_policy import Gradebook
+    settings=get_configuration(db,ctx)
+    settings.rules.gradebook=Gradebook(moderation="independent",overrides=True,pass_mark=60,
+        gpa=[dict(minimum=0,points=0),dict(minimum=90,points=4)],
+        credits=dict(default=2,pass_mark=50),attendance=dict(weight=20,late=50))
+    settings=save_configuration(settings,db,ctx)
+    def decision(who=ctx,**kwargs):
+        state=gb.review(exam.id,db,who)
+        return gb.Decision(school_id=b.id,note="Review evidence",version=state["version"],sheet=state["sheet"],**kwargs)
+    with pytest.raises(HTTPException,match="Review"):
+        publish_assessment(exam.id,True,db,ctx)
+    with pytest.raises(HTTPException):
+        gb.review(exam.id,db,outsider)
+    missing_test=test.model_copy(update={"title":"Unscored exam"})
+    with pytest.raises(HTTPException,match="moderate"):
+        create_assessment(missing_test.model_copy(update={"is_published":True}),db,ctx)
+    with pytest.raises(HTTPException,match="School changed"):
+        gb.decide(exam.id,"submit",decision().model_copy(update=dict(school_id=a.id)),db,ctx)
+    gb.decide(exam.id,"submit",decision(),db,ctx)
+    with pytest.raises(HTTPException,match="Another"):
+        gb.decide(exam.id,"approve",decision(),db,ctx)
+    gb.decide(exam.id,"return",decision(),db,ctx)
+    stale=decision()
+    with pytest.raises(HTTPException,match="reason"):
+        upsert_assessment_result(exam.id,score.model_copy(update=dict(score=43)),db,ctx)
+    gb.decide(exam.id,"override",decision(student=student.id,score=43),db,ctx)
+    with pytest.raises(HTTPException,match="changed"):
+        gb.decide(exam.id,"submit",stale,db,staff)
+    changed=gb.review(exam.id,db,ctx)["history"][0]
+    assert changed["kind"]=="override" and changed["change"]["after"]=="43"
+    upsert_assessment_result(exam.id,score,db,staff)
+    gb.decide(exam.id,"submit",decision(staff),db,staff)
+    with pytest.raises(HTTPException,match="Another"):
+        gb.decide(exam.id,"approve",decision(),db,ctx)
+    settings.rules.gradebook.moderation="manager"
+    settings=save_configuration(settings,db,ctx)
+    gb.decide(exam.id,"submit",decision(staff),db,staff)
+    gb.decide(exam.id,"approve",decision(),db,ctx)
+    upsert_assessment_result(exam.id,score.model_copy(update=dict(remarks="Checked")),db,staff)
+    with pytest.raises(HTTPException,match="Review"):
+        publish_assessment(exam.id,True,db,ctx)
+    gb.decide(exam.id,"submit",decision(staff),db,staff)
+    gb.decide(exam.id,"approve",decision(),db,ctx)
     publish_assessment(exam.id, True, db, ctx)
+    with pytest.raises(HTTPException,match="locked"):
+        gb.decide(exam.id,"override",decision(student=student.id,score=40),db,ctx)
+    card=report_card(student.id,term.id,db,ctx)
+    assert card["overall_percentage"]==82 and card["gpa"]==4 and card["credits"]["earned"]==2
+    assert card["attendance_contribution"]["days"]==1
+    assert gb.reports(dest,term.id,None,db,ctx)["reports"]["Class positions"][0]["position"]==1
+    assert gb.reports(dest,term.id,None,db,ctx)["reports"]["Subject performance"][0]["pass rate (%)"]==100
+    assert _family_snapshot(db,ctx,student.id)["reports"][0]["average"]==82
+    key=gb.capture(dest,term.id,gb.Command(school_id=b.id,note="First issue"),db,ctx)["id"]
+    settings.rules.gradebook=Gradebook()
+    save_configuration(settings,db,ctx)
+    frozen=gb.reports(dest,term.id,key,db,ctx)["reports"]
+    assert len(frozen)==5 and frozen["Term register"][0]["average"]==82
+    assert gb.reports(dest,term.id,None,db,ctx)["reports"]["Term register"][0]["average"]==90
+    with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
+        bind_school(separate,a.id)
+        assert not separate.scalar(text("SELECT count(*) FROM grade_events"))
     assert _family_snapshot(db,ctx,student.id)["results"][0]["score"] == 45
     card = report_card(student.id, term.id, db, ctx)
     assert card["overall_percentage"] == 90
@@ -3231,3 +3292,23 @@ def test_assessment_templates_and_custom_grade_weights(workspace):
     with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as other:
         bind_school(other,a.id)
         assert "Oral" not in rules_for(other,a.id).available_categories()
+
+
+def test_gradebook_rounding_incomplete_and_exempt():
+    from decimal import Decimal
+    from utils.school_policy import Gradebook
+    from utils.term_indicators import metrics, rounded
+    from pydantic import ValidationError
+    book=Gradebook(gpa=[dict(minimum=0,points=0),dict(minimum=50,points=3)],
+                   credits=dict(pass_mark=50,default=1,programme=True))
+    first,second=str(uuid4()),str(uuid4())
+    rows=[dict(subject_id=first,percentage=50),dict(subject_id=second,percentage=49.99)]
+    assert metrics(book,rows,{first:3})==dict(gpa=2.25,credits=dict(attempted=4,earned=3))
+    rows[1]["percentage"]=None
+    assert metrics(book,rows)["gpa"] is None
+    rows[1]["exempt"]=True
+    assert metrics(book,rows)["gpa"]==3
+    assert rounded(Decimal("2.345"))==2.35
+    assert metrics(Gradebook(),rows)=={}
+    with pytest.raises(ValidationError):
+        Gradebook(gpa=[dict(minimum=50,points=2)])

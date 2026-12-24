@@ -1,3 +1,4 @@
+import {GradebookPolicy,type Book} from "./gradebook-policy"
 import { GradeCopy } from "./grade-copy"
 import { useState } from "react"
 import { Input } from "@/components/ui/input"
@@ -14,6 +15,7 @@ type Report={template:"standard"|"detailed"|"summary";signature:string;report_ti
 export type Override = {promotion:Promotion|"manual"|null;weights:Weights|null;grades:Band[]|null;report:Report|null}
 const inherit:Override={promotion:null,weights:null,grades:null,report:null}
 export type AcademicRules = Report & {
+  gradebook?:Book
   categories?: {name:string,active:boolean,exam_days:boolean}[]
   periods?: {name:string,category:string,first_day:number,last_day:number,max_score:string,weight:string}[]
   grades:Band[]
@@ -113,7 +115,7 @@ export function AcademicOptions({saved,rules,change:update,catalog,attendance,le
     update({periods:periods.map((p,j)=>i===j?{...p,...patch}:p)})
   }
   const total=Object.values(weights).reduce((a,b)=>a+b,0)
-  const tasks = ["Attendance and exams", "Staff leave", "Assessment categories", "Period templates", "Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules", "Admission numbers", "Holidays"]
+  const tasks = ["Attendance and exams", "Staff leave", "Grade book", "Assessment categories", "Period templates", "Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules", "Admission numbers", "Holidays"]
     const [task, setTask] = useState(tasks[0])
     return <>
       <label className="block text-sm font-medium">Rule to configure
@@ -123,6 +125,7 @@ export function AcademicOptions({saved,rules,change:update,catalog,attendance,le
         </select>
       </label>
       {task==="Attendance and exams" && attendance}
+      {task==="Grade book"&&<GradebookPolicy book={rules.gradebook} catalog={catalog} save={gradebook=>update({gradebook})}/>}
       {task==="Assessment categories"&&<section className={section}>
         <h3 className="font-semibold">School assessment categories</h3>
         <p className={hint}>Standard categories include {standard.join(", ")}. Set percentages under Assessment weights. Retiring a category keeps its marks and weights.</p>
