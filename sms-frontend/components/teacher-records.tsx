@@ -1,5 +1,6 @@
 "use client"
 
+import {MarkReview} from "./gradebook"
 import {AssessmentFields} from "./assessment-fields"
 import {DailyCorrection,LessonRegister} from "@/components/lesson-register"
 
@@ -114,6 +115,7 @@ function Sheet({test,id,reviewTerm}:{test:Exam,id:string,reviewTerm?:string}){
   const list=useList<Mark>(id,exams+"/"+test.id+"/results")
   if(!list.rows)return <Load {...list}/>
   return <>{test.is_locked&&<p>These marks are locked.</p>}{!list.rows.length&&<p>No learners on this register.</p>}
+    <MarkReview school={id} exam={test} manager={false}/>
     <TaskViews label="Mark book tasks" tasks={[
       { label: "Learner marks", icon: "review", dialog: true, content: <>
         {list.rows.map(mark=><MarkRow key={mark.id} id={id} mark={mark} test={test}/>)}

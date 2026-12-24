@@ -201,7 +201,9 @@ def class_position(db, sid, room, term, student):
     means = {}
     for uid, rows in grouped.items():
         subjects, mean = ac.summarize_results(rows, expected.values(), policy)
-        if len(subjects) == len(expected) and all(s["percentage"] is not None for s in subjects):
+        from utils.term_indicators import attendance_mean
+        mean,_=attendance_mean(db,sid,uid,term,policy,mean)
+        if mean is not None and len(subjects) == len(expected) and all(s["percentage"] is not None for s in subjects):
             means[uid] = mean
     if student not in means:
         return "Incomplete"

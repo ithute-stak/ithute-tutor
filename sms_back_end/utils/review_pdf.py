@@ -78,6 +78,9 @@ def render(school, card, identity, period, style, draft, attendance, position):
                 title += f'   ({subject["assessments_count"]} scored)'
             row(title, percent(subject["percentage"], subject["grade"]))
     row("Term average", percent(card["overall_percentage"], card["overall_grade"]), True)
+    from utils.term_indicators import lines as indicator_lines
+    for title,value in indicator_lines(card):
+        row(title,value)
     if card["annual_average"] is not None:
         row("Annual average", percent(card["annual_average"]))
     if card["promotion"]:

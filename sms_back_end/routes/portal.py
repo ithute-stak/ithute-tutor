@@ -165,6 +165,15 @@ def _academic_snapshot(db, context, student):
             entry = activity[report["id"]]
             report.update(publication=entry.published_at, confirmed=bool(entry.confirmed_at))
         report["available"] = not reviewed or report["id"] in published
+        book = defaults.gradebook
+        if book.gpa or book.credits or book.attendance:
+            from routes.academic_core import report_card
+            card = report_card(student,report["id"],db,context)
+            report.update(average=card["overall_percentage"],grade=card["overall_grade"],subjects=card["subjects"])
+            for name in ("gpa","credits","attendance_contribution"):
+                if name in card:
+                    report[name]=card[name]
+            continue
         policy = defaults
         if defaults.grade_rules:
             placement = report_enrollment(db, sid, student, db.get(AcademicTerm, report["id"]))

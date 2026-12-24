@@ -70,6 +70,7 @@ from routes import programmes
 from routes import rooms, schedule
 from routes import learner_leave
 from routes import lesson_register
+from routes import gradebook
 from routes import school_services
 from routes import school_setup
 from routes import register
@@ -194,6 +195,7 @@ app.include_router(rooms.router)
 app.include_router(schedule.router)
 app.include_router(learner_leave.router)
 app.include_router(lesson_register.router)
+app.include_router(gradebook.router)
 app.include_router(school_services.router)
 app.include_router(school_setup.router)
 app.include_router(register.router)

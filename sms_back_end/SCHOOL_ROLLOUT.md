@@ -362,3 +362,54 @@ only recognise standard category names.
 
 Standard assignment and quiz integrations continue to use their existing
 categories. Custom categories are available for manually created assessments.
+
+### Phase 8 · Grade book, moderation and analysis
+
+Apply tutor20270121_gradebook before the API. Grant the restricted runtime
+SELECT and INSERT only on grade_events. Verify forced school row security.
+Retain grade_events when rolling back an application. Once a school opts in,
+older API builds cannot interpret the new policy or enforce moderation.
+Restore a compatible build before accepting writes.
+
+All additions under School Configurations → School rules → Grade book are
+optional. Review changes and apply now or schedule them in school local time.
+The existing calculation is unchanged until a contribution is enabled.
+
+- Moderation off retains ordinary publication. Manager mode requires a
+  submitted and approved sheet. Independent mode also excludes the submitter
+  and recorded manual markers, editors and override authors from approval.
+  Allow for another authorised manager before selecting this mode. Activity
+  before this release cannot be reconstructed.
+- Teachers use Marks → Moderation and history after saving all marks or
+  absence statuses. Managers review in Results → Mark book. Each action
+  requires a note. Return for correction or approve. Publish and lock from
+  Assessments only after approval. Changes invalidate approval. Publication
+  rechecks the sheet and the roster. Existing released marks are not backfilled.
+- Manager overrides apply to saved, unpublished manual scores in an open term.
+  Select a learner, give a replacement mark and record a reason. Linked grades
+  remain controlled by their source. Review history includes the actor, time
+  and before and after values. Published or locked sheets cannot be overridden.
+- GPA uses the highest eligible school threshold on each scored subject. With
+  credits off, each subject counts once. With credits on, use the default
+  credits, subject values and optionally the registered programme units, in
+  increasing precedence. Zero credit carries no GPA weight. Missing required
+  scores leave GPA incomplete. Excused subjects carry no points or credits.
+  Credits are reported against the school's pass mark for scored subjects.
+  These figures never post course awards, transcripts or charges.
+- Attendance blends the recorded daily rate with the academic mean. Present
+  gets full credit and absent gets zero. Set the value of late and excused
+  days or exclude excused days. With no eligible days the blended mean is
+  incomplete. Lesson marks never add days. The blend affects term averages,
+  ranking and progression totals. Subject marks remain unchanged. GPA and
+  blended averages round half up to two decimals after the existing subject
+  calculations.
+- Results → Performance provides the term register, subject statistics,
+  grade distribution, missing and exempt marks and class positions. Choose
+  a class and term. These reports use published marks and exclude incomplete
+  records from positions. Ties share a position. The optional pass threshold
+  controls the subject pass-rate column.
+- Save snapshot captures the current reports, policy, assessment definitions
+  and marks. Use Version to revisit a saved set. This is a private academic
+  record. It does not publish reports or send email. Reviewed PDFs remain the
+  stored version until the existing preview and publication process issues a
+  replacement. Schools using on-demand PDFs still generate them on request.

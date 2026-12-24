@@ -108,7 +108,42 @@ class GradeRules(Fields):
         return self
 
 
+class PointBand(Fields):
+    minimum: Percent
+    points: Decimal = Field(ge=0, max_digits=7, decimal_places=3)
+
+
+class CreditPolicy(Fields):
+    pass_mark: Percent
+    default: int = Field(strict=True, ge=0)
+    subjects: dict[UUID, Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=dict)
+    programme: bool = False
+
+
+class AttendancePolicy(Fields):
+    weight: int = Field(strict=True, gt=0, lt=100)
+    late: Percent
+    excused: Percent | None = None
+
+
+class Gradebook(Fields):
+    moderation: Literal["off", "manager", "independent"] = "off"
+    overrides: bool = False
+    pass_mark: Percent | None = None
+    gpa: list[PointBand] = Field(default_factory=list)
+    credits: CreditPolicy | None = None
+    attendance: AttendancePolicy | None = None
+
+    @model_validator(mode="after")
+    def validate_points(self):
+        if self.gpa and (self.gpa[0].minimum != 0 or any(
+                a.minimum >= b.minimum or a.points > b.points for a,b in zip(self.gpa,self.gpa[1:]))):
+            raise ValueError("Start GPA at zero percent and order the thresholds and points.")
+        return self
+
+
 class Rules(ReportTemplate):
+    gradebook: Gradebook = Field(default_factory=Gradebook)
     categories: list[AssessmentCategory] = Field(default_factory=list)
     periods: list[PeriodTemplate] = Field(default_factory=list)
 

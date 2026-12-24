@@ -1,6 +1,7 @@
 "use client"
 
 import { FormDialog } from "@/components/ui/form-dialog"
+import { MarkReview, Performance } from "@/components/gradebook"
 import { TaskViews } from "@/components/task-views"
 import Link from "next/link"
 import { useEffect, useState } from "react"
@@ -62,6 +63,7 @@ function Sheet({exam,school}:{exam:Assessment;school:string}){
 function Results({school,manager}:{school:string,manager:boolean}){
   const {students}=useAppData()
   const [exams,setExams]=useState<Assessment[]>([])
+  const [revision,refresh]=useState(0)
   const [examId,setExam]=useState("")
   const [terms,setTerms]=useState<AcademicTerm[]>([])
   const [card,show]=useState<ReportCard>()
@@ -86,9 +88,13 @@ function Results({school,manager}:{school:string,manager:boolean}){
         <section className="rounded-xl border p-5">
           <label>Assessment<select disabled={!exams.length} className={select} value={examId} onChange={e=>setExam(e.target.value)}>
             {!exams.length&&<option>No available assessments</option>}{exams.map(a=><option value={a.id} key={a.id}>{a.title} · {a.assessment_date}</option>)}</select></label>
-          {selected?<Sheet key={selected.id} exam={selected} school={school}/>:null}
+          {selected&&<div className="mt-3 flex flex-wrap gap-2">
+            <Sheet key={selected.id+revision} exam={selected} school={school}/>
+            <MarkReview key={selected.id} exam={selected} school={school} manager={manager} changed={()=>refresh(n=>n+1)}/>
+          </div>}
         </section>
       </> },
+      { label: "Performance", icon: "list", available: manager, content: <Performance school={school} terms={terms}/> },
       { label: "Learner report", icon: "document", content: <>
         <section className="space-y-4 rounded-xl border p-5">
           <h2 className="text-lg font-semibold">Published term results</h2>
@@ -105,6 +111,9 @@ function Results({school,manager}:{school:string,manager:boolean}){
           {card&&<article className="space-y-3"><h3>{card.report_title} · {card.student} · {card.term} · {card.overall_percentage==null?"No scores":card.overall_percentage+"%"} {card.overall_grade}</h3>
             {card.template==="detailed" && <p>Subjects reported · {card.subjects.length}</p>}
             {card.template!=="summary" && card.subjects.map(s=><p key={s.subject_id}>{s.subject} {card.template==="detailed" && "("+s.assessments_count+" scored)"} · {s.percentage==null?"No score":s.percentage+"%"} {s.grade}</p>)}
+            {card.gpa!==undefined&&<p>GPA · {card.gpa??"Incomplete"}</p>}
+            {card.credits&&<p>Term credits · {card.credits.earned} / {card.credits.attempted}</p>}
+            {card.attendance_contribution&&<p>Attendance · {card.attendance_contribution.rate??"Incomplete"} · Weight {card.attendance_contribution.weight}%</p>}
             {card.annual_average!=null && <p>Annual average · {card.annual_average}%</p>}
             {card.promotion && <p>Promotion recommendation · {card.promotion}</p>}
             {card.report_note && <p>{card.report_note}</p>}
