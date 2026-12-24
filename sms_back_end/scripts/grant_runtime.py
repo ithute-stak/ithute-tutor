@@ -19,4 +19,5 @@ if __name__ == "__main__":
         conn.exec_driver_sql(f"GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO {role}")
         conn.exec_driver_sql(f"GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}")
         conn.exec_driver_sql(f"REVOKE UPDATE,DELETE ON tutor_access_log FROM {role}")
+        conn.exec_driver_sql(f"REVOKE UPDATE,DELETE ON fee_actions,fee_drafts FROM {role}")
         conn.exec_driver_sql(f"REVOKE INSERT,UPDATE,DELETE ON alembic_version FROM {role}")

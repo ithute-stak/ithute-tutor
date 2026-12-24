@@ -1,6 +1,6 @@
 from uuid import UUID
 from fastapi import HTTPException
-from database.multi_tenant_school_management.models import School, FeePlan
+from database.multi_tenant_school_management.models import School, FeePlan, FeeInvoice
 
 from sqlalchemy.orm import Session
 
@@ -79,6 +79,8 @@ def delete_school_fee_configuration(db: Session, config_id: UUID, school_id: UUI
         return None
     if db.query(FeePlan).filter_by(feeConfig_id=config.id).first():
         raise HTTPException(409, "This configuration has grade plans")
+    if db.query(FeeInvoice).filter_by(school_id=school_id).filter(FeeInvoice.assignment_id.isnot(None)).first():
+        raise HTTPException(409, "Keep the billing configuration for posted learner invoices")
     db.delete(config)
     db.commit()
     return config

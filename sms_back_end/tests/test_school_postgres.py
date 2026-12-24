@@ -3484,3 +3484,131 @@ def test_school_fee_planning(workspace):
     with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
         bind_school(separate,a.id)
         assert not separate.scalar(text("SELECT count(*) FROM fee_drafts"))
+
+
+@pytest.mark.parametrize("automatic", [True,False])
+def test_learner_fee_runs(workspace,automatic,monkeypatch):
+    from datetime import date
+    from decimal import Decimal
+    from database.session import bind_school
+    from database.multi_tenant_school_management.models import (
+        Person, Student, StudentEnrollment, Grade, Class, SchoolClass,
+        SchoolFeeConfiguration, FeeInvoice, FeePayment, StudentCredit, FeePaymentAllocation)
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear
+    from routes.finance_management import batches as f, planning as fp
+    from routes.finance_management.service.feeInvoice import editable_invoice
+    from routes.finance_management.service.create_fee_payment import issue
+    db,user,(a,b),_ = workspace
+    ctx = select_school(db,user,b)
+    start,end=date(2027,1,1),date(2027,12,31)
+    year=AcademicYear(school_id=b.id,name="Sample",start_date=start,end_date=end)
+    grade=Grade(name=uuid4().hex)
+    config=SchoolFeeConfiguration(school_id=b.id,year_start=start,year_end=end,fee_structure="ANNUAL")
+    db.add_all([year,grade,config])
+    db.flush()
+    room=Class(grade_id=grade.id,name="A")
+    db.add(room)
+    db.flush()
+    db.add(SchoolClass(school_id=b.id,class_id=room.id,capacity=10))
+    other=User(username=uuid4().hex,email=uuid4().hex+"@example.org",role="student",school_id=b.id)
+    db.add(other)
+    db.flush()
+    placements=[]
+    db.add(SchoolMembership(school_id=b.id,user_id=other.id,role="student"))
+    db.flush()
+    for u in [user,other]:
+        db.add(Person(id=u.id,first_name="Sample",last_name="Learner",gender="female",
+                      date_of_birth=date(2010,1,1),nationality="Mosotho"))
+        db.add(Student(id=u.id, admission_number=uuid4().hex,class_id=room.id))
+        db.flush()
+        e=StudentEnrollment(school_id=b.id,student_id=u.id,class_id=room.id,academic_year_id=year.id,start_date=start)
+        db.add(e)
+        placements.append(e)
+    payment=FeePayment(school_id=b.id,student_id=user.id,amount_paid=110,payment_number=uuid4().hex[:12])
+    db.add(payment)
+    db.flush()
+    db.add(StudentCredit(student_id=user.id,source_payment_id=payment.id,amount=110))
+    db.commit()
+    draft=fp.save(fp.Plan(school_id=b.id,year=year.id,grade=grade.id,name="Plan",
+        items=[dict(name="Tuition",amount=120,kind="fixed",discount=10)],
+        schedule=[dict(due=start,weight=1),dict(due=end,weight=1)]),db,ctx)
+    first,second=placements
+    cmd=f.Assignment(school_id=b.id,placement=first.id,state="assigned",version=None,
+        draft=draft["id"],revision=1,reduction="10",reason="Award")
+    f.assign(cmd,db,ctx)
+    assert not issue(db,user.id,config,grade.id)
+    with pytest.raises(HTTPException,match="changed"):
+        f.assign(cmd,db,ctx)
+    selection=f.Selection(school_id=b.id,year=year.id,operation="invoice",placements=[first.id,second.id])
+    def confirm(pre):
+        return f.post(f.Confirm(school_id=b.id,preview=pre["id"]),db,ctx)
+    disabled=f.preview(selection,db,ctx)
+    assert not db.query(FeeInvoice).count()
+    with pytest.raises(HTTPException,match="Enable"):
+        confirm(disabled)
+    f.configure(f.Settings(school_id=b.id,enabled=True,scheduled=False,version=None,
+                          credit="automatic" if automatic else "manual"),db,ctx)
+    with pytest.raises(HTTPException,match="changed"):
+        confirm(disabled)
+    current = f.policy(db,b.id)
+    strict = f.configure(f.Settings(school_id=b.id,enabled=True,scheduled=False,strict=True,
+        version=current["version"],credit=current["credit"]),db,ctx)
+    with pytest.raises(HTTPException,match="deselect"):
+        confirm(f.preview(selection,db,ctx))
+    assert not db.query(FeeInvoice).count()
+    f.configure(f.Settings(school_id=b.id,enabled=True,scheduled=False,
+        version=strict["version"],credit=current["credit"]),db,ctx)
+    before=f.preview(selection,db,ctx)
+    second.status="withdrawn"
+    db.commit()
+    with pytest.raises(HTTPException,match="changed"):
+        confirm(before)
+    pre=f.preview(selection,db,ctx)
+    assert pre["eligible"]==1 and Decimal(pre["total"])==100
+    result=confirm(pre)
+    assert result==confirm(pre)
+    assert {r["issue"] for r in result["rows"]}=={"","Inactive placement"}
+    assert db.query(FeeInvoice).count()==2
+    if not automatic:
+        assert f.collections(start,end,db,ctx)["totals"]["balance"]=="100.00"
+        request=f.preview(selection.model_copy(update={"operation":"credit"}),db,ctx)
+        assert confirm(request)==confirm(request)
+    assert db.query(StudentCredit).one().amount==10
+    assert sum(p.amount_allocated for p in db.query(FeePaymentAllocation))==Decimal(100)
+    report=f.collections(start,end,db,ctx)
+    assert report["totals"]["allocated"]==report["totals"]["credits"]=="100.00"
+    assert report["totals"]["balance"]=="0.00"
+    assert all(row["status"]=="paid" for row in report["rows"])
+    with pytest.raises(HTTPException,match="Posted"):
+        editable_invoice(db,db.query(FeeInvoice).first().id,b.id)
+    with pytest.raises(HTTPException,match="No eligible"):
+        confirm(f.preview(selection,db,ctx))
+    assert len(f.accounts(year.id,db,ctx)["history"])==(1 if automatic else 2)
+    with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
+        bind_school(separate,a.id)
+        assert not separate.scalar(text("SELECT count(*) FROM fee_actions"))
+    # Restore the sample placement, hold it, then simulate a failure after inserts.
+    from sqlalchemy.exc import IntegrityError
+    second.status="active"
+    db.commit()
+    hold=f.assign(f.Assignment(school_id=b.id,placement=second.id,version=None,
+                               state="held",reason="Review"),db,ctx)
+    assert {r["issue"] for r in f.preview(selection,db,ctx)["rows"]}=={"Issued","On hold"}
+    f.assign(cmd.model_copy(update={"placement":second.id,"version":hold["version"]}),db,ctx)
+    pending=f.preview(selection,db,ctx)
+    original=f.issue
+    def failed_issue(*args):
+        original(*args)
+        raise IntegrityError("simulated posting conflict",{},Exception())
+    with monkeypatch.context() as m:
+        m.setattr(f,"issue",failed_issue)
+        failed=confirm(pending)
+        assert all(r["issue"] for r in failed["rows"])
+    assert confirm(pending)==failed
+    assert db.query(FeeInvoice).count()==2
+    retry=f.preview(selection,db,ctx)
+    assert retry["eligible"]==1
+    assert sum(not r["issue"] for r in confirm(retry)["rows"])==1
+    assert db.query(FeeInvoice).count()==4
+    assert db.query(StudentCredit).one().amount==10
+    assert f.collections(start,end,db,ctx)["totals"]["balance"]=="100.00"

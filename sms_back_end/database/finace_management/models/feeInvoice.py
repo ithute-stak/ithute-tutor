@@ -42,10 +42,11 @@ class FeeInvoice(Base):
         nullable=False
     )
 
+    assignment_id = Column(UUID(as_uuid=True), nullable=True)
     fee_plan_id = Column(
         UUID(as_uuid=True),
         ForeignKey("fee_plans.id"),
-        nullable=False
+        nullable=True
     )
 
     quarter = Column(String(255), nullable=True)

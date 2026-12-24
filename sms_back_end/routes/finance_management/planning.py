@@ -67,11 +67,12 @@ class Plan(Fields):
         return self
 
 
-def calculate(plan, currency):
+def calculate(plan, currency, reduction=Decimal("0.00")):
     gross = sum(i.amount for i in plan.items)
     discount = sum(i.discount if i.kind == "fixed" else
                    (i.amount * i.discount / 100).quantize(CENT, rounding=ROUND_HALF_UP)
                    for i in plan.items)
+    discount += reduction
     net = gross - discount
     # Allocate whole cents, then residual cents by largest remainder, earlier dates first.
     total = sum(p.weight for p in plan.schedule)

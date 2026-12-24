@@ -16,6 +16,7 @@ from database.session import get_db
 from routes.finance_management.service.create_fee_payment import billing_context, issue, outstanding, apply_credit
 from routes.finance_management.employee_managemen.service.payrol_service import employee_lock, EmployeePayrollService
 from routes.workspace_access import record
+from .service.plan_guard import managed, policy
 from utils.school_context import SchoolContext, require_school_roles
 from utils.school_pdf import document
 
@@ -61,10 +62,15 @@ def fees(db: Session = Depends(get_db), context: SchoolContext = Depends(require
 def bill(student_id: UUID, db: Session = Depends(get_db),
          context: SchoolContext = Depends(require_school_roles("school_admin", "bursar", "accountant"))):
     school, config, grade = billing_context(db, student_id)
+    if managed(db, school.id, student_id, config.year_start, config.year_end):
+        raise HTTPException(409, "Review the assigned plan or hold in Learner billing")
     count = issue(db, student_id, config, grade)
     if not count:
         raise HTTPException(409, "Invoices already exist in this billing period")
-    apply_credit(db, school.id, student_id, outstanding(db, school.id, student_id))
+    bills = outstanding(db, school.id, student_id)
+    if policy(db, school.id)["credit"] == "manual":
+        bills = [i for i in bills if not i.assignment_id]
+    apply_credit(db, school.id, student_id, bills)
     record(db, school.id, context.user_id, "finance.bill", {"count":count}, student_id)
     db.commit()
     return {"created":count}

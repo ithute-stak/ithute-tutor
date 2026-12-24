@@ -70,6 +70,7 @@ class FeeInvoiceResponse(
     FeeInvoiceBase
 ):
 
+    fee_plan_id: UUID | None
     id: UUID
     invoice_number: str
 

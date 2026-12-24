@@ -1,4 +1,5 @@
 from sqlalchemy import text
+from .plan_guard import managed
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -16,6 +17,8 @@ def create_fee_invoice(db: Session, payload: FeeInvoiceCreate, school_id: UUID):
     data = payload.model_dump(exclude={"school_id"})
     data["school_id"] = school_id
     _, config, grade = billing_context(db, payload.student_id)
+    if managed(db, school_id, payload.student_id, payload.period_start, payload.period_end):
+        raise HTTPException(409, "Review this learner in fee batches")
     if not db.query(FeePlan).filter_by(id=payload.fee_plan_id, grade_id=grade, feeConfig_id=config.id).first():
         raise HTTPException(422, "The fee plan does not match this learner's grade")
     if payload.amount_paid or payload.status != "unpaid" or payload.period_start > payload.period_end:
@@ -47,6 +50,8 @@ def get_fee_invoice(db: Session, invoice_id: UUID, school_id: UUID):
 
 def editable_invoice(db, invoice_id, school_id):
     invoice = db.query(FeeInvoice).filter_by(id=invoice_id, school_id=school_id).with_for_update().first()
+    if invoice and invoice.assignment_id:
+        raise HTTPException(409, "Posted learner plan invoices cannot be edited or deleted")
     if invoice and db.scalar(text("SELECT 1 FROM course_bills WHERE school_id=:sid AND invoice=:id"), dict(sid=school_id,id=invoice_id)):
         raise HTTPException(409, "Posted registration invoices cannot be edited or deleted")
     if invoice and (invoice.amount_paid or db.query(FeePaymentAllocation).filter_by(invoice_id=invoice.id).first()):
@@ -60,6 +65,8 @@ def update_fee_invoice(
     payload: FeeInvoiceUpdate,
     school_id: UUID,
 ):
+    from routes.workspace_access import lock_admins
+    lock_admins(db, school_id)
     invoice = editable_invoice(db, invoice_id, school_id)
     if not invoice:
         return None
@@ -71,6 +78,8 @@ def update_fee_invoice(
     if (not invoice.period_start or not invoice.period_end or invoice.period_start > invoice.period_end
             or not invoice.amount_due):
         raise HTTPException(422, "Check the invoice dates and amount")
+    if managed(db, school_id, invoice.student_id, invoice.period_start, invoice.period_end):
+        raise HTTPException(409, "Review this learner in fee batches")
     invoice.balance = invoice.amount_due = money(invoice.amount_due)
     db.commit()
     db.refresh(invoice)

@@ -12,15 +12,15 @@ type Item={name:string,amount:string,kind:string,discount:string}
 type Due={due:string,weight:number}
 type Plan={name:string,grade:string,year:string,items:Item[],schedule:Due[],id?:string,revision?:number}
 type Preview={currency:string,gross:string,discount:string,net:string,schedule:{due:string,amount:string}[]}
-type Draft={id:string,revision:number,plan:Plan,preview:Preview}
-type Catalog={currency:string,years:(Option&{start:string,end:string,closed:boolean})[],grades:Option[],drafts:Draft[]}
+export type Draft={id:string,revision:number,plan:Plan,preview:Preview}
+export type Catalog={currency:string,years:(Option&{start:string,end:string,closed:boolean})[],grades:Option[],drafts:Draft[]}
 const path="/api/finance/planning"
 const item=():Item=>({name:"",amount:"",kind:"fixed",discount:"0"})
 const due=():Due=>({due:"",weight:1})
 const grid="grid min-w-0 gap-3 sm:grid-cols-2"
 const actions="flex flex-wrap items-center gap-2"
 
-function Summary({value}:{value:Preview}){
+export function Summary({value}:{value:Preview}){
   return <div className="space-y-3 text-sm">
     <dl className="space-y-2 rounded-xl bg-secondary p-4">
       {[["Fees",value.gross],["Discounts",value.discount],["Proposed total",value.net]].map(([label,n])=>
