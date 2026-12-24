@@ -1,5 +1,6 @@
 "use client"
 
+import {Boarding} from "@/components/boarding"
 import { TaskViews } from "@/components/task-views"
 import { OperationsRegister } from "@/components/operations-register"
 import { failure } from "@/components/school-services"
@@ -15,12 +16,13 @@ import { Label } from "@/components/ui/label"
 import { addAsset, addCalendarEvent, addLibraryBook, addTransportRoute, getAssets, getCalendar, getLibraryBooks, getTransportRoutes, type CalendarEvent, type InventoryAsset, type LibraryBook, type TransportRoute } from "@/api/operations"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 
-type Tab = "calendar" | "library" | "transport" | "assets"
+type Tab = "boarding" | "calendar" | "library" | "transport" | "assets"
 
 export default function OperationsPage() {
   const { workspace } = useSchoolWorkspace()
   const role=workspace?.role
   const manager=!!workspace?.is_platform_admin || ["school_admin","principal","vice_principal","registrar"].includes(role??"")
+  const boarding=!!workspace?.is_platform_admin || ["school_admin","hostel_master","hostel_matron","bursar"].includes(role??"")
   const library=manager || role==="librarian"
   const transport=manager || role==="transport_manager"
   const inventory=manager || role==="procurement_officer" || role==="store_keeper"
@@ -53,7 +55,8 @@ export default function OperationsPage() {
 
   const tabs: Array<[Tab, string, React.ReactNode, number]> = [["calendar", "Calendar", <CalendarDays key="c" className="h-4 w-4" />, events.length], ["library", "Library", <BookOpen key="b" className="h-4 w-4" />, books.length], ["transport", "Transport", <Bus key="t" className="h-4 w-4" />, routes.length], ["assets", "Assets", <Package key="a" className="h-4 w-4" />, assets.length]]
 
-  return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}<div className="flex flex-wrap gap-2">{tabs.filter(([k])=>k==="calendar"||k==="library"||(k==="transport"?transport:inventory)).map(([key, label, icon, count]) => <Button key={key} variant={tab === key ? "default" : "outline"} onClick={() => setTab(key)}>{icon}<span className="ml-2">{label} ({count})</span></Button>)}</div>
+  return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}<div className="flex flex-wrap gap-2">{tabs.filter(([k])=>k==="calendar"||k==="library"||(k==="transport"?transport:inventory)).map(([key, label, icon, count]) => <Button key={key} variant={tab === key ? "default" : "outline"} onClick={() => setTab(key)}>{icon}<span className="ml-2">{label} ({count})</span></Button>)}{boarding&&<Button variant={tab==="boarding"?"default":"outline"} onClick={()=>setTab("boarding")}>Hostels and rent</Button>}</div>
+  {tab==="boarding"&&boarding&&workspace&&<Boarding key={workspace.school.id} school={workspace.school.id}/>}
 
   {tab === "calendar" && <Card>
     <CardHeader className="flex flex-wrap items-center justify-between gap-3">

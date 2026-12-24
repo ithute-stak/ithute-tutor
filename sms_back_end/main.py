@@ -47,6 +47,7 @@ from routes import (
     school,
     school_classes,
     school_operations,
+    boarding,
     student_attendance,
     student_support,
     student_transfers,
@@ -263,6 +264,7 @@ app.include_router(applicant.router)
 app.include_router(portal.router)
 app.include_router(student_support.router)
 app.include_router(school_operations.router)
+app.include_router(boarding.router)
 app.include_router(administration.router)
 app.include_router(reports.router)
 app.include_router(report_exports.router)
