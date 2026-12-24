@@ -60,7 +60,10 @@ def panel_members(db, sid):
 @router.get("/settings")
 def settings(db:Session=Depends(get_db), context:SchoolContext=Depends(manager)):
     sid = context.school_id
-    return dict(rules=policy(db,sid), zone=db.get(School,sid).timezone, actor=context.user_id,
+    from routes.schedule import rules
+    from routes.rooms import rooms
+    return dict(venues=[r.name for r in rooms(db,sid)],confirmed=rules(db,sid).confirmed_interviews,
+                rules=policy(db,sid), zone=db.get(School,sid).timezone, actor=context.user_id,
                 panel=[dict(id=k,name=v) for k,v in panel_members(db,sid)])
 
 
@@ -274,13 +277,16 @@ def schedule(aid:UUID,payload:Interview,db:Session=Depends(get_db),context:Schoo
     if start<=now() or start.astimezone(zone).replace(tzinfo=None)!=payload.start:
         raise HTTPException(422,"Choose a future school time.")
     end=start+timedelta(minutes=payload.minutes)
+    from routes.schedule import check_venue
+    from routes.rooms import key
+    check_venue(db,sid,payload,end.astimezone(zone))
     item=payload.model_dump(mode="json")
     for (other,) in db.query(Application.intake).filter(Application.school_id==sid,Application.id!=aid,
             Application.status.in_(["submitted","under_review","waitlisted"]),
             Application.intake["interview"].as_string().isnot(None)):
         entry=other["interview"]
         if start<moment(entry["end"]) and moment(entry["start"])<end and (
-                set(item["panel"]) & set(entry["panel"]) or entry["venue"].casefold()==payload.venue.casefold()):
+                set(item["panel"]) & set(entry["panel"]) or key(entry["venue"])==key(payload.venue)):
             raise HTTPException(409,"A panel member or venue is already booked.")
     item.update(start=start.astimezone(zone).isoformat(),end=end.isoformat(),zone=school.timezone,
                 scores={},pending=True,id=str(uuid4()))

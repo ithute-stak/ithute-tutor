@@ -42,6 +42,9 @@ class Booking(Change):
     starts: time
     ends: time
     assignment: UUID | None = None
+    assessment: UUID | None = None
+    period: UUID | None = None
+    original: date | None = None
 
 
 def key(name):
@@ -66,10 +69,12 @@ def rooms(db,sid):
 
 
 def periods(db,sid,day):
+    exceptions=list(db.scalars(text("SELECT period FROM lesson_changes WHERE school_id=:sid AND original=:day"),
+                               dict(sid=sid,day=day)))
     return db.query(TimetableEntry,TeachingAssignment).join(
         TeachingAssignment,TeachingAssignment.id==TimetableEntry.teaching_assignment_id
     ).join(AcademicTerm,AcademicTerm.id==TimetableEntry.term_id).filter(
-        AcademicTerm.school_id==sid,TeachingAssignment.school_id==sid,TimetableEntry.school_id==sid,
+        TimetableEntry.id.notin_(exceptions),AcademicTerm.school_id==sid,TeachingAssignment.school_id==sid,TimetableEntry.school_id==sid,
         AcademicTerm.start_date<=day,AcademicTerm.end_date>=day,TimetableEntry.day_of_week==day.isoweekday())
 
 
@@ -87,12 +92,30 @@ def calendar(day: date | None = None, db: Session=Depends(get_db), context: Scho
     labels=db.query(TimetableEntry.room).filter_by(school_id=sid).distinct()
     legacy=sorted({name.strip() for name, in labels if key(name) and key(name) not in known})
     closed=holiday(db,sid,day)
-    lessons=[] if closed else [dict(room=p.room,starts=p.start_time,ends=p.end_time,assignment=a.id)
+    lessons=[] if closed else [dict(period=p.id,room=p.room,starts=p.start_time,ends=p.end_time,assignment=a.id)
         for p,a in periods(db,sid,day).order_by(TimetableEntry.start_time)]
-    rows=db.execute(text("""SELECT id,room,day,starts,ends,purpose,size,assignment,revision FROM room_bookings
-        WHERE school_id=:sid AND day=:day ORDER BY starts"""),dict(sid=sid,day=day)).mappings()
+    from routes.schedule import rules, meetings
+    from database.multi_tenant_school_management.models.academic_core import Assessment
+    rows=reservations(db,sid,day)
+    skipped=db.execute(text("""SELECT c.period,t.room,t.start_time AS starts,t.end_time AS ends,
+        t.teaching_assignment_id AS assignment,b.day AS moved_to
+        FROM lesson_changes c JOIN timetable_entries t ON t.id=c.period AND t.school_id=c.school_id
+        LEFT JOIN room_bookings b ON b.id=c.booking AND b.school_id=c.school_id
+        WHERE c.school_id=:sid AND c.original=:day"""),dict(sid=sid,day=day)).mappings().all()
+    exams=[dict(id=x.id,title=x.title,subject=x.subject_id,class_id=x.class_id,teacher=x.teacher_id,
+                year=x.academic_year_id,term=x.term_id) for x in db.query(Assessment).filter_by(
+                    school_id=sid,assessment_date=day,is_locked=False)]
     return dict(day=day,rooms=directory,unconfirmed=legacy,holiday=closed,lessons=lessons,
-                bookings=[dict(r,name=names[r.room]) for r in rows])
+                bookings=[dict(r,name=names[r.room]) for r in rows],changes=skipped,assessments=exams,
+                rules=rules(db,sid),interviews=[dict(room=m["room"],starts=m["starts"],ends=m["ends"])
+                    for m in meetings(db,sid,day,day)])
+
+
+def reservations(db,sid,day):
+    return db.execute(text("""SELECT b.id,b.room,b.day,b.starts,b.ends,b.purpose,b.size,b.assignment,b.revision,
+        b.assessment,c.period,c.original FROM room_bookings b LEFT JOIN lesson_changes c
+        ON c.school_id=b.school_id AND c.booking=b.id
+        WHERE b.school_id=:sid AND b.day=:day ORDER BY b.starts"""),dict(sid=sid,day=day)).mappings().all()
 
 
 @router.put("/room")
@@ -160,24 +183,35 @@ def book(p: Booking, db: Session=Depends(get_db), context: SchoolContext=Depends
         if not a or (a.term_id and not db.query(AcademicTerm).filter_by(id=a.term_id,school_id=sid,is_closed=False).filter(
                 AcademicTerm.start_date<=p.day,AcademicTerm.end_date>=p.day).first()):
             raise HTTPException(422,"Choose a teaching assignment valid for this date.")
+    from routes.schedule import validate_link, rules, hours, check_interviews
+    hours(rules(db,sid),p.day.isoweekday(),p.starts,p.ends)
+    validate_link(db,p,a)
+    check_interviews(db,sid,p.day,p.day,p.day.isoweekday(),p.starts,p.ends,room.name,a)
     for entry,link in periods(db,sid,p.day).filter(TimetableEntry.start_time<p.ends,TimetableEntry.end_time>p.starts):
+        if entry.id==p.period and p.original==p.day:
+            continue
         if key(entry.room)==room.label_key or (a and (a.teacher_id==link.teacher_id or a.class_id==link.class_id)):
             raise HTTPException(409,"Weekly period already uses this room, teacher or class.")
     conflicts(db,sid,p.starts,p.ends,room.name,a,p.day,p.day,p.day.isoweekday(),p.id)
     identity=p.id or uuid4()
-    db.execute(text("""INSERT INTO room_bookings(school_id,id,room,day,starts,ends,purpose,size,assignment,teacher,classroom,revision)
-        VALUES (:school_id,:id,:room,:day,:starts,:ends,:purpose,:size,:assignment,:teacher,:classroom,:revision)
+    db.execute(text("""INSERT INTO room_bookings(school_id,id,room,day,starts,ends,purpose,size,assignment,teacher,classroom,revision,assessment)
+        VALUES (:school_id,:id,:room,:day,:starts,:ends,:purpose,:size,:assignment,:teacher,:classroom,:revision,:assessment)
         ON CONFLICT(school_id,id) DO UPDATE SET room=excluded.room,day=excluded.day,starts=excluded.starts,
         ends=excluded.ends,purpose=excluded.purpose,size=excluded.size,assignment=excluded.assignment,
         teacher=excluded.teacher,classroom=excluded.classroom,revision=excluded.revision"""),
         {**p.model_dump(),"id":identity,"revision":p.revision+1,"teacher":a.teacher_id if a else None,
          "classroom":a.class_id if a else None})
+    if p.period and not p.id:
+        db.execute(text("INSERT INTO lesson_changes(school_id,period,original,booking) VALUES (:sid,:period,:day,:booking)"),
+                   dict(sid=sid,period=p.period,day=p.original,booking=identity))
     return commit(db,context,"booking.save",identity)
 
 
 @router.post("/cancel")
 def cancel(p: Change, db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
     begin(db,context,p)
+    db.execute(text("""UPDATE lesson_changes SET booking=NULL WHERE school_id=:school_id AND booking=:id
+        AND EXISTS (SELECT 1 FROM room_bookings WHERE school_id=:school_id AND id=:id AND revision=:revision)"""),p.model_dump())
     if not db.execute(text("""DELETE FROM room_bookings WHERE school_id=:school_id AND id=:id
             AND revision=:revision"""),p.model_dump()).rowcount:
         raise HTTPException(409,"Reservation changed. Refresh and try again.")

@@ -1,4 +1,5 @@
 "use client"
+import {DatedSchedule} from "./dated-schedule"
 
 import {useEffect,useState} from "react"
 import Link from "next/link"
@@ -17,7 +18,7 @@ function room(c:Course){return c.grade.replace(/^Grade-/,"Grade ")+" · "+c.clas
 function period(c:Course){return c.year+(c.terms.length===1?" · "+c.terms[0].name:"")}
 
 function Timetable({home}:{home:Home}){
-  return <section className={panel}><h2 className="text-xl font-bold">Weekly timetable</h2>
+  return <><DatedSchedule/><details className={panel}><summary className="cursor-pointer">Weekly template · excludes date changes</summary>
     {!home.schedule.length&&<p>No periods scheduled.</p>}
     {Array.from(new Set(home.schedule.map(s=>s.day))).map(day=><div key={day}>
       <h3 className="mb-2 font-semibold text-primary">{day}</h3>
@@ -29,7 +30,7 @@ function Timetable({home}:{home:Home}){
         </div>
       })}
     </div>)}
-  </section>
+  </details></>
 }
 
 export function TeacherPortal({id,school}:{id:string,school:string}){

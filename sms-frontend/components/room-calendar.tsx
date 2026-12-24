@@ -7,16 +7,20 @@ import {Button} from "./ui/button"
 import {Input} from "./ui/input"
 import {FormDialog} from "./ui/form-dialog"
 
+import type {TeachingAssignment} from "@/api/academic"
+
+type Rules={revision:number,opens:string|null,closes:string|null,closed_days:number[],confirmed_interviews:boolean,show_assessments:boolean,show_bookings:boolean}
+type Exam={id:string,title:string,class_id:string,teacher:string|null,subject:string,year:string,term:string}
 type Room={id:string,name:string,capacity:number|null,revision:number,facilities:string[]}
-type Period={room:string|null,starts:string,ends:string,assignment:string|null}
-type Booking=Period & {name:string,id:string,purpose:string,revision:number,size:number}
-type Calendar={day:string,holiday:string|null,rooms:Room[],unconfirmed:string[],lessons:Period[],bookings:Booking[]}
-type Dialog={kind:"room",room?:Room,name?:string}|{kind:"booking",item?:Booking}|{kind:"cancel",item:Booking}
+type Period={period?:string,original?:string,room:string|null,starts:string,ends:string,assignment:string|null}
+type Booking=Period & {assessment?:string,name:string,id:string,purpose:string,revision:number,size:number}
+type Calendar={rules:Rules,assessments:Exam[],interviews:Period[],changes:(Period & {moved_to:string|null})[],day:string,holiday:string|null,rooms:Room[],unconfirmed:string[],lessons:Period[],bookings:Booking[]}
+type Dialog={kind:"rules"}|{kind:"skip"|"restore",lesson:Period}|{kind:"room",room?:Room,name?:string}|{kind:"booking",lesson?:Period,exam?:Exam,item?:Booking}|{kind:"cancel",item:Booking}
 const card="space-y-3 rounded-xl border bg-card p-4 text-sm min-w-0 [overflow-wrap:anywhere]"
 const field="block w-full min-w-0 rounded-lg border bg-background px-2 py-3"
 const root="/api/rooms"
 
-export function RoomCalendar({school,assignments,label}:{school:string,assignments:{id:string}[],label:(id:string)=>string}){
+export function RoomCalendar({school,assignments,label}:{school:string,assignments:TeachingAssignment[],label:(id:string)=>string}){
   const [day,select]=useState(""),[data,load]=useState<Calendar>(),[version,refresh]=useState(0)
   const [error,fail]=useState(""),[dialog,open]=useState<Dialog>(),[busy,wait]=useState(false)
   useEffect(()=>{
@@ -31,25 +35,39 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
   }
   if(!data)return <div role="status">{error||"Loading school calendar…"}{error&&<Button onClick={()=>change(day)}>Retry</Button>}</div>
   const room=dialog?.kind==="room"?dialog.room:undefined
-  const item=dialog&&dialog.kind!=="room"?dialog.item:undefined
+  const item=dialog&&"item" in dialog?dialog.item:undefined
+  const lesson=dialog&&"lesson" in dialog?dialog.lesson:undefined
+  const exam=dialog?.kind==="booking"?dialog.exam:undefined
+  const cfg=data.rules
+  const title=dialog?.kind==="rules"?"Scheduling rules":dialog?.kind==="skip"?"Skip lesson":dialog?.kind==="restore"?"Restore lesson":
+    dialog?.kind==="room"?room?"Edit room":"Add room":dialog?.kind==="cancel"?"Cancel booking":
+    item?"Reschedule":exam?"Reserve assessment":lesson?"Move lesson":"Book room"
   const save=async(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault()
     if(!dialog||busy)return
-    const values=Object.fromEntries(new FormData(e.currentTarget))
+    const form=new FormData(e.currentTarget)
+    const values=Object.fromEntries(form)
     const payload=dialog.kind==="room"?{...values,capacity:values.capacity||null,
       facilities:String(values.facilities).split(",").map(x=>x.trim()).filter(Boolean)}:
-      dialog.kind==="booking"?{...values,assignment:values.assignment||null}:{}
+      dialog.kind==="booking"?{...values,assignment:lesson?.assignment||values.assignment||null,
+        period:lesson?.period||item?.period,original:lesson?data.day:item?.original,assessment:exam?.id||item?.assessment}:{}
     wait(true);fail("")
     try{
-      await api.request({url:root+"/"+dialog.kind,method:dialog.kind==="cancel"?"post":"put",
-        headers:{"X-School-ID":school},data:{...payload,school_id:school,id:room?.id??item?.id,revision:room?.revision??item?.revision??0}})
+      await api.request({url:root+"/"+dialog.kind,method:["cancel","skip","restore"].includes(dialog.kind)?"post":"put",
+        headers:{"X-School-ID":school},data:dialog.kind==="rules"?{
+          school_id:school,revision:cfg.revision,opens:values.opens||null,closes:values.closes||null,
+          closed_days:form.getAll("closed").map(Number),confirmed_interviews:form.has("confirmed"),
+          show_assessments:form.has("assessments"),show_bookings:form.has("bookings")}:
+          dialog.kind==="skip"||dialog.kind==="restore"?{school_id:school,period:dialog.lesson.period,original:data.day}:
+          {...payload,school_id:school,id:room?.id??item?.id,revision:room?.revision??item?.revision??0}})
       open(undefined);change(String(values.day||day))
     }catch(e){fail(failure(e))}finally{wait(false)}
   }
-  const events=[...data.lessons,...data.bookings].sort((a,b)=>a.starts.localeCompare(b.starts))
+  const events=[...data.lessons,...data.bookings,...data.interviews].sort((a,b)=>a.starts.localeCompare(b.starts))
   return <section className={card}>
     <div className="flex flex-wrap items-end gap-3">
       <label className="min-w-0">School date<Input type="date" value={data.day} onChange={e=>change(e.target.value)}/></label>
+      <Button variant="outline" onClick={()=>open({kind:"rules"})}>Scheduling rules</Button>
       <Button onClick={()=>open({kind:"room"})}>Add room</Button>
       <Button variant="outline" disabled={!data.rooms.length||!!data.holiday} onClick={()=>open({kind:"booking"})}>Book room</Button>
     </div>
@@ -64,21 +82,48 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
         <Button variant="outline" onClick={()=>open({kind:"room",room:r})}>Edit room</Button>
       </div>)}
     </details>
+    {data.assessments.length>0&&<details><summary className="cursor-pointer py-2">Assessments on this date</summary>
+      {data.assessments.map(a=><div key={a.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+        <span>{a.title}</span>{data.bookings.some(b=>b.assessment===a.id)?"Reserved":
+          <Button disabled={!!data.holiday||!data.rooms.length} onClick={()=>open({kind:"booking",exam:a})}>Reserve assessment</Button>}
+      </div>)}
+    </details>}
     <h2 className="font-semibold">Daily schedule</h2>
+    {data.changes.map(c=><p key={c.period} className="flex flex-wrap items-center gap-3">
+      {c.starts.slice(0,5)} · {label(c.assignment!)} · {c.moved_to?"Moved to "+c.moved_to:"Skipped"}
+      {!c.moved_to&&<Button variant="outline" onClick={()=>open({kind:"restore",lesson:c})}>Restore lesson</Button>}
+    </p>)}
     {!events.length&&<p>No periods or reservations on this date.</p>}
     {events.map((x,i)=>{
       const b="purpose" in x?x as Booking:null
       return <article key={b?.id??i} className="flex flex-wrap items-center justify-between gap-3 border-t py-3">
         <div><strong>{x.starts.slice(0,5)} – {x.ends.slice(0,5)} · {b?.name??x.room??"Room unassigned"}</strong>
-          <p>{b?b.purpose+" · "+b.size+" attending":"Weekly period"}</p>{x.assignment&&<p>{label(x.assignment)}</p>}</div>
+          <p>{b?b.purpose+" · "+b.size+" attending":x.period?"Weekly period":"Interview · reserved"}</p>{x.assignment&&<p>{label(x.assignment)}</p>}</div>
+        {!b&&x.period&&<div className="flex flex-wrap gap-2">
+          <Button variant="outline" disabled={!data.rooms.length} onClick={()=>open({kind:"booking",lesson:x})}>Move lesson</Button>
+          <Button variant="ghost" onClick={()=>open({kind:"skip",lesson:x})}>Skip lesson</Button>
+        </div>}
         {b&&<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={()=>open({kind:"booking",item:b})}>Reschedule</Button>
           <Button variant="ghost" onClick={()=>open({kind:"cancel",item:b})}>Cancel booking</Button></div>}
       </article>
     })}
-    {dialog&&<FormDialog title={dialog.kind==="room"?room?"Edit room":"Add room":dialog.kind==="cancel"?"Cancel booking":item?"Reschedule":"Book room"}
+    {dialog&&<FormDialog title={title}
       onDismiss={()=>{open(undefined);fail("")}} busy={busy} feedback={error}>
       <form onSubmit={save} className="grid min-w-0 gap-4">
-        {dialog.kind==="room"?<>
+        {dialog.kind==="rules"?<>
+          <p>Applies to new or changed periods, bookings and interviews. Leave times blank for no limits.</p>
+          <label>Earliest start<Input name="opens" type="time" defaultValue={cfg.opens??""}/></label>
+          <label>Latest end<Input name="closes" type="time" defaultValue={cfg.closes??""}/></label>
+          <fieldset><legend>Closed weekdays</legend><div className="grid grid-cols-2">
+            {["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"].map((d,i)=>
+              <label className="flex min-h-11 items-center gap-2" key={d}><input type="checkbox" name="closed" value={i+1} defaultChecked={cfg.closed_days.includes(i+1)}/>{d}</label>)}
+          </div></fieldset>
+          <label><input type="checkbox" name="confirmed" defaultChecked={cfg.confirmed_interviews}/> Require confirmed rooms for admissions interviews</label>
+          <label><input type="checkbox" name="assessments" defaultChecked={cfg.show_assessments}/> Show assessment times on class portals</label>
+          <label><input type="checkbox" name="bookings" defaultChecked={cfg.show_bookings}/> Show assigned class bookings on portals</label>
+          <p>Only times, rooms, subjects and activity types are shared. Schedule interviews in Admissions.</p>
+        </>:dialog.kind==="skip"||dialog.kind==="restore"?<p>{title} for {label(dialog.lesson.assignment!)} on {data.day} at {dialog.lesson.starts.slice(0,5)} only?</p>:
+        dialog.kind==="room"?<>
           <label>Room name<Input name="name" required maxLength={120} readOnly={!!room||!!dialog.name} defaultValue={room?.name??dialog.name}/></label>
           <p>Use the same unique name on weekly periods. Names stay fixed once confirmed.</p>
           <label>Capacity (optional)<Input name="capacity" type="number" min={1} defaultValue={room?.capacity??""}/></label>
@@ -86,17 +131,21 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
         </>:dialog.kind==="booking"?<>
           <label>Room<select className={field} name="room" required defaultValue={item?.room??""}>
             <option value="">Select room</option>{data.rooms.map(r=><option key={r.id} value={r.id}>{r.name} {r.capacity?"· "+r.capacity+" seats":""}</option>)}</select></label>
-          <label>Purpose<Input name="purpose" required maxLength={150} defaultValue={item?.purpose}/></label>
+          <label>Purpose<Input name="purpose" required maxLength={150} readOnly={!!(lesson||exam||item?.period||item?.assessment)}
+            defaultValue={item?.purpose??(lesson?"Rescheduled lesson":exam?.title.slice(0,150))}/></label>
           <label>People attending<Input name="size" type="number" required min={1} defaultValue={item?.size}/></label>
-          <label>Teaching assignment<select className={field} name="assignment" defaultValue={item?.assignment??""}>
-            <option value="">Room only</option>{assignments.map(a=><option key={a.id} value={a.id}>{label(a.id)}</option>)}</select></label>
-          <label>Booking date<Input type="date" required name="day" defaultValue={data.day}/></label>
+          {lesson||item?.period?<><p>{label((lesson?.assignment??item?.assignment)!)}</p>
+            <input type="hidden" name="assignment" value={lesson?.assignment??item?.assignment??""}/></>:
+          <label>Teaching assignment<select required={!!(exam||item?.assessment)} className={field} name="assignment" defaultValue={item?.assignment??""}>
+            <option value="">Room only</option>{assignments.filter(a=>!exam||(a.subject_id===exam.subject&&a.class_id===exam.class_id&&a.academic_year_id===exam.year&&
+              (!exam.teacher||exam.teacher===a.teacher_id)&&(!a.term_id||a.term_id===exam.term))).map(a=><option key={a.id} value={a.id}>{label(a.id)}</option>)}</select></label>}
+          <label>Booking date<Input type="date" required readOnly={!!(exam||item?.assessment)} name="day" defaultValue={data.day}/></label>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label>Start time<Input type="time" required name="starts" defaultValue={item?.starts}/></label>
-            <label>End time<Input type="time" required name="ends" defaultValue={item?.ends}/></label>
+            <label>Start time<Input type="time" required name="starts" defaultValue={item?.starts??lesson?.starts}/></label>
+            <label>End time<Input type="time" required name="ends" defaultValue={item?.ends??lesson?.ends}/></label>
           </div>
-        </>:<p>Cancel {item?.purpose} in {item?.name} on {data.day} at {item?.starts.slice(0,5)}?</p>}
-        <Button>{dialog.kind==="cancel"?"Confirm cancellation":dialog.kind==="room"?"Save room":"Save booking"}</Button>
+        </>:<p>Cancel {item?.purpose} in {item?.name} on {data.day} at {item?.starts.slice(0,5)}? {item?.period&&"The original lesson remains skipped until restored."}</p>}
+        <Button>{dialog.kind==="rules"?"Save rules":dialog.kind==="skip"||dialog.kind==="restore"?"Confirm change":dialog.kind==="cancel"?"Confirm cancellation":dialog.kind==="room"?"Save room":"Save booking"}</Button>
       </form>
     </FormDialog>}
   </section>
