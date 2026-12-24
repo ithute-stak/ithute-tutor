@@ -970,3 +970,15 @@ service permissions still control access to pages and data.
 Existing settings are read with defaults. No data migration or new database
 permissions are required. Test with two separate school memberships before
 school rollout and confirm role visibility, mobile navigation and theme reset.
+
+## Phase 16 first release · Operations → Service desk
+
+A school administrator with Operations access opens **School rules** within the selected school. Rules are saved as complete, versioned snapshots. A stale revision requires a refresh. Blank limits leave existing lending and route capacity unrestricted. Renewals, overdue blocking, stock movements, transfers, maintenance and low stock alerts start off.
+
+- Library staff can extend active loans for current learners. Loan days run from checkout or renewal, not the previous due date. Returning books remains possible after changing the rules.
+- Transport staff see active passenger counts. Seat limits apply per active route, including reactivation. Remove passengers before reducing a limit below occupancy.
+- Inventory staff can search by code, name or location and filter for low stock or maintenance. The threshold is inclusive and school-wide. Transfers move the entire asset record. Use separate codes for individually tracked equipment.
+- Maintenance applies to all units on one record and pauses movements and recounts. Close the job with notes, even after new jobs are disabled. Due dates use the school calendar. The desk shows the last 25 movements and jobs. Existing physical recounts remain separate.
+- The API uses the selected school and existing role checks. Policy, renewal and asset versions live in the existing school audit journal. Retain these events with the operational database during backup, migration and recovery. No schema migration or automatic updates to existing school records are required.
+
+Before enabling, use a test school to try one loan, a full route, a stock receipt, a transfer and a maintenance job. Confirm a different school retains its own rules. This first release does not include reservations, per-trip registers, barcode scanning, purchasing or recurring work orders.

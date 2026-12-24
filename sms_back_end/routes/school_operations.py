@@ -1,6 +1,10 @@
 from datetime import datetime, timezone
 from sqlalchemy.exc import IntegrityError
-from routes.workspace_access import record
+from routes.workspace_access import record, lock_admins
+from routes import operations_policy as ops
+from sqlalchemy import text
+from fastapi import Response
+from utils.school_date import school_today
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -96,13 +100,13 @@ def add_book(payload: BookCreate, db: Session = Depends(get_db), context: School
 
 @router.post("/library/loans")
 def borrow_book(payload: LoanCreate, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*LIBRARY))):
+    lock_admins(db, context.school_id)
     if not db.query(StudentEnrollment).filter_by(student_id=payload.student_id, school_id=context.school_id, is_current=True,status="active").with_for_update().first():
         raise HTTPException(404, "Student not enrolled in this school")
     book = db.query(LibraryBook).filter(LibraryBook.id == payload.book_id, LibraryBook.school_id == context.school_id).with_for_update().first()
     if not book or book.copies_available <= 0:
         raise HTTPException(status_code=409, detail="book is not available")
-    if payload.due_at.tzinfo is None or payload.due_at <= datetime.now(timezone.utc):
-        raise HTTPException(422, "Select a future return date with a time zone")
+    ops.lending(db, context.school_id, payload)
     if db.query(LibraryLoan).filter_by(school_id=context.school_id, student_id=payload.student_id,
                                       book_id=book.id, returned_at=None).first():
         raise HTTPException(409, "This learner already has this book")
@@ -144,10 +148,15 @@ def add_route(payload: RouteCreate, db: Session = Depends(get_db), context: Scho
 
 @router.post("/transport/assignments")
 def assign_transport(payload: TransportAssign, db: Session = Depends(get_db), context: SchoolContext = Depends(require_school_roles(*TRANSPORT))):
+    lock_admins(db, context.school_id)
     if not db.query(StudentEnrollment).filter_by(student_id=payload.student_id, school_id=context.school_id, is_current=True,status="active").with_for_update().first():
         raise HTTPException(404, "Student not enrolled in this school")
     if not db.query(TransportRoute).filter_by(id=payload.route_id, school_id=context.school_id, is_active=True).first():
         raise HTTPException(404, "Transport route not found")
+    limit = ops.policy(db, context.school_id).seats.get(payload.route_id)
+    if limit and db.query(TransportAssignment).filter_by(
+            school_id=context.school_id, route_id=payload.route_id, is_active=True).count() >= limit:
+        raise HTTPException(409, "No seats available on this route")
     item = db.query(TransportAssignment).filter_by(school_id=context.school_id,route_id=payload.route_id,
                                                   student_id=payload.student_id).with_for_update().first()
     if item:
@@ -217,12 +226,103 @@ class StockCount(BaseModel):
 @router.put("/assets/{item_id}/count")
 def count_asset(item_id: UUID, payload: StockCount, db: Session = Depends(get_db),
                 context: SchoolContext = Depends(require_school_roles(*INVENTORY))):
+    lock_admins(db, context.school_id)
     item = db.query(InventoryAsset).filter_by(school_id=context.school_id,id=item_id).with_for_update().first()
     if not item:
         raise HTTPException(404, "Asset not found")
+    if ops.latest(db, context.school_id, "asset.activity", item_id).get(str(item_id), {}).get("ticket"):
+        raise HTTPException(409, "Complete maintenance before recounting")
     if item.quantity != payload.expected:
         raise HTTPException(409, "Stock count changed. Refresh and check the current quantity.")
     item.quantity = payload.quantity
     record(db,context.school_id,context.user_id,"asset.count",{"asset":str(item.id),**payload.model_dump()})
     db.commit()
     return {"quantity":item.quantity}
+
+
+@router.put("/controls")
+def configure(payload: ops.Policy, db: Session = Depends(get_db),
+              context: SchoolContext = Depends(require_school_roles("school_admin"))):
+    sid = context.school_id
+    payload.check(sid)
+    lock_admins(db, sid)
+    if ops.policy(db, sid).revision != payload.revision:
+        raise HTTPException(409, "Settings changed. Refresh the service desk.")
+    used = {r["id"]: r["used"] for r in ops.occupancy(db, sid)}
+    if any(k not in used or used[k] > v for k, v in payload.seats.items()):
+        raise HTTPException(422, "Check active routes and occupied seats")
+    saved = payload.model_copy(update={"revision": payload.revision+1})
+    record(db, sid, context.user_id, "operations.policy", saved.model_dump(mode="json"))
+    db.commit()
+    return saved
+
+
+@router.get("/controls")
+def desk(response: Response, db: Session = Depends(get_db),
+         context: SchoolContext = Depends(require_school_roles(*LIBRARY, *TRANSPORT, *INVENTORY))):
+    response.headers["Cache-Control"] = "private, no-store"
+    sid = context.school_id
+    rules = ops.policy(db, sid)
+    admin = context.is_platform_admin or context.role == "school_admin"
+    result = {"policy": rules if admin else None, "school_id": sid}
+    if admin or context.role in TRANSPORT:
+        result["routes"] = [dict(**r, seats=rules.seats.get(r["id"])) for r in ops.occupancy(db, sid)]
+    if admin or context.role in LIBRARY:
+        versions = ops.latest(db, sid, "library.renew")
+        names = {s["id"]: s["name"] for s in learners(db, context)}
+        titles = {b.id: b.title for b in books(db, context)}
+        result["loans"] = [
+            dict(id=l.id, title=titles.get(l.book_id), learner=names.get(l.student_id),
+                 due=l.due_at, remaining=max(0, rules.renewals-versions.get(str(l.id), {}).get("version", 0)))
+            for l in loans(db, context)]
+    if admin or context.role in INVENTORY:
+        state = ops.latest(db, sid, "asset.activity")
+        result["actions"] = [k for k, enabled in dict(receive=rules.stock, issue=rules.stock,
+                             transfer=rules.transfers, repair=rules.maintenance).items() if enabled]
+        result["today"] = school_today(db, sid)
+        result["assets"] = []
+        for item in assets(db, context):
+            last = state.get(str(item.id), {})
+            result["assets"].append(dict(id=item.id, code=item.asset_code, name=item.name,
+                location=item.location, quantity=item.quantity, version=last.get("version", 0),
+                low=rules.reorder is not None and item.quantity <= rules.reorder,
+                ticket=last.get("ticket")))
+        result["history"] = [dict(at=at, **event) for at, event in db.execute(text("""
+            SELECT created_at, details FROM tutor_access_log
+            WHERE school_id=:sid AND action='asset.activity' ORDER BY created_at DESC, id DESC LIMIT 25
+        """), {"sid": sid})]
+    return result
+
+
+@router.put("/library/loans/{loan_id}/renew")
+def renew(loan_id: UUID, payload: ops.Extension, db: Session = Depends(get_db),
+          context: SchoolContext = Depends(require_school_roles(*LIBRARY))):
+    sid = context.school_id
+    payload.check(sid)
+    lock_admins(db, sid)
+    rules = ops.policy(db, sid)
+    loan = db.query(LibraryLoan).filter_by(
+        school_id=sid, id=loan_id, returned_at=None).with_for_update().first()
+    if not loan or not db.query(StudentEnrollment).filter_by(
+            school_id=sid, student_id=loan.student_id, status="active", is_current=True).first():
+        raise HTTPException(404, "Active loan or enrolment not found")
+    version = ops.latest(db, sid, "library.renew", loan_id).get(str(loan_id), {}).get("version", 0)
+    if version >= rules.renewals:
+        raise HTTPException(409, "No renewals available")
+    ops.lending_for_renewal(db, sid, rules, loan, payload.due_at)
+    record(db, sid, context.user_id, "library.renew", dict(item=str(loan_id), version=version+1,
+           previous=loan.due_at.isoformat(), due=payload.due_at.isoformat()))
+    loan.due_at = payload.due_at
+    db.commit()
+    return {"due": payload.due_at}
+
+
+@router.post("/assets/{item_id}/activity")
+def activity(item_id: UUID, payload: ops.Activity, db: Session = Depends(get_db),
+             context: SchoolContext = Depends(require_school_roles(*INVENTORY))):
+    payload.check(context.school_id)
+    lock_admins(db, context.school_id)
+    item = db.query(InventoryAsset).filter_by(school_id=context.school_id, id=item_id).with_for_update().first()
+    if not item:
+        raise HTTPException(404, "Asset not found")
+    return ops.change(db, context, item, payload)

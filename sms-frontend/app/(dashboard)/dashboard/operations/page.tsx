@@ -1,6 +1,7 @@
 "use client"
 
 import {Community} from "@/components/community"
+import {OperationsControls} from "@/components/operations-controls"
 import {Boarding} from "@/components/boarding"
 import { TaskViews } from "@/components/task-views"
 import { OperationsRegister } from "@/components/operations-register"
@@ -17,9 +18,15 @@ import { Label } from "@/components/ui/label"
 import { addAsset, addCalendarEvent, addLibraryBook, addTransportRoute, getAssets, getCalendar, getLibraryBooks, getTransportRoutes, type CalendarEvent, type InventoryAsset, type LibraryBook, type TransportRoute } from "@/api/operations"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 
-type Tab = "community" | "boarding" | "calendar" | "library" | "transport" | "assets"
+type Tab = "desk" | "community" | "boarding" | "calendar" | "library" | "transport" | "assets"
 
 export default function OperationsPage() {
+  const { workspace } = useSchoolWorkspace()
+  if (!workspace) return <p role="status">Loading school…</p>
+  return <SchoolOperations key={workspace.school.id+":"+workspace.role+":"+workspace.is_platform_admin} />
+}
+
+function SchoolOperations() {
   const { workspace } = useSchoolWorkspace()
   const role=workspace?.role
   const manager=!!workspace?.is_platform_admin || ["school_admin","principal","vice_principal","registrar"].includes(role??"")
@@ -43,13 +50,28 @@ export default function OperationsPage() {
   const [routeForm, setRouteForm] = React.useState({ name: "", driver_name: "", driver_phone: "", vehicle_registration: "" })
   const [assetForm, setAssetForm] = React.useState({ asset_code: "", name: "", category: "", quantity: 1, location: "" })
 
-  const refresh = React.useCallback(async () => {
-    setLoading(true); setError(null)
-    try { const [a, b, c, d] = await Promise.all([getCalendar(), getLibraryBooks(), transport?getTransportRoutes():[], inventory?getAssets():[]]); setEvents(a); setBooks(b); setRoutes(c); setAssets(d) }
-    catch (err) { setError(failure(err)) }
-    finally { setLoading(false) }
-  }, [transport,inventory])
-  React.useEffect(() => { void refresh() }, [workspace?.school.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const load = React.useCallback((signal?:AbortSignal) =>
+    Promise.all([getCalendar(), getLibraryBooks(), transport?getTransportRoutes():[], inventory?getAssets():[]])
+      .then(([calendar, catalogue, services, stock]) => {
+        if (signal?.aborted) return
+        setEvents(calendar)
+        setBooks(catalogue)
+        setRoutes(services)
+        setAssets(stock)
+      })
+      .catch(err => { if (!signal?.aborted) setError(failure(err)) })
+      .finally(() => { if (!signal?.aborted) setLoading(false) }),
+    [transport,inventory])
+  React.useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load])
+  const refresh = async () => {
+    setLoading(true)
+    setError(null)
+    await load()
+  }
 
   const run = async (action: () => Promise<unknown>) => { setSaving(true); setError(null); try { await action(); await refresh() } catch (err) { setError(err instanceof Error ? err.message : "Unable to save") } finally { setSaving(false) } }
 
@@ -57,7 +79,8 @@ export default function OperationsPage() {
 
   const tabs: Array<[Tab, string, React.ReactNode, number]> = [["calendar", "Calendar", <CalendarDays key="c" className="h-4 w-4" />, events.length], ["library", "Library", <BookOpen key="b" className="h-4 w-4" />, books.length], ["transport", "Transport", <Bus key="t" className="h-4 w-4" />, routes.length], ["assets", "Assets", <Package key="a" className="h-4 w-4" />, assets.length]]
 
-  return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}<div className="flex flex-wrap gap-2">{tabs.filter(([k])=>k==="calendar"||k==="library"||(k==="transport"?transport:inventory)).map(([key, label, icon, count]) => <Button key={key} variant={tab === key ? "default" : "outline"} onClick={() => setTab(key)}>{icon}<span className="ml-2">{label} ({count})</span></Button>)}{boarding&&<Button variant={tab==="boarding"?"default":"outline"} onClick={()=>setTab("boarding")}>Hostels and rent</Button>}{community&&<Button variant={tab==="community"?"default":"outline"} onClick={()=>setTab("community")}>Learning community</Button>}</div>
+  return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}<div className="flex flex-wrap gap-2">{tabs.filter(([k])=>k==="calendar"||k==="library"||(k==="transport"?transport:inventory)).map(([key, label, icon, count]) => <Button key={key} variant={tab === key ? "default" : "outline"} onClick={() => {setTab(key); if(tab==="desk") void refresh()}}>{icon}<span className="ml-2">{label} ({count})</span></Button>)}{(library||transport||inventory)&&<Button variant={tab==="desk"?"default":"outline"} onClick={()=>setTab("desk")}>Service desk</Button>}{boarding&&<Button variant={tab==="boarding"?"default":"outline"} onClick={()=>setTab("boarding")}>Hostels and rent</Button>}{community&&<Button variant={tab==="community"?"default":"outline"} onClick={()=>setTab("community")}>Learning community</Button>}</div>
+  {tab==="desk"&&(library||transport||inventory)&&workspace&&<OperationsControls key={workspace.school.id+role} school={workspace.school.id}/>}
   {tab==="community"&&community&&workspace&&<Community key={workspace.school.id} school={workspace.school.id}/>}
   {tab==="boarding"&&boarding&&workspace&&<Boarding key={workspace.school.id} school={workspace.school.id}/>}
 
