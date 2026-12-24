@@ -1,5 +1,6 @@
 "use client"
 
+import {Progression} from "@/components/progression"
 import {Leavers} from "@/components/leavers"
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
@@ -20,7 +21,7 @@ type Year={allow_departure:boolean,grade_order:string[],annual:boolean,school_id
 type Choice={leave_reason?:string,enrollment:string,action:string,destination:string|null}
 type Plan={source:string,target:string,decisions:Choice[],reason:string}
 type Counts=Record<string,number>
-type Entry={id:string,created_at:string,action:string,year:string,next_year:string,counts:Counts,plan:Plan}
+type Entry={placements?:Record<string,string>,id:string,created_at:string,action:string,year:string,next_year:string,counts:Counts,plan:Plan}
 type Review={workspace:Year,preview:string,counts:Counts,blockers:string[],overrides:number,allocations:{room:string,total:number,capacity:number}[]}
 const url="/api/academic/year-end"
 const select="w-full min-w-0 rounded-lg border bg-background p-2 text-sm"
@@ -93,6 +94,8 @@ function Planner({school,name,admin}:{school:string,name:string,admin:boolean}){
         </section>:year?<Decisions key={revision} year={year} saved={saved} finish={setDone}/>:!error && <p>Loading placements…</p>}
       </> },
       { label: "Leavers and alumni", icon: "people", content: <Leavers key={done?.id??school} school={school} admin={admin} changed={()=>{setYear(undefined);refresh(v=>v+1)}}/> },
+      { label: "Placement review", icon: "review", available:admin, content: <Progression key={(done?.id??school)+revision} school={school} runs={[...(done?[done]:[]),...history.filter(h=>h.id!==done?.id&&h.action==="year_end.complete"&&h.placements)]}/> },
+      { label: "Graduation ceremonies", icon: "calendar", available:admin, content: <Progression key={(done?.id??school)+revision} school={school} ceremonies/> },
       { label: "Completed rollovers", icon: "list", available: Boolean(history.some(h=>h.action==="year_end.complete")), content: <>
         {history.some(h=>h.action==="year_end.complete") && <section className={panel}>
           <h2 className="font-semibold">Completed rollovers</h2>
@@ -107,6 +110,16 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
   const [year,setYear]=useState(initial)
   const [choices,setChoices]=useState<Record<string,Choice>>({})
   const [reason,setReason]=useState("")
+  const [checks,mark]=useState<Record<string,string>>({})
+  async function check(enrollment:string){
+    setBusy(true)
+    try{
+      await api.post(url+"/check/"+enrollment,{school_id:year.school_id,source:year.source,target:year.target,
+        decisions:Object.values(choices).filter(c=>c.action),reason},{headers:{"X-School-ID":year.school_id}})
+      mark(old=>({...old,[enrollment]:"Decision checked. Full preview still required."}))
+    }catch(e){mark(old=>({...old,[enrollment]:failure(e)}))}
+    finally{setBusy(false)}
+  }
   const [filter,setFilter]=useState("")
   const [query,setQuery]=useState("")
   const [action,setAction]=useState("")
@@ -139,7 +152,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
   function assign(list:Learner[],kind:string,to:string){
     const next={...choices}
     for(const l of list)next[l.enrollment]={enrollment:l.enrollment,action:kind,destination:to||null}
-    setChoices(next)
+    mark({});setChoices(next)
     setError("")
   }
   async function send(){
@@ -198,9 +211,13 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
             {review?<><strong>{labels[choice.action]}</strong><span>{choice.destination?rooms[choice.destination].name:choice.leave_reason||"Leaving school"}</span></>:<>
               <select className={select} aria-label={"Decision "+l.number} value={choice?.action??""} onChange={e=>assign([l],e.target.value,e.target.value==="repeat"?l.room:"")}>
                 <option value="">Undecided</option>{decisions(l.room).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>
-              {choice?.action==="leave"?<Input aria-label={"Departure reason "+l.number} placeholder="Departure reason" maxLength={500} value={choice.leave_reason??""} onChange={e=>setChoices({...choices,[l.enrollment]:{...choice,leave_reason:e.target.value}})}/>:choice?.action && choice.action!=="graduate" && <select className={select} aria-label={"Destination "+l.number} value={choice.destination??""}
+              {choice?.action==="leave"?<Input aria-label={"Departure reason "+l.number} placeholder="Departure reason" maxLength={500} value={choice.leave_reason??""} onChange={e=>{mark({});setChoices({...choices,[l.enrollment]:{...choice,leave_reason:e.target.value}})}}/>:choice?.action && choice.action!=="graduate" && <select className={select} aria-label={"Destination "+l.number} value={choice.destination??""}
                 onChange={e=>assign([l],choice.action,e.target.value)}><option value="">Choose class</option>
                 {allowed(l.room,choice.action).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select>}
+              {choice?.action&&<div className="col-span-full flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={()=>check(l.enrollment)}>{checks[l.enrollment]?"Recheck decision":"Check decision"}</Button>
+                <span role="status">{checks[l.enrollment]}</span>
+              </div>}
             </>}
           </div>
         })}
@@ -210,7 +227,7 @@ function Decisions({year:initial,saved,finish}:{year:Year,saved?:Entry,finish:(d
       <div className="flex flex-wrap gap-2">{year.rooms.map(r=><span key={r.id} className={"rounded-lg bg-muted px-3 py-2 text-sm "+(totals[r.id]>r.capacity?"text-destructive":"")}>
         {r.name} · {totals[r.id]}/{r.capacity}{totals[r.id]>r.capacity?" · Over capacity":""}</span>)}</div>
       <label className="block text-sm">Reason for exceptions or incomplete results
-        <Input maxLength={500} readOnly={!!review} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+        <Input maxLength={500} readOnly={!!review} value={reason} onChange={e=>{mark({});setReason(e.target.value)}}/></label>
       {review && <>
         <p className="font-semibold">{summary(review.counts)} · Exceptions {review.overrides}</p>
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>

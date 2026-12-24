@@ -24,6 +24,7 @@ from routes import (
     report_monitor,
     year_end,
     leavers,
+    progression,
     administration,
     admissions,
     school_intake,
@@ -248,6 +249,7 @@ app.include_router(report_tracking.router)
 app.include_router(report_monitor.router)
 app.include_router(year_end.router)
 app.include_router(leavers.router)
+app.include_router(progression.router)
 app.include_router(curriculum.router)
 app.include_router(learning_exchange.router)
 app.include_router(learning_review.router)

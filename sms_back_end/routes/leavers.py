@@ -24,6 +24,10 @@ class Policy(BaseModel):
     school_id: UUID
     revision: int = Field(default=0, ge=0)
     allow_departure: bool = False
+    corrections: bool = False
+    course_transition: bool = False
+    fee_transition: bool = False
+    ceremonies: bool = False
     alumni: bool = False
     leavers: bool = False
     registrar: bool = False

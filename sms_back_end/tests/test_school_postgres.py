@@ -2044,7 +2044,10 @@ def test_year_end_mixed_rollover(workspace, monkeypatch, leaving):
             leavers.configure(cmd, db, ctx)
         with pytest.raises(HTTPException, match="departure reason"):
             end.preview(plan, db, ctx)
+        with pytest.raises(HTTPException, match="departure reason"):
+            end.check_row(pupils[1].id,plan,db,ctx)
         plan.decisions[1].leave_reason = "Relocation"
+        assert end.check_row(pupils[1].id,plan,db,ctx)["enrollment"] == pupils[1].id
         with pytest.raises(HTTPException, match="unavailable"):
             leavers.certificate(pupils[1].id,db,ctx)
         db.add(FeeInvoice(school_id=b.id,student_id=pupils[1].student_id,invoice_number=uuid4().hex,
@@ -2117,6 +2120,79 @@ def test_year_end_mixed_rollover(workspace, monkeypatch, leaving):
     with pytest.raises(HTTPException):
         end.complete(confirm, db, ctx)
     assert db.query(AcademicYear).filter_by(school_id=b.id,is_current=True).count() == 1
+    if leaving:
+        exercise_progression(db, ctx, a, b, old, new, pupils, rooms, result, monkeypatch)
+
+
+def exercise_progression(db, ctx, a, b, old, new, pupils, rooms, result, monkeypatch):
+    from datetime import date
+    from uuid import UUID
+    from fastapi import Response
+    from routes import progression as pg, leavers, programmes
+    from routes.finance_management import planning
+    from database.multi_tenant_school_management.models import SchoolGradeSubject, Subject, FeeInvoice, Class
+    from utils.school_context import SchoolContext
+    monkeypatch.setattr(pg,"school_today",lambda *_:date(2027,1,2))
+    run = result["id"]
+    placement = UUID(result["placements"][str(pupils[0].id)])
+    with pytest.raises(HTTPException):
+        pg.ceremonies(Response(), db, ctx)
+    with pytest.raises(HTTPException):
+        pg.roster(run, Response(), db, SchoolContext(a.id,"school_admin",ctx.user_id))
+    enabled = leavers.policy(db,b.id).model_copy(update=dict(corrections=True,course_transition=True,
+                                                           fee_transition=True,ceremonies=True))
+    leavers.configure(enabled,db,ctx)
+    assert pg.roster(run,Response(),db,ctx)["rows"][0]["id"]==placement
+    change = pg.Row(school_id=b.id,revision=0,placement=placement,destination=rooms[0],reason="Repeat")
+    assert pg.process(run,change,db,ctx)["status"]=="corrected"
+    with pytest.raises(HTTPException,match="Row changed"):
+        pg.process(run,change,db,ctx)
+    change.destination, change.undo, change.revision = None, True, 1
+    assert pg.process(run,change,db,ctx)["status"]=="reversed"
+    grade = db.get(Class,rooms[1]).grade_id
+    subject = Subject(name=uuid4().hex)
+    db.add(subject)
+    db.flush()
+    db.add(SchoolGradeSubject(school_id=b.id, grade_id=grade, subject_id=subject.id,
+                              daily_credit_hours=1,weekly_credit_hours=2))
+    db.flush()
+    course = programmes.save_course(programmes.Course(school_id=b.id,revision=0,programme="Science",name="Test",
+        year=new.id,grade=grade,start=new.start_date,end=new.end_date,min_credits=1,min_choices=0,
+        units=[dict(subject=subject.id,core=True,credits=1)]),db,ctx)
+    choice = pg.Row(school_id=b.id,revision=2,placement=placement,course=course.id,
+                    course_revision=course.revision,draft=uuid4(),draft_revision=1)
+    failed = pg.process(run,choice,db,ctx)
+    assert failed["status"]=="failed" and placement not in programmes.latest(db,b.id)
+    draft = planning.save(planning.Plan(school_id=b.id,year=new.id,grade=grade,name="Annual",
+        items=[dict(name="Tuition",amount="100",kind="fixed",discount=0)],
+        schedule=[dict(due=new.end_date,weight=1)]),db,ctx)
+    choice.draft,choice.revision = draft["id"],failed["revision"]
+    assert pg.process(run,choice,db,ctx)["status"]=="assigned"
+    assert programmes.latest(db,b.id)[placement].course==course.id
+    assert not db.query(FeeInvoice).filter_by(student_id=pupils[0].student_id).first()
+    change.destination, change.undo, change.revision = rooms[0],False,4
+    assert "Dependent records" in pg.process(run,change,db,ctx)["error"]
+    event = pg.Ceremony(school_id=b.id,revision=0,year=old.id,name="Graduation",venue="Hall",
+        day=date(2027,1,5),capacity=2,guests=2,learner_docs=["ID"],open=True)
+    key = UUID(pg.save_event(event,db,ctx)["id"])
+    booking = pg.Booking(school_id=b.id,revision=0,ceremony_revision=1,enrollment=pupils[2].id)
+    with pytest.raises(HTTPException,match="documents"):
+        pg.book(key,booking,db,ctx)
+    booking.documents_checked=True
+    for guests,message in [(["A","B","C"],"Guest limit"),(["A","B"],"Insufficient seats")]:
+        with pytest.raises(HTTPException,match=message):
+            pg.book(key,booking.model_copy(update=dict(guests=guests)),db,ctx)
+    with pytest.raises(HTTPException,match="eligible"):
+        pg.book(key,booking.model_copy(update=dict(enrollment=pupils[1].id)),db,ctx)
+    booking.guests=["A"]
+    pg.book(key,booking,db,ctx)
+    with pytest.raises(HTTPException,match="changed"):
+        pg.book(key,booking,db,ctx)
+    assert pg.attendees(key,Response(),db,ctx)["used"]==2
+    booking.cancel,booking.revision=True,1
+    pg.book(key,booking,db,ctx)
+    assert pg.attendees(key,Response(),db,ctx)["used"]==0 and pupils[2].status=="graduated"
+
 
 
 

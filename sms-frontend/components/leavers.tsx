@@ -9,6 +9,10 @@ import {failure} from "./school-services"
 
 const path="/academic/leavers"
 const options={
+  corrections:"Allow reviewed class corrections and reversals",
+  course_transition:"Allow course assignments after rollover",
+  fee_transition:"Allow fee plan assignments after rollover",
+  ceremonies:"Enable graduation ceremonies and reservations",
   allow_departure:"Allow individual departures during year-end rollover",
   alumni:"Show graduates in the alumni register",
   leavers:"Show withdrawals and transfers",
