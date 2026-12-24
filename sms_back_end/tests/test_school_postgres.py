@@ -670,6 +670,66 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     snapshot = _family_snapshot(db, ctx, student.id)
     assert snapshot["attendance_days"] == [{"date":today, "status":"late"}]
     assert snapshot["results"] == []
+    from routes import schedule
+    occurrence=schedule.Occurrence(school_id=b.id,period=period.id,original=monday)
+    change=later.model_copy(update=dict(period=period.id,original=monday,assignment=classes_assignment.id,
+                                        day=monday+timedelta(days=1)))
+    moved_id=rooms.book(change,db,ctx)["id"]
+    assert not schedule.daily(monday,None,db,staff)["events"]
+    assert schedule.daily(change.day,None,db,staff)["events"][0]["kind"]=="Rescheduled lesson"
+    assert schedule.daily(monday+timedelta(days=7),None,db,staff)["events"][0]["kind"]=="Lesson"
+    with pytest.raises(HTTPException):
+        rooms.book(change,db,ctx)
+    with pytest.raises(HTTPException):
+        remove_period(period.id,db,ctx)
+    rooms.cancel(rooms.Change(school_id=b.id,id=moved_id,revision=1),db,ctx)
+    blocked=rooms.book(reserve,db,ctx)["id"]
+    with pytest.raises(HTTPException,match="reserved"):
+        schedule.restore(occurrence,db,ctx)
+    rooms.cancel(rooms.Change(school_id=b.id,id=blocked,revision=1),db,ctx)
+    schedule.restore(occurrence,db,ctx)
+    schedule.skip(occurrence,db,ctx)
+    assert not rooms.calendar(monday,db,ctx)["lessons"]
+    schedule.restore(occurrence,db,ctx)
+    config=schedule.Rules(school_id=b.id,revision=0,show_assessments=True)
+    schedule.configure(config,db,ctx)
+    with pytest.raises(HTTPException):
+        schedule.configure(config,db,ctx)
+    test_slot=later.model_copy(update=dict(assessment=exam.id,assignment=classes_assignment.id,day=today))
+    reserved_id=rooms.book(test_slot,db,ctx)["id"]
+    with pytest.raises(HTTPException,match="already reserved"):
+        rooms.book(test_slot,db,ctx)
+    assert any(x["kind"]=="Assessment" for x in schedule.daily(today,None,db,staff)["events"])
+    with pytest.raises(HTTPException):
+        schedule.daily(today,student.id,db,SchoolContext(b.id,"guardian",user.id))
+    from database.multi_tenant_school_management.models import ParentStudent, Parent
+    from database.session import bind_school
+    with db.begin_nested() as tx:
+        guardian=User(username="Family",email=f"{uuid4()}@example.org",role="parent",school_id=b.id)
+        db.add(guardian)
+        db.flush()
+        db.add(Parent(id=guardian.id))
+        db.flush()
+        link=ParentStudent(school_id=b.id,parent_id=guardian.id,student_id=student.id)
+        db.add(link)
+        db.flush()
+        parent_ctx=SchoolContext(b.id,"parent",guardian.id)
+        child_ctx=SchoolContext(b.id,"student",student.id)
+        events=schedule.daily(today,student.id,db,parent_ctx)["events"]
+        assert events==schedule.daily(today,None,db,child_ctx)["events"]
+        assert any(x["kind"]=="Assessment" for x in events)
+        assert all("title" not in x and "purpose" not in x for x in events)
+        db.delete(link)
+        db.flush()
+        with pytest.raises(HTTPException):
+            schedule.daily(today,student.id,db,parent_ctx)
+        tx.rollback()
+    rooms.cancel(rooms.Change(school_id=b.id,id=reserved_id,revision=1),db,ctx)
+    with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
+        bind_school(separate,a.id)
+        assert not schedule.rules(separate,a.id).show_assessments
+        assert not separate.scalar(text("SELECT count(*) FROM schedule_rules"))
+        assert not separate.scalar(text("SELECT count(*) FROM school_rooms"))
     remove_period(period.id,db,ctx)
     publish_assessment(exam.id, True, db, ctx)
     assert _family_snapshot(db,ctx,student.id)["results"][0]["score"] == 45
@@ -2758,6 +2818,17 @@ def test_applicant_workflow(workspace, monkeypatch):
         slot=dict(start="2026-12-23T10:00",minutes=20,venue="Room 1",panel=[str(user.id)])
         meeting=client.put(base+"/interview/"+aid,headers=admin,json=slot)
         assert meeting.is_success,meeting.text
+        from routes import rooms
+        with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as scoped:
+            bind_school(scoped,sid)
+            from utils.school_context import SchoolContext
+            ctx=SchoolContext(sid,"school_admin",user.id)
+            room=rooms.save_room(rooms.Room(school_id=sid,name="Room 1",revision=0),scoped,ctx)["id"]
+            check=rooms.Booking(school_id=sid,room=room,revision=0,size=1,day="2026-12-23",
+                                starts="10:10",ends="10:30",purpose="Test")
+            with pytest.raises(HTTPException,match="interview"):
+                rooms.book(check,scoped,ctx)
+            assert set(rooms.calendar(check.day,scoped,ctx)["interviews"][0])=={"room","starts","ends"}
         assert client.put(base+"/interview/"+sibling,headers=admin,json=slot).status_code==409
         assert client.post(portal+"/withdraw/"+sibling,headers=other).status_code==409
         assert client.post(portal+"/withdraw/"+sibling,headers=family).is_success

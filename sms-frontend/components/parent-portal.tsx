@@ -1,4 +1,5 @@
 "use client"
+import {DatedSchedule} from "./dated-schedule"
 
 import {SharedRecord} from "./school-records"
 
@@ -97,11 +98,14 @@ export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:stri
     </> },
   ]}/>
   if(tab==="timetable")return <>
+    <DatedSchedule student={child.student_id}/>
+    <details><summary className="cursor-pointer py-3">Weekly template · excludes date changes</summary>
     {!child.schedule.length&&<p className={muted}>No timetable available for the current term.</p>}
     {Array.from(new Set(child.schedule.map(s=>s.day))).map(day=><div key={day}>
       <h3 className="mt-5 rounded-lg bg-secondary px-3 py-2 font-semibold">{day}</h3>
       {child.schedule.filter(s=>s.day===day).map((s,i)=><div className={row} key={i}><span>{s.time}</span><strong>{s.subject}</strong><span>{s.room}</span></div>)}
     </div>)}
+    </details>
   </>
   return null
 }

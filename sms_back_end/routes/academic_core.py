@@ -440,6 +440,10 @@ def create_timetable_entry(
     )
     if overlap:
         raise HTTPException(409, "Teacher, room or class already has a timetable entry in this time slot")
+    from routes.schedule import check_interviews, hours, rules
+    hours(rules(db,context.school_id),payload.day_of_week,payload.start_time,payload.end_time)
+    check_interviews(db,context.school_id,term.start_date,term.end_date,payload.day_of_week,
+                     payload.start_time,payload.end_time,payload.room,assignment)
     dated_conflicts(db,context.school_id,payload.start_time,payload.end_time,payload.room,assignment,
                     term.start_date,term.end_date,payload.day_of_week)
     if room_key(payload.room):
@@ -929,6 +933,9 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
 def remove_period(entry_id: UUID, db: Session = Depends(get_db),
                   context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS))):
     from routes.workspace_access import record
+    db.query(School).filter_by(id=context.school_id).with_for_update().one()
+    if db.scalar(text("SELECT 1 FROM lesson_changes WHERE school_id=:sid AND period=:id"),dict(sid=context.school_id,id=entry_id)):
+        raise HTTPException(409,"Restore individual lesson changes first.")
     entry = db.query(TimetableEntry).filter_by(id=entry_id, school_id=context.school_id).with_for_update().first()
     if not entry:
         raise HTTPException(404, "Period not found")

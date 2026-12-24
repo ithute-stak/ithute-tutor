@@ -9,7 +9,7 @@ import {root,panel} from "./admission-form"
 
 type Rules={revision:number,school_id:string,portal:boolean,withdrawals:boolean,interviews:boolean,
   draft_days:number|null,pass_mark:number|null,offer_days:number|null}
-type Options={rules:Rules,zone:string,actor:string,panel:{id:string,name:string}[]}
+type Options={venues:string[],confirmed:boolean,rules:Rules,zone:string,actor:string,panel:{id:string,name:string}[]}
 export type Meeting={id:string,venue:string,start:string,minutes:number,zone:string,panel:string[],scores:Record<string,number>}
 const base=root+"/applicant"
 
@@ -98,7 +98,10 @@ export function Interview({school,id,meeting,update}:{school:string,id:string,me
       {meeting&&<p>Rescheduling replaces the previous scores and notifies the guardian.</p>}
       <label className="block">Start ({data.zone})<Input name="start" type="datetime-local" required/></label>
       <label className="block">Duration in minutes<Input required name="minutes" type="number" min={1} max={1440}/></label>
-      <label className="block">Venue<Input name="venue" required maxLength={120}/></label>
+      <label className="block">Venue{data.confirmed?<select name="venue" required className="block w-full rounded-lg border bg-background p-3">
+        <option value="">Choose a confirmed room</option>{data.venues.map(v=><option key={v}>{v}</option>)}
+      </select>:<><Input name="venue" list="interview-venues" required maxLength={120}/>
+        <datalist id="interview-venues">{data.venues?.map(v=><option key={v} value={v}/>)}</datalist></>}</label>
       <fieldset><legend>Interview panel</legend>{data.panel.map(person=><label className="flex min-h-11 items-center gap-2" key={person.id}>
         <input name="panel" type="checkbox" value={person.id}/>{person.name}
       </label>)}</fieldset>
