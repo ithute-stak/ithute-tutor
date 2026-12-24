@@ -23,7 +23,24 @@ class Band(Fields):
 
 
 Percent = Annotated[int, Field(strict=True, ge=0, le=100)]
-Category = Literal["assignment", "quiz", "test", "project", "practical", "exam", "other"]
+STANDARD_CATEGORIES = ("assignment", "quiz", "test", "project", "practical", "exam", "other")
+Category = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[^\x00-\x1f]+$")]
+
+
+class AssessmentCategory(Fields):
+    name: Category
+    exam_days: bool = False
+    active: bool = True
+
+
+class PeriodTemplate(Fields):
+    name: str = Field(min_length=2,max_length=100)
+    category: Category
+    first_day: int = Field(ge=1, strict=True)
+    last_day: int = Field(ge=1, strict=True)
+    max_score: Decimal = Field(gt=0,max_digits=10,decimal_places=2)
+    weight: Decimal = Field(gt=0,max_digits=7,decimal_places=4)
+
 
 
 class Promotion(Fields):
@@ -92,6 +109,15 @@ class GradeRules(Fields):
 
 
 class Rules(ReportTemplate):
+    categories: list[AssessmentCategory] = Field(default_factory=list)
+    periods: list[PeriodTemplate] = Field(default_factory=list)
+
+    def available_categories(self):
+        return [*STANDARD_CATEGORIES, *(c.name for c in self.categories if c.active)]
+
+    def uses_exam_days(self, category):
+        return category=="exam" or any(c.name==category and c.exam_days for c in self.categories)
+
     restrict_holiday_attendance: bool = Field(default=True, strict=True)
     restrict_holiday_assessments: bool = Field(default=True, strict=True)
     grade_rules: dict[UUID, GradeRules] = Field(default_factory=dict)
@@ -107,6 +133,23 @@ class Rules(ReportTemplate):
 
     @model_validator(mode="after")
     def validate_rules(self):
+        names = set(STANDARD_CATEGORIES)
+        folded = names | {"__proto__", "constructor", "prototype"}
+        for category in self.categories:
+            if category.name.casefold() in folded:
+                raise ValueError("Choose a distinct assessment category name.")
+            folded.add(category.name.casefold())
+            names.add(category.name)
+        for weights in [self.weights, *(r.weights for r in self.grade_rules.values())]:
+            if weights and not names.issuperset(weights):
+                raise ValueError("Use categories from this school for assessment weights.")
+        templates = set()
+        for period in self.periods:
+            if period.name.casefold() in templates or period.first_day > period.last_day:
+                raise ValueError("Check period names and start and end days.")
+            if period.category not in self.available_categories():
+                raise ValueError("Choose an active category for each period.")
+            templates.add(period.name.casefold())
         if self.weights and sum(self.weights.values()) != 100:
             raise ValueError("Assessment percentages must total 100.")
         last = None

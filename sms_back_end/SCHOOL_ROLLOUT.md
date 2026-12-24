@@ -333,3 +333,32 @@ school row security is enabled. Keep records in place on application rollback.
   Exception windows cannot reopen closed terms, change enrolment or bypass
   teacher assignment checks. Lock changes, grants, revocations and corrections
   are written to the school audit log. Expiry uses the school's local date.
+
+### Phase 8 · Assessment categories and period templates
+
+This increment uses the existing versioned academic configuration. It needs no
+schema changes. Deploy the API and web app together. After a school saves
+custom categories, retain a compatible reader when rolling back. Older APIs
+only recognise standard category names.
+
+1. Under School Configurations → School rules, add school-specific assessment
+   categories. Select whether exam weekday restrictions apply. A saved name
+   identifies historical assessments. Retire it to stop new assessments.
+   Remove or update dependent templates before retiring a category.
+2. Under Assessment weights, use school defaults or a grade override. Positive
+   weights require a score in each corresponding category. Keep totals at 100%.
+   If using fixed percentages, add the category's contribution explicitly.
+   Retiring a category keeps existing weights and marks. Changes affect newly
+   calculated reports under the current school rules.
+3. Under Period templates, set a name, category, first and last day, maximum
+   mark and relative weight. Day one is the term start. The inclusive window
+   counts calendar days. A template is offered only when its full window fits
+   and an eligible date exists. Review the draft and apply now or schedule it.
+4. In a new assessment, choose a template or enter details manually. The first
+   allowed date is suggested using holiday rules and applicable exam weekdays.
+   The date must stay in the window when using a template. The mark and weight
+   are editable. No assessments are created automatically. Existing assessment
+   dates and scores are unchanged when a template changes.
+
+Standard assignment and quiz integrations continue to use their existing
+categories. Custom categories are available for manually created assessments.

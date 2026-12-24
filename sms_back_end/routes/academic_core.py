@@ -1,6 +1,6 @@
 from utils.registration import includes, excluded_placements
 from collections import defaultdict
-from datetime import date, time
+from datetime import date, time, timedelta
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -30,7 +30,7 @@ from database.multi_tenant_school_management.models import (
     Teacher,
 )
 from database.session import get_db
-from utils.school_policy import Configuration, KEY, PolicyView, ScheduledRules, local_day, configuration, rules_for
+from utils.school_policy import Category, Configuration, KEY, PolicyView, ScheduledRules, local_day, configuration, rules_for
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/academic", tags=["Academic Core"])
@@ -109,7 +109,8 @@ class AssessmentCreate(BaseModel):
     subject_id: UUID
     teacher_id: UUID | None = None
     title: str = Field(min_length=2, max_length=160)
-    assessment_type: Literal["assignment", "quiz", "test", "project", "practical", "exam", "other"] = "test"
+    assessment_type: Category = "test"
+    period_template: str | None = Field(default=None, exclude=True, max_length=100)
     description: str | None = None
     assessment_date: date
     max_score: Decimal = Field(gt=0)
@@ -517,6 +518,33 @@ def create_assessment(
     return item
 
 
+def period_options(policy, term):
+    options = []
+    for p in policy.periods:
+        if p.last_day > (term.end_date-term.start_date).days+1:
+            continue
+        start = term.start_date + timedelta(days=p.first_day-1)
+        end = term.start_date + timedelta(days=p.last_day-1)
+        for offset in range((end-start).days+1):
+            day = start + timedelta(days=offset)
+            if policy.uses_exam_days(p.category) and day.isoweekday() not in policy.exam_days:
+                continue
+            if policy.restrict_holiday_assessments and any(h.start<=day<=h.end for h in policy.holidays):
+                continue
+            options.append(dict(name=p.name,category=p.category,starts=start,ends=end,suggested=day,
+                                max_score=str(p.max_score),weight=str(p.weight)))
+            break
+    return options
+
+
+@router.get("/assessment-options")
+def assessment_options(term_id: UUID, db: Session=Depends(get_db),
+                       context: SchoolContext=Depends(require_school_roles(*ACADEMIC_WRITERS))):
+    term = _term(db,context.school_id,term_id)
+    policy = rules_for(db,context.school_id)
+    return dict(categories=policy.available_categories(),periods=period_options(policy,term))
+
+
 def prepare_assessment(payload, db, context):
     db.query(School).filter_by(id=context.school_id).with_for_update().one()
     year = _year(db, context.school_id, payload.academic_year_id)
@@ -533,7 +561,13 @@ def prepare_assessment(payload, db, context):
         raise HTTPException(422, "Assessment date is outside the selected term")
     policy = rules_for(db, context.school_id)
     policy.check_day(payload.assessment_date)
-    if payload.assessment_type == "exam" and payload.assessment_date.isoweekday() not in policy.exam_days:
+    if payload.assessment_type not in policy.available_categories():
+        raise HTTPException(422,"Choose an active assessment category in this school.")
+    if payload.period_template:
+        window = next((p for p in period_options(policy,term) if p["name"]==payload.period_template),None)
+        if not window or window["category"]!=payload.assessment_type or not window["starts"]<=payload.assessment_date<=window["ends"]:
+            raise HTTPException(422,"Check the selected template, category and date.")
+    if policy.uses_exam_days(payload.assessment_type) and payload.assessment_date.isoweekday() not in policy.exam_days:
         raise HTTPException(422, "Exams are disabled for this weekday in School Configurations.")
     if payload.is_published and not context.is_platform_admin and context.role not in ACADEMIC_MANAGERS:
         raise HTTPException(403, "Only academic managers can publish results")
@@ -1102,6 +1136,8 @@ def save_configuration(payload: PolicyChange, db: Session = Depends(get_db),
         if previous and any(getattr(previous, field) != getattr(override, field) for field in
                             set(type(override).model_fields) - override.model_fields_set):
             raise HTTPException(409, "New grade settings are available. Reload before saving.")
+    if {c.name for c in current.rules.categories} - {c.name for c in payload.rules.categories}:
+        raise HTTPException(422,"Retire saved categories to preserve historical marks.")
     validate_progression(db, school.id, payload.rules)
     previous = current.rules.model_dump(mode="json")
     proposed = payload.rules.model_dump(mode="json")

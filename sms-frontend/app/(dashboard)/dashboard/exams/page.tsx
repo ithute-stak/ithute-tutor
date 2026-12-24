@@ -14,7 +14,7 @@ import { Assessment, createAssessment, getAcademicOverview, getAcademicTerms, ge
 import { useAppData } from "@/provider/dataProvider"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 
-const TYPES = ["assignment", "quiz", "test", "project", "practical", "exam", "other"]
+import {AssessmentFields} from "@/components/assessment-fields"
 
 export default function AssessmentsPage() {
   const { workspace } = useSchoolWorkspace()
@@ -26,27 +26,50 @@ export default function AssessmentsPage() {
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [form, setForm] = React.useState({ academic_year_id:"", term_id:"", class_id:"", subject_id:"", teacher_id:"", title:"", assessment_type:"test", description:"", assessment_date:"", max_score:"100", weight:"1", is_published:false })
+  const [form, setForm] = React.useState({ academic_year_id:"", term_id:"", class_id:"", subject_id:"", teacher_id:"", title:"", description:"", is_published:false })
   const canWrite = workspace?.is_platform_admin || ["school_admin","principal","vice_principal","teacher","class_teacher"].includes(workspace?.role ?? "")
   const canPublish = workspace?.is_platform_admin || ["school_admin","principal","vice_principal"].includes(workspace?.role ?? "")
 
-  const refresh = React.useCallback(async () => {
-    try {
-      const [overview,nextTerms,nextItems,nextCurriculum] = await Promise.all([getAcademicOverview(),getAcademicTerms(),getAssessments(),getCurriculum()])
+  const refresh = React.useCallback((signal?:AbortSignal) =>
+    Promise.all([getAcademicOverview(),getAcademicTerms(),getAssessments(),getCurriculum()])
+    .then(([overview,nextTerms,nextItems,nextCurriculum])=>{
+      if(signal?.aborted)return
       setError(null)
       setItems(nextItems); setTerms(nextTerms); setCurriculum(nextCurriculum)
       const term=overview.current_term??nextTerms[0]; const classroom=classes[0]
       const subject=nextCurriculum.find((x)=>x.grade_id===classroom?.grade_id)
       setForm((v)=>({...v,academic_year_id:v.academic_year_id||term?.academic_year_id||overview.current_year?.id||"",term_id:v.term_id||term?.id||"",class_id:v.class_id||classroom?.id||"",subject_id:v.subject_id||subject?.subject_id||"",teacher_id:v.teacher_id||""}))
-    } catch(err){setError(err instanceof Error?err.message:"Unable to load assessments")}
-    finally{setLoading(false)}
-  },[classes])
-  React.useEffect(()=>{void refresh()},[refresh])
+    }).catch(err=>{if(!signal?.aborted)setError(err instanceof Error?err.message:"Unable to load assessments")})
+    .finally(()=>{if(!signal?.aborted)setLoading(false)}),[classes])
+  React.useEffect(()=>{
+    const controller=new AbortController()
+    void refresh(controller.signal)
+    return ()=>controller.abort()
+  },[refresh])
 
   const availableSubjects = curriculum.filter((x)=>x.grade_id===classes.find((c)=>c.id===form.class_id)?.grade_id)
   const changeClass=(classId:string)=>{const classGrade=classes.find((c)=>c.id===classId)?.grade_id;const first=curriculum.find((x)=>x.grade_id===classGrade);setForm((v)=>({...v,class_id:classId,subject_id:first?.subject_id||""}))}
 
-  const submit=async(event:React.FormEvent)=>{event.preventDefault();setSaving(true);setError(null);try{await createAssessment({...form,teacher_id:form.teacher_id||null,description:form.description||undefined,max_score:form.max_score,weight:form.weight});setForm((v)=>({...v,title:"",description:"",assessment_date:""}));await refresh();setCreated(n=>n+1)}catch(err){setError(failure(err))}finally{setSaving(false)}}
+  const submit=async(event:React.FormEvent<HTMLFormElement>)=>{
+    event.preventDefault()
+    const values=new FormData(event.currentTarget)
+    setSaving(true)
+    setError(null)
+    try{
+      const payload={
+        ...form,teacher_id:form.teacher_id||null,description:form.description||undefined,
+        assessment_type:String(values.get("assessment_type")),
+        assessment_date:String(values.get("assessment_date")),
+        max_score:String(values.get("max_score")),weight:String(values.get("weight")),
+        period_template:values.get("period_template")||null,
+      }
+      await createAssessment(payload)
+      setForm(v=>({...v,title:"",description:""}))
+      await refresh()
+      setCreated(n=>n+1)
+    }catch(err){setError(failure(err))}
+    finally{setSaving(false)}
+  }
 
   if(loading)return <div className="flex min-h-[50vh] items-center justify-center gap-3 text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin"/>Loading assessments…</div>
 
@@ -61,7 +84,7 @@ export default function AssessmentsPage() {
         {items.length===0&&<Card><CardContent className="py-10 text-center text-sm text-muted-foreground">No assessments have been created yet.</CardContent></Card>}
       </> },
       { label: "Create assessment", icon: "add", dialog: true, feedback: error, available: Boolean(canWrite), content: <>
-        {canWrite&&<Card><CardHeader><CardDescription>The selected subject must be in this school&apos;s curriculum for the class grade.</CardDescription></CardHeader><CardContent><form onSubmit={submit} className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><div className="grid gap-1.5"><Label>Term</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.term_id} onChange={(e)=>{const t=terms.find((x)=>x.id===e.target.value);setForm((v)=>({...v,term_id:e.target.value,academic_year_id:t?.academic_year_id??v.academic_year_id}))}}>{terms.map((t)=><option key={t.id} value={t.id}>{t.name}</option>)}</select></div><div className="grid gap-1.5"><Label>Class</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.class_id} onChange={(e)=>changeClass(e.target.value)}>{classes.map((c)=><option key={c.id} value={c.id}>{c.name}</option>)}</select></div><div className="grid gap-1.5"><Label>Subject</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.subject_id} onChange={(e)=>setForm((v)=>({...v,subject_id:e.target.value}))}>{availableSubjects.map((s)=><option key={s.subject_id} value={s.subject_id}>{s.subject}</option>)}</select></div><div className="grid gap-1.5"><Label>Teacher</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.teacher_id} onChange={(e)=>setForm((v)=>({...v,teacher_id:e.target.value}))}><option value="">Unassigned</option>{teachers.map((t)=><option key={t.id} value={t.id}>{t.user.username}</option>)}</select></div><div className="grid gap-1.5 md:col-span-2"><Label>Title</Label><Input value={form.title} onChange={(e)=>setForm((v)=>({...v,title:e.target.value}))} required/></div><div className="grid gap-1.5"><Label>Type</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.assessment_type} onChange={(e)=>setForm((v)=>({...v,assessment_type:e.target.value}))}>{TYPES.map((type)=><option key={type}>{type}</option>)}</select></div><div className="grid gap-1.5"><Label>Date</Label><Input type="date" value={form.assessment_date} onChange={(e)=>setForm((v)=>({...v,assessment_date:e.target.value}))} required/></div><div className="grid gap-1.5"><Label>Maximum score</Label><Input type="number" min="0.01" step="0.01" value={form.max_score} onChange={(e)=>setForm((v)=>({...v,max_score:e.target.value}))}/></div><div className="grid gap-1.5"><Label>Weight</Label><Input type="number" min="0.01" step="0.01" value={form.weight} onChange={(e)=>setForm((v)=>({...v,weight:e.target.value}))}/></div><div className="flex items-end md:col-span-2"><Button type="submit" disabled={saving||!form.term_id||!form.class_id||!form.subject_id||!form.title}><Plus className="mr-2 h-4 w-4"/>Create assessment</Button></div></form></CardContent></Card>}
+        {canWrite&&<Card><CardHeader><CardDescription>The selected subject must be in this school&apos;s curriculum for the class grade.</CardDescription></CardHeader><CardContent><form onSubmit={submit} className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><div className="grid gap-1.5"><Label>Term</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.term_id} onChange={(e)=>{const t=terms.find((x)=>x.id===e.target.value);setForm((v)=>({...v,term_id:e.target.value,academic_year_id:t?.academic_year_id??v.academic_year_id}))}}>{terms.map((t)=><option key={t.id} value={t.id}>{t.name}</option>)}</select></div><div className="grid gap-1.5"><Label>Class</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.class_id} onChange={(e)=>changeClass(e.target.value)}>{classes.map((c)=><option key={c.id} value={c.id}>{c.name}</option>)}</select></div><div className="grid gap-1.5"><Label>Subject</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.subject_id} onChange={(e)=>setForm((v)=>({...v,subject_id:e.target.value}))}>{availableSubjects.map((s)=><option key={s.subject_id} value={s.subject_id}>{s.subject}</option>)}</select></div><div className="grid gap-1.5"><Label>Teacher</Label><select className="h-9 rounded-md border bg-transparent px-3 text-sm" value={form.teacher_id} onChange={(e)=>setForm((v)=>({...v,teacher_id:e.target.value}))}><option value="">Unassigned</option>{teachers.map((t)=><option key={t.id} value={t.id}>{t.user.username}</option>)}</select></div><div className="grid gap-1.5 md:col-span-2"><Label>Title</Label><Input value={form.title} onChange={(e)=>setForm((v)=>({...v,title:e.target.value}))} required/></div>{workspace&&form.term_id&&<AssessmentFields key={workspace.school.id+form.term_id} school={workspace.school.id} term={form.term_id}/>}<div className="flex items-end md:col-span-2"><Button type="submit" disabled={saving||!form.term_id||!form.class_id||!form.subject_id||!form.title}><Plus className="mr-2 h-4 w-4"/>Create assessment</Button></div></form></CardContent></Card>}
       </> },
     ]}/>
   </div>
