@@ -1,3 +1,4 @@
+from sqlalchemy import text
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -46,6 +47,8 @@ def get_fee_invoice(db: Session, invoice_id: UUID, school_id: UUID):
 
 def editable_invoice(db, invoice_id, school_id):
     invoice = db.query(FeeInvoice).filter_by(id=invoice_id, school_id=school_id).with_for_update().first()
+    if invoice and db.scalar(text("SELECT 1 FROM course_bills WHERE school_id=:sid AND invoice=:id"), dict(sid=school_id,id=invoice_id)):
+        raise HTTPException(409, "Posted registration invoices cannot be edited or deleted")
     if invoice and (invoice.amount_paid or db.query(FeePaymentAllocation).filter_by(invoice_id=invoice.id).first()):
         raise HTTPException(409, "Invoices with payments are immutable")
     return invoice
