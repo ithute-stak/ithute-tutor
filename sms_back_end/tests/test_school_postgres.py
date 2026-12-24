@@ -1204,6 +1204,19 @@ def test_billing_and_receipt(workspace, tmp_path, monkeypatch):
     data=FeePaymentCreate(amount_paid=125.25,student_id=user.id,payment_method="cash",reference="TEST-1")
     payment=asyncio.run(create_payment(data,db,ctx))
     assert receipt(payment.id,db,ctx).path.read_bytes().startswith(b"%PDF")
+    from routes.finance_management import operations as ops
+    with pytest.raises(HTTPException, match="disabled"):
+        ops.ledger(db, ctx)
+    ops.configure(ops.Settings(school_id=b.id, providers=["Cash"], statements=True,
+                               export=True, debit="1010", credit="1200"), db, ctx)
+    export = ops.ledger(db, ctx).body.decode().splitlines()
+    assert len(export) == 3 and export[1].endswith("1010,125.25,") and export[2].endswith("1200,,125.25")
+    assert ops.safe(" =SUM(1)") == "' =SUM(1)"
+    check = ops.Statement(school_id=b.id, provider="Cash",
+        rows=f"reference,amount,currency\nTEST-1,125.25,{b.currency}\nunknown,50.00,{b.currency}")
+    assert [r["status"] for r in ops.compare(check, db, ctx)] == ["matched", "missing"]
+    check.rows += f"\ntest-1,125.25,{b.currency}"
+    assert ops.compare(check, db, ctx)[0]["status"] == "duplicate"
     with pytest.raises(HTTPException,match="already"):
         asyncio.run(create_payment(data,db,ctx))
     snapshot=fees(db,ctx)
@@ -1337,7 +1350,7 @@ def test_family_access_and_adaptive_practice(workspace, monkeypatch):
     assert families.announce(notice,db,ctx)["recipients"]==1
     from routes.notification import _visible_notifications
     assert not _visible_notifications(db,user,ctx).filter_by(event="school.announcement").count()
-    assert my_portal(db,family)["notices"][0]["message"]==notice.message
+    assert any(n["message"] == notice.message for n in my_portal(db,family)["notices"])
     assert not my_portal(db,learner).get("notices")
     course=dict(class_id=room.id,subject_id=subject.id)
     lesson=lms.create_lesson(lms.LessonCreate(**course,title="Fractions",body="The denominator counts equal parts."),db,ctx)
@@ -1433,6 +1446,43 @@ def exercise_invoice_access(workspace, ctx, student, family, learner):
         return PdfReader(BytesIO(response.body)).pages[0].extract_text()
     body = contents(result)
     assert all(v in body for v in (inv.invoice_number,"ZAR 100.00","Class & books","Accounts office","Payment instructions"))
+    from routes.finance_management import operations as ops
+    from datetime import datetime
+    from database.multi_tenant_school_management.models import Notification
+    from fastapi import Response
+    inv.due_date = date.today()
+    db.commit()
+    assert not ops.settings(db, b.id).sandbox
+    cfg = ops.Settings(school_id=b.id, providers=["Demo"], sandbox=True, automatic=True,
+                       offsets=[0], hour=0, export=True, debit="Cash", credit="Receivable")
+    saved_ops = ops.configure(cfg, db, ctx)
+    with pytest.raises(HTTPException, match="Reload"):
+        ops.configure(cfg, db, ctx)
+    assert not ops.settings(db, a.id).sandbox
+    attempt = ops.Checkout(school_id=b.id, student=student.id, invoice=inv.id, version=saved_ops.version,
+                           provider="Demo", amount="100.00", currency="ZAR", scenario="approved", request=uuid4())
+    with pytest.raises(HTTPException, match="Family"):
+        ops.checkout(attempt, db, learner)
+    with pytest.raises(HTTPException, match="Balance"):
+        ops.checkout(attempt.model_copy(update={"currency":"USD"}), db, family)
+    first = ops.checkout(attempt, db, family)
+    assert first["status"] == "matched" and ops.checkout(attempt, db, family) == first
+    attempt.scenario = "mismatch"
+    with pytest.raises(HTTPException, match="already used"):
+        ops.checkout(attempt, db, family)
+    attempt.request = uuid4()
+    assert ops.checkout(attempt, db, family)["status"] == "exception"
+    saved_ops.automatic = False
+    attempt.version = ops.configure(saved_ops, db, ctx).version
+    attempt.request, attempt.scenario = uuid4(), "approved"
+    pending = ops.checkout(attempt, db, family)
+    assert pending["status"] == "pending"
+    assert ops.review(pending["id"], ops.Change(school_id=b.id), db, ctx)["status"] == "matched"
+    assert len(ops.dashboard(Response(), None, db, ctx)["transactions"]) == 3
+    assert inv.balance == 100 and b"TEST-" not in ops.ledger(db, ctx).body
+    for _ in range(2):
+        ops.remind(db, b.id, datetime.now())
+    assert db.query(Notification).filter_by(school_id=b.id, user_id=family.user_id, event="fee_reminder").count() == 1
     saved.from_date = date.max
     saved = pdf.configure(saved, db, ctx)
     assert listed() is None

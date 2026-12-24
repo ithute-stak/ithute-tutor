@@ -1,4 +1,5 @@
 "use client"
+import {Sandbox,type Offer} from "./payment-operations"
 
 import { FamilyLeave } from "@/components/learner-leave"
 import {DatedSchedule} from "./dated-schedule"
@@ -20,7 +21,7 @@ import api from "@/lib/axios-setup"
 
 type Profile={student_id:string,name:string,admission_number:string,grade:string,classroom:string,year:string,start:string}
 type Statement={
-  invoices:{pdf_id?:string|null,number:string,year:string,description:string,due:string,billed:string,paid:string,balance:string,status:string}[]
+  invoices:{checkout?:Offer|null,pdf_id?:string|null,number:string,year:string,description:string,due:string,billed:string,paid:string,balance:string,status:string}[]
   payments:{number:string,date:string,amount:string}[]
   balance:string
 }
@@ -57,9 +58,10 @@ function StatementView({child}:{child:Active}){
           <strong>{i.number} · {i.description||"School fees"}</strong>
           <p className={muted}>{i.year} · Due {date(i.due)} · {i.status}</p>
           <div className="mt-3 grid gap-2 text-sm sm:grid-cols-3">
-            {([["Billed",i.billed],["Paid",i.paid],["Balance",i.balance]]).map(([key,value])=><p key={key}>{key} <b>{money(currency,value)}</b></p>)}
+            {([["Billed",i.billed],["Paid",i.paid],["Balance",i.balance]]).map(([key,value])=><p key={key}>{key} <b>{money(i.checkout?.currency??currency,value)}</b></p>)}
           </div>
           {i.pdf_id&&<div className="mt-3"><SchoolDownload url={"/portal/family/"+child.student_id+"/invoices/"+i.pdf_id+".pdf"} filename={"fee-invoice-"+i.pdf_id} label="Invoice PDF"/></div>}
+          {i.pdf_id&&i.checkout&&<Sandbox key={i.pdf_id+i.checkout.version+i.balance} student={child.student_id} invoice={i.pdf_id} offer={i.checkout} amount={i.balance}/>}
         </article>)}
       </> },
       { label: "Payments received", icon: "list", content: <>
