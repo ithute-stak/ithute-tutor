@@ -8,7 +8,7 @@ import {SharedRecord} from "./school-records"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 import Link from "next/link"
-import {ArrowUpRight,RefreshCw} from "lucide-react"
+import {Cover,Shortcuts} from "./dashboard-home"
 import api from "@/lib/axios-setup"
 import type {StudyPlan} from "@/api/tutor"
 import {Notices,Plans,type Notice} from "./family-hub"
@@ -47,13 +47,8 @@ function Overview({data}:{data:Student}){
       {remaining[0]?.due_at&&<Link href="/dashboard?learn=assignments" className="block border-t pt-3 font-medium hover:underline">
         Next deadline · {remaining[0].title} · {new Date(remaining[0].due_at).toLocaleString()}</Link>}
     </section>
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {sections.slice(1).filter(([key])=>data.learning||!learningTabs.includes(key)).map(([key,label,Icon])=>
-        <Link key={key} href={"/dashboard?learn="+key} className={panel+" hover:border-primary"}>
-          <div className="flex items-center justify-between"><span className="rounded-xl bg-secondary p-3 text-primary"><Icon size={22}/></span><ArrowUpRight size={18}/></div>
-          <div><h3 className="font-semibold">{label}</h3><p className={muted}>{summaries[key]}</p></div>
-        </Link>)}
-    </div>
+    <Shortcuts items={sections.slice(1).filter(([key])=>data.learning||!learningTabs.includes(key))}
+      prefix="/dashboard?learn=" summary={summaries}/>
   </>
 }
 
@@ -110,7 +105,7 @@ function ReservedPlace({data}:{data:Reserved}){
   </section>
 }
 
-export function StudentPortal({id,school}:{id:string,school:string}){
+export function StudentPortal({id}:{id:string,school:string}){
   const [tab,title]=useSection()
   const [data,update]=useState<Student|Reserved>()
   const [error,fail]=useState("")
@@ -124,11 +119,7 @@ export function StudentPortal({id,school}:{id:string,school:string}){
     return ()=>controller.abort()
   },[id,revision])
   return <main className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
-    {tab!=="community"&&<header className="ithute-cover flex flex-wrap items-center justify-between gap-4 rounded-2xl p-6 text-white">
-      <div><p className="text-xs font-semibold uppercase tracking-widest text-ithute-mint">Student portal</p>
-        <h1 className="mt-1 text-2xl font-bold">{school}</h1></div>
-      <button className="flex items-center gap-2 rounded-xl border border-white/40 px-4 py-2 text-sm" onClick={refresh}><RefreshCw size={16}/>Refresh</button>
-    </header>}
+    {tab!=="community"&&<Cover title="Student portal" refresh={refresh}/>}
     {tab!=="home"&&data&&!("status" in data)&&<h2 className="text-xl font-bold">{title}</h2>}
     {error?<p role="alert">{error} Refresh or contact your school office.</p>:!data?<p role="status">Loading your school records…</p>:
       tab==="courses"?<MyCourses key={id+revision} school={id}/>:"status" in data?<ReservedPlace data={data}/>:<Contents key={tab==="practice"?revision:0} id={id} tab={tab} data={data} refresh={refresh}/>}

@@ -13,6 +13,7 @@ import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 import { ReportDesign } from "@/components/report-review"
 import {SchoolRecords} from "@/components/school-records"
 import {Rollout} from "@/components/rollout"
+import {DashboardStudio} from "@/components/dashboard-studio"
 import {LeaveSettings} from "@/components/learner-leave"
 import {Programmes} from "@/components/programmes"
 import { SchoolRules } from "@/components/school-rules"
@@ -61,7 +62,7 @@ function Workspace({id,name,manage,finance,records}:{records:boolean,id:string,n
         return ()=>window.removeEventListener("hashchange",sync)
     },[])
     const sections=[...(manage?[["overview","Overview"]]:[]),["calendar","Calendar"],
-        ...(manage?[["rules","School rules"],["reports","Report cards"],["programmes","Programmes"],["leave","Attendance & leave"]]:[]),...(records?[["records","School records"],["rollout","Rollout review"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
+        ...(manage?[["rules","School rules"],["reports","Report cards"],["programmes","Programmes"],["leave","Attendance & leave"]]:[]),...(records?[["dashboards","Dashboards"],["records","School records"],["rollout","Rollout review"]]:[]),...(finance?[["fees","Fees & billing"]]:[])]
     const active=sections.some(([key])=>key===hash)?hash:sections[0][0]
     return <main className="mx-auto w-full max-w-7xl space-y-5 p-3 sm:p-6">
         <header className="ithute-cover rounded-2xl p-5 sm:p-7 text-white">
@@ -89,6 +90,7 @@ function Workspace({id,name,manage,finance,records}:{records:boolean,id:string,n
         {manage&&active==="programmes"&&<Programmes school={id}/> }
         {records&&active==="records"&&<SchoolRecords school={id}/>}
         {records&&active==="rollout"&&<Rollout key={id} school={id}/>}
+        {records&&active==="dashboards"&&<DashboardStudio key={id} school={id}/>}
         {active==="fees" && <FeeSettings school={id}/>}
     </main>
 }
