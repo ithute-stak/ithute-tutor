@@ -830,3 +830,29 @@ checkouts. Wardens have no access to allocations or manual posting.
   in Finance. Retrying never overwrites a payment or duplicates a linked invoice.
 - Export the current bed register or filtered rent report as CSV. These files
   contain learner information and should be stored securely.
+
+## Phase 14 · School rollout review
+
+In **School Configurations → Rollout review**, a school administrator selects
+reports and writes the school's checklist. No reports are selected by default.
+Save a new plan to restart review or clear the selection to defer all reports.
+Platform administrators must also select a school. The last ten decisions are
+shown from the existing school audit log. No schema change is needed.
+
+- Enrolment compares current active placements with distinct learner IDs.
+- Finance compares invoice balances and amounts paid against payment allocations
+  for the same school and learner. Totals cover all years. Verify historical
+  currency consistency before using the school currency for reporting.
+- Boarding checks unresolved rent errors, linked charge amounts and reservation
+  records for occupied beds.
+
+Review the source registers for exceptions. Refresh after corrections. For a
+pilot, include role and cross-school tests, mobile accessibility, training,
+backup restoration and rollback practice in the checklist. Keep evidence outside
+the review and enter a reference without personal information. Approval covers
+only the displayed aggregate snapshot. A change in totals prompts review again.
+Changes that preserve those totals require separate source-record checks.
+
+Approval is an administrative record. It does not switch on modules, migrate
+learners, execute recovery, send notifications or change balances. Arrange the
+school owner's acceptance and a separate release before enabling any module.
