@@ -670,3 +670,22 @@ separately. All four start disabled. No existing school is opted in.
   outside Tutor. Only the confirmation and guest names are stored with the booking.
   The reservation count includes graduates. Cancel a booking to release its seats.
   Closing registration keeps the roster and does not alter graduation outcomes.
+
+## Phase 13 — Hostels, beds and rent estimates
+
+- Apply `tutor20270128_boarding` and refresh runtime grants before starting the
+  updated API. Verify forced row-level security on all four boarding tables.
+  Boarding starts disabled for every school.
+- In Operations → Hostels and rent, school administrators can enable boarding,
+  choose the term rate and proration rule, and configure rooms, bed labels,
+  maintenance holds, assigned wardens and room rate overrides. Bursars have
+  read-only access. Wardens manage stays only in their assigned rooms.
+- Reserve within an open term. The departure date is exclusive and may be the
+  day after the term ends. Check-in and checkout use the school's local date.
+  Checkout releases the remaining nights.
+- Reservations retain the agreed rate, school currency, term length and rule.
+  Full-term rent applies to any positive stay. Per-night estimates multiply
+  term rent by occupied nights divided by total term nights, rounded half up
+  to two decimal places. Until check-in or checkout, planned dates supply the
+  corresponding estimate. Cancelled and same-day stays show zero. Overstays
+  require review. Estimates do not create invoices or change balances.
