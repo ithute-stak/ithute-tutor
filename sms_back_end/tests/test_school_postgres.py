@@ -3013,3 +3013,108 @@ def test_programme_registration(workspace):
         assert not second.execute(text("SELECT count(*) FROM subject_registrations")).scalar()
         for table in ("course_bills","course_requests","course_awards"):
             assert second.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+
+
+def test_learner_leave(workspace, monkeypatch):
+    from datetime import date
+    from database.multi_tenant_school_management.models import (
+        Grade, Subject, Class, SchoolClass, SchoolGradeSubject, Student, StudentEnrollment,
+        Person, ParentStudent,
+    )
+    from utils.school_context import SchoolContext
+    db,user,(a,b),_=workspace
+    ctx=select_school(db,user,b)
+    student=User(username="Learner",role="student",email=f"{uuid4()}@example.org",school_id=b.id)
+    parent=User(username="Family",role="parent",email=f"{uuid4()}@example.org",auth_user_id=uuid4())
+    grade=Grade(name=uuid4().hex)
+    subject=Subject(name=uuid4().hex)
+    db.add_all([student,parent,grade,subject])
+    db.flush()
+    room=Class(name="A",grade_id=grade.id)
+    other=Class(name="B",grade_id=grade.id)
+    db.add_all([room,other,SchoolMembership(school_id=b.id,user_id=student.id,role="student")])
+    db.flush()
+    db.add_all([Person(id=student.id,first_name="Test",last_name="Child",gender="female",
+                       date_of_birth=date(2014,1,1),nationality="Mosotho"),
+                Student(id=student.id,class_id=room.id,admission_number=uuid4().hex),
+                SchoolClass(school_id=b.id,class_id=room.id,capacity=25),
+                SchoolClass(school_id=b.id,class_id=other.id,capacity=25),
+                SchoolGradeSubject(school_id=b.id,grade_id=grade.id,subject_id=subject.id,
+                                   daily_credit_hours=1,weekly_credit_hours=5)])
+    db.flush()
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear
+    year = AcademicYear(school_id=b.id, name="Year", start_date=date(2027,1,1), end_date=date(2027,12,31))
+    from database.multi_tenant_school_management.models import Parent
+    from database.multi_tenant_school_management.models.academic_core import AcademicTerm
+    from routes import learner_leave as leave, register
+    from routes.academic_core import get_configuration, save_configuration
+    from utils.school_policy import Holiday
+    from database.session import bind_school
+    db.add_all([year,Parent(id=parent.id)])
+    db.flush()
+    link=ParentStudent(school_id=b.id,parent_id=parent.id,student_id=student.id)
+    db.add_all([link,AcademicTerm(school_id=b.id,academic_year_id=year.id,name="First",
+                start_date=year.start_date,end_date=year.end_date),
+                StudentEnrollment(student_id=student.id,school_id=b.id,class_id=room.id,
+                                  academic_year_id=year.id,start_date=year.start_date)])
+    db.commit()
+    guardian=SchoolContext(b.id,"parent",parent.id)
+    child=SchoolContext(b.id,"student",student.id)
+    first,holiday,last,today=[date(2027,1,i) for i in range(4,8)]
+    for mod in (leave,register):
+        monkeypatch.setattr(mod,"school_today",lambda *_:today)
+    policy=get_configuration(db,ctx)
+    policy.rules.attendance_days=[1,2,3,4,5]
+    policy.rules.holidays=[Holiday(name="Break",start=holiday,end=holiday)]
+    save_configuration(policy,db,ctx)
+    p=leave.Request(school_id=b.id,student=student.id,category="Trip",starts=first,ends=last)
+    with pytest.raises(HTTPException,match="disabled"):
+        leave.request(p,db,guardian)
+    cfg=leave.configure(leave.Rules(school_id=b.id,revision=0,guardians=True,categories=["Trip"],maximum=2),db,ctx)
+    with pytest.raises(HTTPException,match="disabled"):
+        leave.request(p,db,child)
+    register.mark(room.id,register.Roll(day=first,marks={student.id:"absent"}),db,ctx)
+    action=leave.Action(school_id=b.id,**leave.request(p,db,guardian))
+    assert leave.review(db,ctx)[0]["days"]==[first,last]
+    with pytest.raises(HTTPException,match="already"):
+        leave.request(p,db,guardian)
+    with pytest.raises(HTTPException):
+        leave.decide("approve",action,db,guardian)
+    leave.decide("approve",action,db,ctx)
+    assert leave.monthly(room.id,first,db,ctx)[0]["excused"]==2
+    cfg.locked_through=first
+    cfg=leave.configure(cfg,db,ctx)
+    with pytest.raises(HTTPException,match="locked"):
+        leave.decide("cancel",action,db,ctx)
+    cfg.locked_through=None
+    leave.configure(cfg,db,ctx)
+    leave.decide("cancel",action,db,ctx)
+    totals=leave.monthly(room.id,first,db,ctx)[0]
+    assert totals["absent"]==1 and totals["excused"]==0
+    future=date(2027,1,8)
+    p.starts=p.ends=future
+    action=leave.Action(school_id=b.id,**leave.request(p,db,guardian))
+    leave.decide("approve",action,db,ctx)
+    row=register.roster(room.id,future,db,ctx)[0]
+    assert row["on_leave"] and row["status"] is None and "reason" not in row
+    today=future
+    with pytest.raises(HTTPException,match="excused"):
+        register.mark(room.id,register.Roll(day=future,marks={student.id:"present"}),db,ctx)
+    register.mark(room.id,register.Roll(day=future,marks={student.id:"excused"}),db,ctx)
+    leave.decide("cancel",action,db,ctx)
+    assert register.roster(room.id,future,db,ctx)[0]["status"] is None
+    cfg=leave.settings(db,ctx)
+    cfg.learners=True
+    leave.configure(cfg,db,ctx)
+    action=leave.Action(school_id=b.id,**leave.request(p,db,child))
+    with pytest.raises(HTTPException):
+        leave.decide("withdraw",action,db,guardian)
+    leave.decide("withdraw",action,db,child)
+    assert leave.mine(student.id,db,child)["requests"][0]["status"]=="withdrawn"
+    db.delete(link)
+    db.commit()
+    with pytest.raises(HTTPException,match="linked"):
+        leave.mine(student.id,db,guardian)
+    with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
+        bind_school(separate,a.id)
+        assert separate.scalar(text("SELECT count(*) FROM learner_leave"))==0

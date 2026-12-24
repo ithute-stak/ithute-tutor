@@ -75,6 +75,8 @@ def enrolments(db, context, room, day):
 
 @router.get("/{room}")
 def roster(room: UUID, day: date, db: Session = Depends(get_db), context: SchoolContext = Depends(readers)):
+    from routes.learner_leave import approved
+    leave=approved(db,context.school_id,day)
     rows = enrolments(db, context, room, day).add_columns(Person, Student, StudentAttendance.status).join(
         Person, Person.id == StudentEnrollment.student_id
     ).join(Student, Student.id == Person.id).outerjoin(StudentAttendance, (
@@ -82,7 +84,7 @@ def roster(room: UUID, day: date, db: Session = Depends(get_db), context: School
         & (StudentAttendance.attendance_date == day) & (StudentAttendance.classroom_id == room)
     )).order_by(Person.last_name, Person.first_name)
     return [dict(id=s.id, enrollment=e.id, name=f"{p.first_name} {p.last_name}", current=e.is_current,
-                 number=s.admission_number, status=status) for e, p, s, status in rows]
+                 number=s.admission_number, status=status, on_leave=s.id in leave) for e, p, s, status in rows]
 
 
 class Move(BaseModel):
@@ -126,7 +128,13 @@ class Roll(BaseModel):
 
 @router.post("/{room}/attendance")
 def mark(room: UUID, payload: Roll, db: Session = Depends(get_db), context: SchoolContext = Depends(readers)):
+    from routes import learner_leave as leave
     sid, day = context.school_id, payload.day
+    leave.lock_admins(db,sid)
+    leave.unlocked(leave.config(db,sid),day)
+    requests=leave.approved(db,sid,day)
+    if any(k in requests and v!="excused" for k,v in payload.marks.items()):
+        raise HTTPException(409,"Approved leave must be recorded as excused. Reload the register.")
     rows = enrolments(db, context, room, day).filter(
         StudentEnrollment.is_current.is_(True), StudentEnrollment.student_id.in_(payload.marks)
     ).order_by(StudentEnrollment.id).with_for_update().all()
@@ -140,8 +148,11 @@ def mark(room: UUID, payload: Roll, db: Session = Depends(get_db), context: Scho
     check_attendance(db, sid, day)
     term, year = open_period(db, sid, day)
     for student, status in payload.marks.items():
-        db.add(StudentAttendance(school_id=sid, classroom_id=room, student_id=student,
-                                 attendance_date=day, status=status, academic_year_id=year.id, term_id=term.id))
+        entry=StudentAttendance(school_id=sid, classroom_id=room, student_id=student,
+                                 attendance_date=day, status=status, academic_year_id=year.id, term_id=term.id)
+        db.add(entry)
+        if student in requests:
+            leave.link(db,sid,requests[student],entry)
     record(db, sid, context.user_id, "attendance.record", dict(room=str(room), day=str(day), count=len(rows)))
     try:
         db.commit()

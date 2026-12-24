@@ -1,5 +1,7 @@
 "use client"
 
+import { LeaveBoard, MonthlyReport } from "@/components/learner-leave"
+
 import { TaskViews } from "@/components/task-views"
 import { useEffect, useState, type FormEvent } from "react"
 import Link from "next/link"
@@ -13,7 +15,7 @@ import api from "@/lib/axios-setup"
 type Item = {id:string;name:string}
 type Room = Item & {grade:string;link:string;capacity:number}
 type Options = {rooms:Room[];year:string|null;teachers:Item[];subjects:(Item & {grade:string})[]}
-type Row = Item & {current:boolean;enrollment:string;number:string;status:string|null}
+type Row = Item & {on_leave?:boolean;current:boolean;enrollment:string;number:string;status:string|null}
 const base = "/api/workspace/register"
 const selectStyle = "max-w-full rounded-md border bg-background px-3 py-2 text-sm"
 
@@ -31,6 +33,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
   const [error,setError] = useState("")
   const [revision,refresh] = useState(0)
   const room = data?.rooms.find(r=>r.id===roomId)
+  const review = ["school_admin","principal","vice_principal"].includes(role)
   const manager = !["teacher","class_teacher"].includes(role)
   const headers = {"X-School-ID":id}
 
@@ -86,7 +89,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
             <div className="divide-y rounded-xl border">
               {list.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
                 <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
-                {(row.status||!row.current) ? <span className="capitalize">{row.status||"Historical · unmarked"}</span> :
+                {row.on_leave&&!row.status?<span>Approved leave · Excused</span>:(row.status||!row.current) ? <span className="capitalize">{row.status||"Historical · unmarked"}</span> :
                   <select aria-label={"Attendance for "+row.name} className={selectStyle} value={marks[row.id]||""}
                     onChange={e=>setMarks({...marks,[row.id]:e.target.value})}>
                     <option value="">Unmarked</option>{["present","absent","late","excused"].map(s=><option key={s}>{s}</option>)}</select>}
@@ -94,9 +97,13 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
             </div>}
           {!!pending.length && <div className="flex flex-wrap gap-3">
             <Button variant="outline" onClick={()=>setMarks(Object.fromEntries(pending.map(r=>[r.id,marks[r.id]||"present"])))}>Mark remaining present</Button>
-            <Button disabled={pending.some(r=>!marks[r.id])} onClick={()=>save(base+"/"+roomId+"/attendance",{day,marks})}>Save attendance</Button>
+            <Button disabled={pending.some(r=>!r.on_leave&&!marks[r.id])} onClick={()=>save(base+"/"+roomId+"/attendance",{day,marks:Object.fromEntries(pending.map(r=>[r.id,r.on_leave?"excused":marks[r.id]]))})}>Save attendance</Button>
           </div>}
         </> },
+        { label: "Leave requests", icon: "review", available: review, dialog: true, content:
+          <LeaveBoard school={id} changed={()=>{clear();refresh(n=>n+1)}}/> },
+        { label: "Monthly report", icon: "calendar", available: review && !!day, dialog: true, content:
+          <MonthlyReport key={room.id+day+revision} school={id} room={room.id} month={day.slice(0,7)}/> },
         { label: "Move learners", icon: "people", dialog: true, busy, feedback: error, available: Boolean(manager && day===today && data.rooms.length>1 && pending.length), content: <>
           <div className="divide-y rounded-xl border">
           {pending.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">

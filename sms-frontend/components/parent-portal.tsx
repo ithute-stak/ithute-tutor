@@ -1,4 +1,6 @@
 "use client"
+
+import { FamilyLeave } from "@/components/learner-leave"
 import {DatedSchedule} from "./dated-schedule"
 
 import {SharedRecord} from "./school-records"
@@ -70,6 +72,7 @@ function StatementView({child}:{child:Active}){
 export type AcademicRecords=Pick<Active,"student_id"|"attendance"|"attendance_days"|"results"|"reports"|"schedule">
 export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:string,learner?:string}){
   if(tab==="attendance")return <>
+    <FamilyLeave student={child.student_id}/>
     <div className="my-4 flex flex-wrap gap-3">{Object.entries(child.attendance).map(([key,n])=><span className="rounded-lg bg-secondary px-3 py-2 capitalize" key={key}>{key} · {n}</span>)}</div>
     {!child.attendance_days.length&&<p className={muted}>No attendance recorded yet.</p>}
     {child.attendance_days.map(d=><div key={d.date} className={row}>{date(d.date)}<strong className="capitalize">{d.status}</strong></div>)}

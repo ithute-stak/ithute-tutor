@@ -13,7 +13,7 @@ export type Course={id:string,class_id:string,subject_id:string,academic_year_id
 export type Scope={id:string,course:Course,today:string}
 import {field,muted,panel,config,useList,Load} from "./portal-controls"
 
-type Learner={id:string,name:string,number:string,current:boolean,status?:string}
+type Learner={on_leave?:boolean,id:string,name:string,number:string,current:boolean,status?:string}
 function Roll({id,course,day}:{id:string,course:Course,day:string}){
   const base="/api/workspace/register/"+course.class_id
   const {rows,error,reload}=useList<Learner>(id,base+"?day="+day)
@@ -25,7 +25,7 @@ function Roll({id,course,day}:{id:string,course:Course,day:string}){
   async function save(){
     setBusy(true)
     try{
-      await api.post(base+"/attendance",{day,marks},config(id))
+      await api.post(base+"/attendance",{day,marks:Object.fromEntries(open.map(r=>[r.id,r.on_leave?"excused":marks[r.id]]))},config(id))
       notify("Attendance recorded.")
       edit({});reload()
     }catch(e){notify(failure(e))}
@@ -36,13 +36,13 @@ function Roll({id,course,day}:{id:string,course:Course,day:string}){
       {!!open.length&&<Button variant="outline" onClick={()=>edit({...Object.fromEntries(open.map(r=>[r.id,"present"])),...marks})}>Mark remaining present</Button>}</div>
     {rows.map(r=><div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
       <div><b>{r.name}</b><p className={muted}>{r.number}</p></div>
-      {r.status||!r.current?<span className="capitalize">{r.status||"Former learner"}</span>:
+      {r.on_leave&&!r.status?<span>Approved leave · Excused</span>:r.status||!r.current?<span className="capitalize">{r.status||"Former learner"}</span>:
       <select aria-label={"Attendance for "+r.name} className={field+" max-w-40"} value={marks[r.id]??""} onChange={e=>edit({...marks,[r.id]:e.target.value})}>
         <option disabled value="">Select status</option>
         {["present","absent","late","excused"].map(s=><option key={s} value={s}>{s}</option>)}
       </select>}
     </div>)}
-    {!!open.length&&<Button onClick={save} disabled={open.some(r=>!marks[r.id])}>Save attendance</Button>}
+    {!!open.length&&<Button onClick={save} disabled={open.some(r=>!r.on_leave&&!marks[r.id])}>Save attendance</Button>}
     {message&&<p role="status">{message}</p>}
   </fieldset></FormDialog>
 }
