@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from dateutil.relativedelta import relativedelta
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 from database.multi_tenant_school_management.models import (
     Class, FeeInvoice, FeePayment, FeePaymentAllocation, FeePlan, School,
@@ -54,7 +54,9 @@ def issue(db, student_id, config, grade_id):
     if end < start:
         raise HTTPException(422, "Invalid fee dates")
     if db.query(FeeInvoice).filter_by(school_id=config.school_id, student_id=student_id).filter(
-        FeeInvoice.period_start <= end, FeeInvoice.period_end >= start
+        FeeInvoice.period_start <= end, FeeInvoice.period_end >= start,
+        text("""NOT EXISTS (SELECT 1 FROM boarding_stays s
+            WHERE s.school_id=fee_invoices.school_id AND s.rent_invoice=fee_invoices.id)""")
     ).first():
         return 0
     quarters = [money(v) for v in (plan.first_quarter, plan.second_quarter, plan.third_quarter, plan.fourth_quarter)]

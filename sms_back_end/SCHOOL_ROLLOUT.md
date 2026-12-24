@@ -678,7 +678,7 @@ separately. All four start disabled. No existing school is opted in.
   Boarding starts disabled for every school.
 - In Operations → Hostels and rent, school administrators can enable boarding,
   choose the term rate and proration rule, and configure rooms, bed labels,
-  maintenance holds, assigned wardens and room rate overrides. Bursars have
+  maintenance holds, assigned wardens and room rate overrides. Bursars start with
   read-only access. Wardens manage stays only in their assigned rooms.
 - Reserve within an open term. The departure date is exclusive and may be the
   day after the term ends. Check-in and checkout use the school's local date.
@@ -804,3 +804,29 @@ independent objects. Never put credentials in the web bundle or school policy.
 Before enabling for students, exercise two consenting test accounts over the
 school relay, including revocation, device permissions and hang-up. Verify a
 generic notification on a subscribed physical device and subsequent unsubscribe.
+
+## Phase 13 · Rent invoices and reports
+
+Apply `tutor20270201_rent` before updating the API. It adds a unique invoice
+owner index and a school and learner scoped foreign key. Schedule the index
+build during low activity. Existing stays remain unbilled. Downgrade refuses
+to discard existing rent links or exceptions.
+
+Open **Operations → Hostels and rent → Boarding settings**. Each school starts
+with estimates only. Select manual approval or automatic invoicing at checkout.
+Choose the number of days to pay from the issue date. Bursar access and posting
+are separate permissions. Automatic billing also runs for authorised warden
+checkouts. Wardens have no access to allocations or manual posting.
+
+- Billing uses the reserved rate and actual nights. The checkout date is excluded.
+  No invoices are issued for cancelled, same-day or zero-rent stays. An existing
+  full-term charge blocks further rent for that learner and term. A full-term
+  charge is also blocked if a partial stay has already been invoiced.
+- Changing mode never runs a backfill. Review earlier stays against existing
+  charges before manual approval. Overstays need explicit approval. Check the
+  school currency, open term and current enrolment before retrying exceptions.
+- Review **Rent after checkout** against Finance. Totals include only matched
+  invoices in the selected view, grouped by currency. Resolve discrepancies
+  in Finance. Retrying never overwrites a payment or duplicates a linked invoice.
+- Export the current bed register or filtered rent report as CSV. These files
+  contain learner information and should be stored securely.

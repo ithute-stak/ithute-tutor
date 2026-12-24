@@ -172,7 +172,9 @@ def account_rows(db, sid, year, selection=None):
             FeeInvoice.period_start<=year.end_date, FeeInvoice.period_end>=year.start_date
             ).order_by(FeeInvoice.due_date,FeeInvoice.id):
         invoices[inv.student_id].append(inv)
-    courses = set(db.scalars(text("SELECT invoice FROM course_bills WHERE school_id=:sid"),dict(sid=sid)))
+    extras = set(db.scalars(text("""SELECT invoice FROM course_bills WHERE school_id=:sid
+        UNION ALL SELECT rent_invoice FROM boarding_stays WHERE school_id=:sid AND rent_invoice IS NOT NULL"""),
+        dict(sid=sid)))
     rooms = {r.class_id for r in db.query(SchoolClass).filter_by(school_id=sid)}
     rows = []
     for e,person,student,room,grade in roster:
@@ -195,7 +197,7 @@ def account_rows(db, sid, year, selection=None):
             issue = "Inactive placement"
         elif not grade or e.class_id not in rooms:
             issue = "Missing school class"
-        elif any(i.id not in courses for i in bills):
+        elif any(i.id not in extras for i in bills):
             issue = "Existing invoice in period"
         elif not summary:
             issue = "No assigned plan"

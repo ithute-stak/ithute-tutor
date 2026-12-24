@@ -88,3 +88,96 @@ def test_boarding_lifecycle(workspace,monkeypatch):
     board.change(second["id"],board.Action(school_id=b.id,action="cancel"),db,ctx)
     assert db.scalar(text("SELECT count(*) FROM boarding_nights WHERE school_id=:sid"),dict(sid=b.id))==3
     assert not db.query(FeeInvoice).filter_by(school_id=b.id).count()
+
+
+@pytest.mark.parametrize("mode,nights", [("checkout", 3), ("checkout", 9), ("manual", 3), ("checkout", 0)])
+def test_rent(workspace, monkeypatch, mode, nights):
+    db, user, (a, b), _ = workspace
+    ctx = select_school(db, user, b)
+    today = date(2027, 1, 1)
+    monkeypatch.setattr(board, "school_today", lambda *_: today)
+    cmd, ids, room, rules = setup_stays(db, ctx, today)
+    rules = board.configure(rules.model_copy(update=dict(billing=mode, due_days=5, allow_bursar=True)), db, ctx)
+    cmd.policy_revision = rules.revision
+    key = board.reserve(cmd, db, ctx)["id"]
+    board.change(key, board.Action(school_id=b.id, action="check_in"), db, ctx)
+    today += timedelta(days=nights)
+    board.change(key, board.Action(school_id=b.id, action="check_out"), db, ctx)
+    def report():
+        return board.dashboard(Response(), db, ctx)["stays"][0]["rent"]
+    rows = db.query(FeeInvoice).filter_by(school_id=b.id)
+    assert rows.count() == int(mode == "checkout" and nights == 3)
+    if not nights:
+        assert report()["amount"] == "0.00"
+        return
+    approval = board.Approval(school_id=b.id, revision=rules.revision, amount=100*nights//3, currency=cmd.currency)
+    with pytest.raises(HTTPException, match="disabled"):
+        board.post_rent(key, approval, db, SchoolContext(b.id, "bursar", user.id))
+    with pytest.raises(HTTPException, match="School changed"):
+        board.post_rent(key, approval.model_copy(update=dict(school_id=a.id)), db, ctx)
+    if nights > 7:
+        assert "Overstay" in report()["issue"]
+        assert board.post_rent(key, approval, db, ctx)["error"]
+        approval.approve_overstay = True
+    result = board.post_rent(key, approval, db, ctx)
+    assert result == board.post_rent(key, approval, db, ctx)
+    item = rows.one()
+    assert item.id == result["invoice"] and item.amount_due == approval.amount
+    assert item.due_date == today+timedelta(days=5) and not report()["issue"]
+    item.amount_paid = 20
+    item.balance -= 20
+    db.flush()
+    assert "mismatch" in report()["issue"]
+    payment = board.FeePayment(school_id=b.id, student_id=ids[0], amount_paid=20, payment_number=uuid4().hex[:15])
+    db.add(payment)
+    db.flush()
+    db.add(board.FeePaymentAllocation(payment_id=payment.id, invoice_id=item.id, amount_allocated=20))
+    db.flush()
+    assert not report()["issue"] and report()["paid"] == "20.00"
+
+
+def test_rent_retry_and_term_limit(workspace, monkeypatch):
+    db, user, (_, b), _ = workspace
+    ctx = select_school(db, user, b)
+    today = date(2027, 1, 1)
+    monkeypatch.setattr(board, "school_today", lambda *_: today)
+    cmd, _, _, rules = setup_stays(db, ctx, today)
+    rules = board.configure(rules.model_copy(update=dict(billing="checkout", proration="full_term",
+        allow_bursar=True, allow_bursar_post=True)), db, ctx)
+    cmd.policy_revision = rules.revision
+    def stay():
+        nonlocal today
+        cmd.arrival = today
+        key = board.reserve(cmd, db, ctx)["id"]
+        board.change(key, board.Action(school_id=b.id, action="check_in"), db, ctx)
+        today += timedelta(days=1)
+        board.change(key, board.Action(school_id=b.id, action="check_out"), db, ctx)
+        return key
+    with monkeypatch.context() as m:
+        def fail(*args, **kwargs):
+            raise board.IntegrityError("test", {}, None)
+        m.setattr(board, "fee_action", fail)
+        first = stay()
+    data = board.dashboard(Response(), db, ctx)
+    assert data["summary"]["available"] == 2 and data["stays"][0]["rent"]["issue"]
+    approval = board.Approval(school_id=b.id, revision=rules.revision, amount=1000, currency=cmd.currency)
+    assert board.post_rent(first, approval, db, SchoolContext(b.id, "bursar", user.id))["invoice"]
+    stay()
+    assert "already invoiced" in board.dashboard(Response(), db, ctx)["stays"][0]["rent"]["issue"]
+    assert db.query(FeeInvoice).filter_by(school_id=b.id).count() == 1
+
+    # Boarding must not consume the tuition invoice slot for the same year.
+    from database.multi_tenant_school_management.models import Grade, SchoolFeeConfiguration, FeePlan
+    from routes.finance_management.service.create_fee_payment import issue
+    grade = Grade(name=uuid4().hex)
+    config = SchoolFeeConfiguration(school_id=b.id, year_start=date(2027,1,1),
+        year_end=date(2027,12,31), fee_structure="QUARTERLY")
+    db.add_all([grade, config])
+    db.flush()
+    db.add(FeePlan(feeConfig_id=config.id, grade_id=grade.id, name="Tuition",
+        first_quarter=100, second_quarter=100, third_quarter=100, fourth_quarter=100))
+    db.commit()
+    db.refresh(config)
+    assert issue(db, cmd.student, config, grade.id) == 4
+    db.flush()
+    assert issue(db, cmd.student, config, grade.id) == 0

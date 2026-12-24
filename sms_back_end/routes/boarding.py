@@ -1,4 +1,4 @@
-"""Term accommodation and estimated rent. No ledger mutations."""
+"""Term accommodation and school-controlled rent invoicing."""
 import json
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
@@ -7,15 +7,16 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import Field, model_validator
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, text
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from database.session import get_db
 from database.multi_tenant_school_management.models import (
-    Person, School, SchoolMembership, Student, StudentEnrollment, User,
+    FeeInvoice, FeePayment, FeePaymentAllocation, Person, School, SchoolMembership, Student, StudentEnrollment, User,
 )
 from database.multi_tenant_school_management.models.academic_core import AcademicTerm, AcademicYear
+from routes.finance_management.batches import log as fee_action
 from routes.finance_management.planning import Fields, Label, Money
 from routes.workspace_access import lock_admins, record
 from utils.school_context import SchoolContext, require_school_roles
@@ -36,6 +37,9 @@ class Policy(Change):
     enabled: bool = False
     allow_wardens: bool = False
     allow_bursar: bool = False
+    allow_bursar_post: bool = False
+    billing: Literal["estimate", "manual", "checkout"] = "estimate"
+    due_days: int = Field(default=0, ge=0, le=365)
     proration: Literal["full_term", "per_night"] = "full_term"
     rent: Money = Decimal("0.00")
 
@@ -135,6 +139,7 @@ def estimate(snapshot, arrival, departure):
 @router.put("/policy")
 def configure(cmd: Policy, db: Session=Depends(get_db), ctx: SchoolContext=Depends(admin)):
     current = access(db,ctx,cmd)
+    check(not cmd.allow_bursar_post or cmd.allow_bursar, "Enable bursar access before granting posting rights.", 422)
     check(current.revision==cmd.revision, "Settings changed. Reload boarding.")
     if not cmd.enabled:
         check(not db.scalar(text("""SELECT 1 FROM boarding_stays WHERE school_id=:sid
@@ -215,10 +220,122 @@ def reserve(cmd: Reservation, db: Session=Depends(get_db), ctx: SchoolContext=De
     return dict(id=key,estimate=estimate(snapshot,cmd.arrival,cmd.departure),currency=code)
 
 
+class Approval(Change):
+    revision: int
+    amount: Money
+    currency: Label
+    approve_overstay: bool = False
+
+
+def can_post(ctx, rules):
+    return rules.enabled and rules.billing != "estimate" and (
+        ctx.is_platform_admin or ctx.role == "school_admin" or
+        (ctx.role == "bursar" and rules.allow_bursar and rules.allow_bursar_post))
+
+
+def charge(row):
+    return Decimal(estimate(row.terms, row.checked_in, row.checked_out)) if row.checked_out > row.checked_in else Decimal("0.00")
+
+
+def issue_rent(db, ctx, rules, key, approval=None):
+    sid = ctx.school_id
+    args = dict(sid=sid, key=key)
+    row = db.execute(text("SELECT * FROM boarding_stays WHERE school_id=:sid AND id=:key FOR UPDATE"), args).first()
+    check(row and row.status == "departed", "Select a completed stay.", 404)
+    if row.rent_invoice:
+        return dict(invoice=row.rent_invoice)
+    amount = charge(row)
+    if approval:
+        check((approval.amount, approval.currency) == (amount, row.terms["currency"]), "Review the current rent.")
+    if not amount:
+        return dict(invoice=None)
+
+    def defer(reason):
+        db.execute(text("UPDATE boarding_stays SET rent_error=:reason WHERE school_id=:sid AND id=:key"),
+                   dict(**args, reason=reason))
+        record(db, sid, ctx.user_id, "boarding.rent_exception", dict(id=str(key), reason=reason))
+        return dict(error=reason)
+
+    if row.checked_out > row.departure and not (approval and approval.approve_overstay):
+        return defer("Overstay requires approval of the actual stay.")
+    if db.get(School, sid).currency != row.terms["currency"]:
+        return defer("School currency differs from the reservation.")
+    term = terms(db, sid).filter(AcademicTerm.id == row.term).with_for_update(of=[AcademicTerm, AcademicYear]).first()
+    if not term:
+        return defer("Review the closed term or academic year.")
+    if not learners(db, sid).filter(StudentEnrollment.student_id == row.student,
+            StudentEnrollment.academic_year_id == term.academic_year_id).with_for_update(of=StudentEnrollment).first():
+        return defer("Review the learner’s enrolment for this year.")
+    if db.scalar(text("""SELECT 1 FROM boarding_stays
+            WHERE school_id=:sid AND student=:student AND term=:term AND rent_invoice IS NOT NULL
+            AND (:full_term OR terms->>'proration'='full_term') LIMIT 1"""),
+            dict(sid=sid, student=row.student, term=row.term, full_term=row.terms["proration"]=="full_term")):
+        return defer("Rent already invoiced for this term. Review in Finance.")
+    invoice = FeeInvoice(school_id=sid, student_id=row.student, academic_year=term.academic_year.name,
+        invoice_number="INV-"+uuid4().hex[:16], description=f"Boarding rent · {row.terms['term']} · {row.terms['hostel']}",
+        period_start=row.checked_in, period_end=row.checked_out-timedelta(days=1),
+        due_date=school_today(db, sid)+timedelta(days=rules.due_days), amount_due=amount,
+        amount_paid=0, balance=amount, status="unpaid")
+    try:
+        with db.begin_nested():
+            invoice.assignment_id = fee_action(db, ctx, "boarding", dict(stay=key,
+                summary=dict(currency=row.terms["currency"], amount=str(amount))), request=key)
+            db.add(invoice)
+            db.flush()
+            db.execute(text("""UPDATE boarding_stays SET rent_invoice=:invoice, rent_due=:amount, rent_error=NULL
+                WHERE school_id=:sid AND id=:key"""), dict(**args, invoice=invoice.id, amount=amount))
+    except (IntegrityError, DataError):
+        return defer("Invoice could not be saved. Review the charge before retrying.")
+    record(db, sid, ctx.user_id, "boarding.invoice", dict(id=str(key), invoice=str(invoice.id),
+           amount=str(amount), currency=row.terms["currency"], automatic=approval is None,
+           overstay=row.checked_out > row.departure))
+    return dict(invoice=invoice.id)
+
+
+@router.post("/stays/{key}/invoice")
+def post_rent(key: UUID, cmd: Approval, db: Session=Depends(get_db),
+              ctx: SchoolContext=Depends(require_school_roles("school_admin", "bursar"))):
+    rules = access(db, ctx, cmd)
+    check(can_post(ctx, rules), "Rent posting is disabled.", 403)
+    check(rules.revision == cmd.revision, "Settings changed. Review rent again.")
+    result = issue_rent(db, ctx, rules, key, cmd)
+    db.commit()
+    return result
+
+
+def ledger(db, sid):
+    linked = text("SELECT rent_invoice FROM boarding_stays WHERE school_id=:sid AND rent_invoice IS NOT NULL").bindparams(sid=sid)
+    invoices = {i.id:i for i in db.query(FeeInvoice).filter(FeeInvoice.school_id == sid, FeeInvoice.id.in_(linked))}
+    a = FeePaymentAllocation
+    payments = dict(db.query(a.invoice_id, func.sum(a.amount_allocated)).join(FeePayment, FeePayment.id == a.payment_id)
+        .join(FeeInvoice, FeeInvoice.id == a.invoice_id).filter(FeePayment.school_id == sid,
+        FeeInvoice.school_id == sid, FeePayment.student_id == FeeInvoice.student_id,
+        a.invoice_id.in_(linked)).group_by(a.invoice_id).all())
+    return invoices, payments
+
+
+def reconcile(row, invoices, payments):
+    amount = charge(row)
+    data = dict(amount=str(amount), issue=row.rent_error, posted=bool(row.rent_invoice))
+    if not row.rent_invoice:
+        if row.checked_out > row.departure and amount and not row.rent_error:
+            data["issue"] = "Review overstay."
+        return data
+    item = invoices.get(row.rent_invoice)
+    if not item or item.student_id != row.student:
+        return dict(data, issue="Review invoice link.")
+    paid = payments.get(item.id, Decimal("0.00"))
+    if (amount != row.rent_due or amount != item.amount_due or paid != item.amount_paid or
+            item.balance != amount-paid or paid < 0 or paid > amount):
+        data["issue"] = "Invoice or payment mismatch. Review in Finance."
+    return dict(data, invoice=item.invoice_number, due=item.due_date, paid=str(paid), balance=str(item.balance))
+
+
 @router.post("/stays/{key}")
 def change(key: UUID, cmd: Action, db: Session=Depends(get_db), ctx: SchoolContext=Depends(operators)):
     sid = ctx.school_id
-    check(access(db,ctx,cmd).enabled,"Boarding is disabled.",403)
+    rules = access(db,ctx,cmd)
+    check(rules.enabled,"Boarding is disabled.",403)
     today = school_today(db,sid)
     args = dict(sid=sid,key=key,today=today)
     row = db.execute(text("""SELECT * FROM boarding_stays WHERE school_id=:sid AND id=:key FOR UPDATE"""),args).first()
@@ -244,6 +361,8 @@ def change(key: UUID, cmd: Action, db: Session=Depends(get_db), ctx: SchoolConte
         db.execute(text("""DELETE FROM boarding_nights WHERE school_id=:sid AND stay=:key AND night>=:today"""),args)
         db.execute(text("""UPDATE boarding_stays SET checked_out=:today,status='departed'
             WHERE school_id=:sid AND id=:key"""),args)
+        if rules.billing == "checkout":
+            issue_rent(db, ctx, rules, key)
     record(db,sid,ctx.user_id,"boarding."+cmd.action,dict(id=str(key),day=str(today)))
     db.commit()
     return dict(id=key)
@@ -264,6 +383,9 @@ def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContex
     available = {(r.id,b) for r in rooms.values() if r.active for b in r.beds if b not in r.holds}
     active = learners(db,sid).order_by(Person.last_name,Person.first_name).all()
     names = {e.student_id:f"{p.first_name} {p.last_name}" for e,p,_ in active}
+    finance = manage or ctx.role == "bursar"
+    if finance:
+        invoices, payments = ledger(db, sid)
     stays, occupied, reserved = [], set(), set()
     for r in db.execute(text("""SELECT * FROM boarding_stays WHERE school_id=:sid
             ORDER BY arrival DESC,id"""),dict(sid=sid)):
@@ -276,11 +398,11 @@ def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContex
         start,end = r.checked_in or r.arrival,r.checked_out or r.departure
         overdue = (r.checked_out and r.checked_out>r.departure) or (r.status=="in_house" and today>r.departure)
         amount = None if overdue else ("0.00" if r.status=="cancelled" or start==end else estimate(r.terms,start,end))
-        stays.append(dict(id=r.id,status=r.status,name=names.get(r.student,"Closed enrolment"),
+        stays.append(dict(id=r.id,room_id=r.room,rent=reconcile(r,invoices,payments) if finance and r.status=="departed" else None,status=r.status,name=names.get(r.student,"Closed enrolment"),
                           hostel=r.terms["hostel"],room=r.terms["room"],bed=r.bed,arrival=r.arrival,
                           departure=r.departure,checked_in=r.checked_in,checked_out=r.checked_out,
                           estimate=amount,currency=r.terms["currency"],term=r.terms["term"]))
-    return dict(**data,rooms=list(rooms.values()),wardens=wardens(db,sid) if manage else {},
+    return dict(**data,finance=finance,can_bill=can_post(ctx,rules),rooms=list(rooms.values()),wardens=wardens(db,sid) if manage else {},
         students=[dict(id=e.student_id,name=names[e.student_id],number=number,year=e.academic_year_id)
                   for e,_,number in active if e.academic_year_id] if operate and (rooms or manage) else [],
         terms=[dict(id=t.id,name=t.name,year=t.academic_year_id,start=t.start_date,end=t.end_date)
