@@ -9,8 +9,8 @@ import {SharedRecord} from "./school-records"
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
-import Link from "next/link"
-import {ArrowUpRight, RefreshCw} from "lucide-react"
+
+import {Cover,Shortcuts} from "./dashboard-home"
 import {Notices, Plans, type Notice, type Slot} from "./family-hub"
 import type {StudyPlan} from "@/api/tutor"
 import {Button} from "./ui/button"
@@ -138,7 +138,7 @@ function Records({child,tab}:{child:Active,tab:string}){
   ]}/>
 }
 
-export function ParentPortal({id,school}:{id:string,school:string}){
+export function ParentPortal({id}:{id:string,school:string}){
   const [tab,title]=useSection()
   const [family,setFamily]=useState<Family>()
   const [choice,select]=useState("")
@@ -157,11 +157,7 @@ export function ParentPortal({id,school}:{id:string,school:string}){
   const active=family?.children.find(c=>c.student_id===profile?.student_id)
   const unread=family?.notices?.filter(n=>!n.is_read).length??0
   return <main className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
-    <header className="ithute-cover flex flex-wrap items-center justify-between gap-4 rounded-2xl p-6 text-white">
-      <div><p className="text-xs font-semibold uppercase tracking-widest text-ithute-mint">Parent portal</p>
-        <h1 className="mt-1 text-2xl font-bold">{school}</h1></div>
-      <button className="flex items-center gap-2 rounded-xl border border-white/40 px-4 py-2 text-sm" onClick={()=>refresh(n=>n+1)}><RefreshCw size={16}/>Refresh</button>
-    </header>
+    <Cover title="Parent portal" refresh={()=>refresh(n=>n+1)}/>
     {failed?<p role="alert">Unable to load school records. Please refresh.</p>:!family?<p role="status">Loading family records…</p>:<>
       {tab!=="notices"&&profile&&<section className={panel}>
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -178,17 +174,12 @@ export function ParentPortal({id,school}:{id:string,school:string}){
       </section>}
       {tab!=="notices"&&!profile&&<p>No learners linked to this school account. Contact the school office.</p>}
       {tab==="profile"&&active&&<SharedRecord key={id+active.student_id} school={id} student={active.student_id}/>}
-      {tab==="profile"?<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {sections.slice(1).filter(([key])=>active||key==="notices").map(([key,label,Icon])=>
-          <Link key={key} href={"/dashboard?family="+key} className={panel+" transition-colors hover:border-primary"}>
-            <div className="mb-4 flex items-center justify-between"><span className="rounded-xl bg-secondary p-3 text-primary"><Icon size={22}/></span><ArrowUpRight size={18}/></div>
-            <h3 className="font-semibold">{label}</h3>
-            <p className={muted}>{key==="notices"?unread+" unread":active&&({
+      {tab==="profile"?<Shortcuts prefix="/dashboard?family="
+        items={sections.slice(1).filter(([key])=>active||key==="notices")}
+        summary={{notices:unread+" unread",...active&&{
               fees:money(active.currency,active.statement.balance)+" outstanding",attendance:count(active.attendance_days.length,"day")+" recorded",
-              timetable:count(active.schedule.length,"weekly period"),results:count(active.results.length,"published result"),classwork:count(active.assignments.length,"assignment"),profile:""
-            })[key]}</p>
-          </Link>)}
-      </div>:tab==="notices"?<><h2 className="text-xl font-bold">Announcements</h2>
+              timetable:count(active.schedule.length,"weekly period"),results:count(active.results.length,"published result"),classwork:count(active.assignments.length,"assignment")
+        }}}/>:tab==="notices"?<><h2 className="text-xl font-bold">Announcements</h2>
         {family.notices?.length?<Notices id={id} manage={false} items={family.notices} refresh={()=>refresh(n=>n+1)}/>:<p className={panel}>No school announcements yet.</p>}
       </>:active&&<section className={panel}><h2 className="mb-3 text-xl font-bold">{title}</h2><Records child={active} tab={tab}/></section>}
     </>}

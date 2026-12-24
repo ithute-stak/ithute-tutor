@@ -7,8 +7,8 @@ import type { StudyPlan } from "@/api/tutor"
 import { registrationLabel } from "@/components/registration-review"
 import { SchoolDownload } from "@/components/school-download"
 import Link from "next/link"
-import { Campus } from "@/app/(auth)/login/_components/login_left"
-import { CalendarDays, ChartNoAxesCombined, UserRoundPlus, Wallet, Settings2, Users, GraduationCap, Presentation, BookOpen, ClipboardCheck, ArrowUpRight, CheckCircle2, Circle, RefreshCw } from "lucide-react"
+import {Cover,Shortcuts,management,AttendanceTrend} from "@/components/dashboard-home"
+import { GraduationCap, Presentation, BookOpen, ClipboardCheck, ArrowUpRight, CheckCircle2, Circle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useSchoolWorkspace } from "@/provider/school_workspace_provider"
 import api from "@/lib/axios-setup"
@@ -42,30 +42,6 @@ function Metrics({items}: {items: [string, number, typeof GraduationCap][]}) {
       </div>
     </div>)}
   </div>
-}
-
-const shortcuts=[
-  ["Student admissions","admissions",UserRoundPlus],
-  ["Class register","students/attendance",ClipboardCheck],
-  ["Timetable","timetable",CalendarDays],
-  ["Results","results",GraduationCap],
-  ["Report monitoring","report-monitor",ChartNoAxesCombined],
-  ["Payments","payments",Wallet],
-  ["User management","access",Users],
-  ["School settings","settings",Settings2],
-] as const
-
-function QuickActions(){
-  return <section className="tutor-panel rounded-2xl border p-4 sm:p-5">
-    <h2 className="mb-4 text-lg font-semibold">Quick access</h2>
-    <div className="grid grid-cols-2 gap-2 sm:gap-3">
-      {shortcuts.map(([label,to,Icon])=><Link key={to} href={"/dashboard/"+to}
-        className="group flex min-w-0 flex-col gap-2 rounded-xl border px-3 py-3 text-sm font-medium transition-colors hover:border-primary/40 hover:bg-secondary sm:flex-row sm:items-center sm:gap-3">
-        <Icon className="size-5 shrink-0 text-primary"/>{label}
-        <ArrowUpRight className="ml-auto hidden size-4 text-muted-foreground group-hover:text-primary 2xl:block"/>
-      </Link>)}
-    </div>
-  </section>
 }
 
 function Learning({learner}: {learner: Learner}) {
@@ -134,23 +110,15 @@ export default function Page() {
   const {school, role, is_platform_admin} = workspace
   const admin = is_platform_admin || role === "school_admin"
   return <main className="space-y-5">
-    <header className="ithute-cover relative isolate flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-2xl p-5 text-white sm:min-h-48 sm:p-8">
-      <div className="pointer-events-none absolute right-0 bottom-0 -z-10 hidden w-[45%] max-w-72 [mask-image:linear-gradient(to_right,transparent,black_18%)] sm:block"><Campus/></div>
-      <div className="min-w-0 max-w-[85%] sm:max-w-[49%]"><p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-ithute-mint uppercase before:h-0.5 before:w-6 before:bg-ithute-gold">{role.replaceAll("_"," ")}</p>
-        <h1 className="my-2 text-3xl sm:text-4xl font-bold wrap-anywhere tracking-tight">{school.name}</h1>
-        <p className="text-sm text-white/85">{registrationLabel(school.verification_status, school.is_registered)}
-          {portal?.portal === "management" && portal.academic_year && " · " + portal.academic_year}</p></div>
-      <Button aria-label="Refresh dashboard" title="Refresh dashboard" size="icon" variant="ghost"
-        className="absolute right-3 top-3 rounded-full border border-white/25 bg-black/35 hover:bg-white/20 hover:text-white"
-        onClick={()=>{setFailed(false);refresh(n=>n+1);void refreshWorkspace()}}><RefreshCw/></Button>
-    </header>
+    <Cover title={role.replaceAll("_"," ")} refresh={()=>{setFailed(false);refresh(n=>n+1);void refreshWorkspace()}}
+      subtitle={[registrationLabel(school.verification_status,school.is_registered),portal?.portal==="management"&&portal.academic_year].filter(Boolean).join(" · ")}/>
     {failed ? <p role="alert">Could not load this workspace. Check your access and refresh.</p> : !portal ? <p role="status">Loading school records…</p> : null}
     <TaskViews key={school.id} label="Dashboard tasks" tasks={[
       { label: "Overview", icon: "overview", content: <>
         {portal?.portal === "management" && <>
           <Metrics items={[["Enrolled students", portal.active_students, GraduationCap], ["Teachers", portal.teachers, Presentation],
             ["Classes", portal.classes, BookOpen], ["Awaiting marking", portal.pending_submissions, ClipboardCheck]]}/>
-          {admin&&<QuickActions/>}
+          {admin&&<><AttendanceTrend/><Shortcuts items={management} prefix="/dashboard/"/></>}
         </>}
         {portal?.portal === "teacher" && <Metrics items={[["Teaching assignments", portal.teaching_assignments.length, BookOpen],
           ["Recent work awaiting marking", portal.pending_marking.length, ClipboardCheck]]}/>}

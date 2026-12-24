@@ -919,3 +919,24 @@ school records and the access log using a restricted role. It stops the cluster
 and removes its temporary files. Keep a reference to the result. Investigate
 nonzero exits before approval. Test attachment recovery, external services and
 production role grants separately before an actual recovery.
+
+## Phase 15 · Personalised dashboards
+
+Open **School Configurations → Dashboards** as a school administrator.
+Choose a portal to preview a welcome message, compact layout and shortcut order.
+Each school has separate layouts for administrators, teachers, learners, families
+and other staff. Other staff use the existing services menu. Branding follows
+School profile. The logo is off by default. Use a trusted school-hosted logo
+before enabling it because remote images contact the hosting server.
+
+The optional administrator attendance chart shows daily register counts for
+recorded dates within the selected school-local window. Select a bar or date
+to inspect the status breakdown. Days with no records are omitted. The graph
+does not infer attendance rates or count unrecorded learners as absent.
+
+Pinning places a shortcut before the school's order. Preferences follow the
+signed-in user, school and portal. Disabling pins restores the school order
+without deleting prior preferences. Reset order changes the school's defaults.
+Saves use the existing school audit log and reject conflicting revisions.
+Shortcut ordering never grants access. Existing enrolment and role checks still
+apply and the portal's navigation remains available. No schema change is required.

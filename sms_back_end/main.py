@@ -50,6 +50,7 @@ from routes import (
     boarding,
     rollout,
     rollout_import,
+    dashboards,
     student_attendance,
     student_support,
     student_transfers,
@@ -269,6 +270,7 @@ app.include_router(school_operations.router)
 app.include_router(boarding.router)
 app.include_router(rollout.router)
 app.include_router(rollout_import.router)
+app.include_router(dashboards.router)
 app.include_router(administration.router)
 app.include_router(reports.router)
 app.include_router(report_exports.router)

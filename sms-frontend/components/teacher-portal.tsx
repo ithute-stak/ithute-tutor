@@ -5,11 +5,11 @@ import {DatedSchedule} from "./dated-schedule"
 
 import {useEffect,useState} from "react"
 import Link from "next/link"
-import {RefreshCw} from "lucide-react"
+import {Cover,Shortcuts} from "./dashboard-home"
 import api from "@/lib/axios-setup"
 import {Notices,type Notice,type Slot} from "./family-hub"
 import {Assignments} from "./teacher-assignments"
-import {useSection} from "./teacher-navigation"
+import {sections,useSection} from "./teacher-navigation"
 import {Attendance,Assessments,type Course} from "./teacher-records"
 import {config,field,muted,panel} from "./portal-controls"
 
@@ -35,7 +35,7 @@ function Timetable({home}:{home:Home}){
   </details></>
 }
 
-export function TeacherPortal({id,school}:{id:string,school:string}){
+export function TeacherPortal({id}:{id:string,school:string}){
   const [tab]=useSection()
   const [home,setHome]=useState<Home>()
   const [failed,fail]=useState(false)
@@ -53,11 +53,7 @@ export function TeacherPortal({id,school}:{id:string,school:string}){
   const course=courses.find(c=>c.id===selected)??courses.find(c=>c.current)??courses[0]
   const missing=<p className={panel}>No classes assigned. Ask your school office to check your teaching assignments.</p>
   return <main className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
-    <header className="ithute-cover flex flex-wrap items-center justify-between gap-4 rounded-2xl p-6 text-white">
-      <div><p className="text-xs font-semibold uppercase tracking-widest text-ithute-mint">Teacher portal</p>
-        <h1 className="mt-1 text-2xl font-bold">{school}</h1></div>
-      <button className="flex items-center gap-2 rounded-xl border border-white/40 px-4 py-2 text-sm" onClick={refresh}><RefreshCw size={16}/>Refresh</button>
-    </header>
+    <Cover title="Teacher portal" refresh={refresh}/>
     {failed?<p role="alert">Unable to load teaching records. Refresh or ask the school office to check your teacher profile.</p>:
     !home?<p role="status">Loading teaching records…</p>:tab==="timetable"?<Timetable home={home}/>:
     tab==="notices"?<><h2 className="text-xl font-bold">Announcements</h2>
@@ -67,6 +63,8 @@ export function TeacherPortal({id,school}:{id:string,school:string}){
         {[[new Set(courses.map(c=>c.class_id)).size,"Classes"],[new Set(courses.map(c=>c.subject_id)).size,"Subjects"],[home.pending_marking.length,"To grade"]].map(([n,label])=>
           <div className="rounded-2xl border bg-card p-2 sm:p-4" key={label}><strong className="text-2xl">{n}</strong><p className={muted}>{label}</p></div>)}
       </div>
+      <Shortcuts prefix="/dashboard?teach=" items={sections.slice(1).filter(([key])=>
+        key==="notices"||key==="timetable"||!!courses.length&&(home.learning||!["assignments","skills","paths"].includes(key)))}/>
       <h2 className="text-xl font-bold">Classes &amp; subjects</h2>
       {!courses.length&&missing}
       <div className="grid gap-4 lg:grid-cols-2">{courses.map(c=>{
