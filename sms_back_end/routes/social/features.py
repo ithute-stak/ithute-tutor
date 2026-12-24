@@ -11,11 +11,25 @@ from sqlalchemy import text
 
 Channel = Literal["post", "profile", "rich", "story", "chat", "live"]
 Reaction = Annotated[str, Field(min_length=1, max_length=22, pattern=r"^[\w -]+$")]
-switches = ("profile", "rich", "story", "reactions", "chat", "live", "notifications", "discovery")
+switches = ("profile", "rich", "story", "reactions", "chat", "live", "notifications", "discovery",
+            "photos", "following", "videos", "pdf", "private", "voice", "video_calls",
+            "boards", "push", "recommendations")
 
 
 class Features(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    photos: bool = False
+    following: bool = False
+    videos: bool = False
+    pdf: bool = False
+    private: bool = False
+    voice: bool = False
+    video_calls: bool = False
+    boards: bool = False
+    push: bool = False
+    recommendations: bool = False
+    file_mb: int = Field(5, ge=1, le=20)
+    call_minutes: int = Field(15, ge=1, le=60)
     profile: bool = False
     rich: bool = False
     story: bool = False
@@ -43,6 +57,8 @@ def effective(local, host):
     combined = {k: getattr(local,k) and getattr(remote,k) for k in switches}
     combined["labels"] = list(dict.fromkeys(label for label in remote.labels if label in local.labels))
     combined["reactions"] &= bool(combined["labels"])
+    for key in ("file_mb","call_minutes"):
+        combined[key] = min(getattr(local,key),getattr(remote,key))
     combined["story_hours"] = min(local.story_hours, remote.story_hours)
     combined["live_minutes"] = min(local.live_minutes, remote.live_minutes)
     return combined
@@ -81,6 +97,9 @@ def publish(db, args, cmd, features, owner):
     if channel == "profile":
         require(len(cmd.body) <= 300, "Keep your introduction under 300 characters.", 422)
         data.update(heading=details.heading)
+        if details.image:
+            require(features["photos"])
+            data["image"] = clean_image(details.image)
         db.execute(text("""UPDATE study_entries SET hidden=true WHERE author=:me
             AND gid=:gid AND channel='profile' AND NOT hidden"""), args)
     elif channel == "rich":
@@ -168,7 +187,11 @@ visibility = """
         (e.channel='live' AND e.gid=ANY(:live_ids)) OR
         (e.channel='story' AND e.gid=ANY(:story_ids)) OR
         (e.channel='profile' AND e.gid=ANY(:profile_ids)))
-    AND (:reports OR (:view='feed' AND e.channel IN ('post','rich')) OR e.channel=:view
+    AND (:manage OR NOT (e.details ? 'attachment') OR
+        (e.details->>'attachment'='video' AND e.gid=ANY(:videos_ids)) OR
+        (e.details->>'attachment'='pdf' AND e.gid=ANY(:pdf_ids)))
+    AND (:reports OR (:view='recommended' AND e.gid=ANY(:recommendations_ids)
+        AND e.channel IN ('post','rich') AND e.author<>m.id) OR (:view='feed' AND e.channel IN ('post','rich')) OR e.channel=:view
         OR (:view='discover' AND e.gid=ANY(:discovery_ids) AND e.channel IN ('post','rich')
             AND strpos(lower(concat_ws(' ',e.body,e.details->>'heading',e.details->>'code')),:search)>0))
 """

@@ -92,7 +92,7 @@ directory = """
 
 @router.get("")
 def timeline(school: UUID, response: Response, gid: UUID | None = None, saved: bool = False,
-             view: Literal["feed","story","chat","live","profile","discover"] = "feed",
+             view: Literal["feed","story","chat","live","profile","discover","recommended"] = "feed",
              search: str = "", reports: bool = False, offset: int = Query(0, ge=0), db: Session = Depends(get_db), ctx: SchoolContext = Depends(access)):
     response.headers["Cache-Control"] = "private, no-store"
     args = scope(db, ctx, school)
@@ -140,7 +140,12 @@ def timeline(school: UUID, response: Response, gid: UUID | None = None, saved: b
             AND (NOT :saved OR EXISTS(SELECT FROM study_marks WHERE entry=e.id AND kind='save' AND member=m.id))
             AND (NOT :reports OR EXISTS(SELECT FROM study_marks flag JOIN study_entries item ON item.id=flag.entry
                 WHERE flag.kind='report' AND NOT item.hidden AND (item.id=e.id OR item.parent=e.id)))
-        ORDER BY CASE WHEN :view='discover' THEN
+        ORDER BY CASE WHEN :view='recommended' THEN
+            (CASE WHEN e.gid=ANY(:following_ids) AND EXISTS (SELECT FROM study_contacts c
+              WHERE c.sender=m.id AND c.recipient=e.author AND c.status='follow') THEN 1 ELSE 0 END)
+            + (SELECT count(*) FROM study_marks pref WHERE pref.member=m.id AND pref.kind IN ('like','save'))
+            END DESC,
+            CASE WHEN :view='discover' THEN
             (SELECT count(*) FROM study_marks WHERE entry=e.id AND kind IN ('like','reaction')) END DESC,
             e.created DESC,e.id LIMIT 21 OFFSET :offset"""), args).mappings().all()
     result["more"] = len(rows) > 20
@@ -148,14 +153,19 @@ def timeline(school: UUID, response: Response, gid: UUID | None = None, saved: b
     if posts:
         args["posts"] = list(posts)
         social.annotate(db,args,posts,permissions)
-        comments = db.execute(text("""SELECT e.id,e.parent,e.body,e.created,a.alias,a.id AS profile,
+        for post in posts.values():
+            if post["channel"] == "profile" and not manage and not permissions[post["gid"]]["photos"]:
+                post["details"].pop("image",None)
+        comments = db.execute(text("""SELECT e.id,e.parent,e.body,e.created,e.details,a.alias,a.id AS profile,
             a.actor=:uid AND a.school_id=:sid AS mine,
             EXISTS(SELECT FROM study_marks r JOIN study_members x ON x.id=r.member
                 WHERE r.entry=e.id AND r.kind='report' AND (:manage OR (x.actor=:uid AND x.school_id=:sid))) AS reported
             FROM study_entries e JOIN study_members a ON a.id=e.author
             WHERE e.parent=ANY(:posts) AND NOT e.hidden ORDER BY e.created,e.id"""), args).mappings()
         for row in comments:
-            posts[row.parent]["comments"].append(dict(row))
+            parent = posts[row.parent]
+            if manage or not row.details.get("stroke") or permissions[parent["gid"]]["boards"]:
+                parent["comments"].append(dict(row))
     result["posts"] = list(posts.values())
     return result
 
@@ -202,6 +212,10 @@ def change(cmd: Command, db: Session = Depends(get_db), ctx: SchoolContext = Dep
         db.execute(text("UPDATE study_members SET seen=clock_timestamp() WHERE id=:me"), dict(args,me=group.me))
     elif action == "leave":
         check(not group.owner and group.state in ("joined", "pending"))
+        db.execute(text("UPDATE study_contacts SET consent=false WHERE sender=:me OR recipient=:me"),
+                   dict(args,me=group.me))
+        db.execute(text("""UPDATE study_private SET state='ended',offer=NULL,answer=NULL
+            WHERE (sender=:me OR recipient=:me) AND kind!='message'"""),dict(args,me=group.me))
         # Preserve attribution on past discussions, including after rejoining.
         db.execute(text("UPDATE study_members SET state='left' WHERE id=:me"), dict(args, me=group.me))
     else:

@@ -748,3 +748,59 @@ content for moderation. Turning a tool off hides it without deleting records.
   refreshed on navigation or polling, without email or device push.
 - Discover searches titles, text and code in joined groups and ranks matches by
   likes and reactions, with the most recent first for ties.
+
+### Connections and media
+
+Build the API image with FFmpeg and the updated Python dependencies. Apply
+`tutor20270131_connections`, refresh runtime grants, then roll out API and web.
+All new tools default off. Review storage, notifications, consent and safeguarding
+with the school before activation in Operations → Learning community.
+
+- Profiles can accept an optional photo. Images are resized and re-encoded.
+  In public groups a photo can identify its owner to participating learners.
+  Enable photos only where this is appropriate. Disabling photos hides them from
+  learners. It does not erase previously stored content.
+- In a joined group with rich posts, enable videos and PDFs separately. The
+  stricter upload limit applies across schools. Ensure the reverse proxy accepts
+  that size plus multipart overhead. The processor re-encodes MP4 and WebM to
+  MP4 and rebuilds PDFs from up to 30 image pages. This removes active links,
+  selectable text and accessibility tags. Original uploads are temporary.
+  Processed files remain in PostgreSQL. Keep media decoders up to date.
+- Enable live rooms and whiteboards for shared drawings. Strokes inherit room
+  expiry and moderation. Up to 300 visible strokes per room are supported.
+- Recommendations are restricted to joined groups and use followed authors,
+  likes and saves. No school records are used for ranking.
+- Following and private messages are available within same-school private
+  groups only. Each learner follows and separately allows private contact.
+  Opening a private group shows the study partner selector. Blocking or
+  withdrawing consent ends contact. History is retained and can reappear
+  if both learners restore contact. Use Reports to review reported messages
+  and call invitations. The app does not record call media. Private messages
+  are stored in the school database and are not end-to-end encrypted.
+- Voice and video require private contact, a configured TURN relay, invitation
+  acceptance and explicit media permission. Active participants must keep the
+  study partner view open. Call state is polled. Closing the view stops local
+  media. Call limits are set per school. An expired call is excluded from
+  the active list. No direct peer fallback is provided.
+- Device alerts cover private messages and invitations. The learner must opt
+  in on a personal device. Only a generic notice is sent. Delivery is best effort.
+  Disable alerts on that device before sharing it. A browser subscription is
+  tied to the browser profile, so do not share one between learner accounts.
+
+#### Service provisioning
+
+Provide `TUTOR_COMMUNITY_SERVICES` to the API using the deployment secret store.
+Its JSON object is keyed by school UUID. Each value may contain the following
+independent objects. Never put credentials in the web bundle or school policy.
+
+- `turn` contains `urls` (one TURN or TURNS URI) and `secret` (TURN REST shared
+  secret). Use a trusted relay configured for temporary credentials. Only
+  short-lived credentials are returned after a call has been accepted.
+- `push` contains `public` and `private` VAPID keys, `subject` (contact URI)
+  and `hosts` (a list of exact trusted Web Push endpoint hostnames).
+  Missing configuration keeps delivery unavailable. No provider is selected
+  by default.
+
+Before enabling for students, exercise two consenting test accounts over the
+school relay, including revocation, device permissions and hang-up. Verify a
+generic notification on a subscribed physical device and subsequent unsubscribe.

@@ -1,5 +1,7 @@
 "use client"
 
+import {Attachment,Upload,Board,type Line} from "./community-media"
+import {Connections,Devices,Safety} from "./community-connections"
 import {Controls,readFeatures,Extras,details,ContentBody,channelLabels,prompts,type Format,type Content,type Features} from "./community-tools"
 import {useEffect,useState} from "react"
 import {Atom, BookOpen, Bookmark, Compass, Flag, Globe2, Home, LockKeyhole, MessageCircle,
@@ -11,8 +13,8 @@ import {failure} from "./school-services"
 
 type Policy={features:Features,enabled:boolean,exchange:boolean,creation:boolean,sharing:boolean}
 type Group={features:Features,unread?:number,id:string,alias:string,title:string,topic:string,public:boolean,state:string|null,owner:boolean,members:number,shareable:boolean}
-type Entry={id:string,alias:string,profile:string,created:string,body:string,mine:boolean,reported:boolean}
-type Post=Entry & Content & {gid:string,source:string|null,original:string,credit:string,likes:number,liked:boolean,
+type Entry={details?:Line,id:string,alias:string,profile:string,created:string,body:string,mine:boolean,reported:boolean}
+type Post=Omit<Entry,"details"> & Content & {gid:string,source:string|null,original:string,credit:string,likes:number,liked:boolean,
   saved:boolean,shares:number,comments:Entry[]}
 type Data={policy:Policy,manage:boolean,groups:Group[],posts:Post[],more:boolean,requests:{gid:string,id:string,alias:string}[]}
 type SendAction=(action:string,gid?:string,target?:string,extra?:object)=>Promise<boolean>
@@ -29,13 +31,13 @@ function Avatar({name}:{name:string}){
 function Audience({group}:{group:Group}){
   return <span className="inline-flex items-center gap-1 text-xs">{group.public?<><Globe2 size={13}/>Public · across schools</>:<><LockKeyhole size={13}/>Private · school only</>}</span>
 }
-function Discussion({post:p,group:g,manage,send}:{post:Post,group:Group,manage:boolean,send:SendAction}){
+function Discussion({school,refresh,post:p,group:g,manage,send}:{school:string,refresh:()=>void,post:Post,group:Group,manage:boolean,send:SendAction}){
   const [expand,show]=useState(false)
   const [reply,write]=useState("")
   const [share,quote]=useState(false)
   const [caption,edit]=useState("")
-  const run=(action:string,e:Entry=p)=>send(action,g.id,e.id)
-  function options(e:Entry){
+  const run=(action:string,e:Omit<Entry,"details">=p)=>send(action,g.id,e.id)
+  function options(e:Omit<Entry,"details">){
     return <div className={row+" text-xs text-muted-foreground"}>
       {e.reported&&<span className="text-destructive">Reported</span>}
       {manage&&e.reported&&<button onClick={()=>run("dismiss",e)}>Dismiss report</button>}
@@ -56,6 +58,9 @@ function Discussion({post:p,group:g,manage,send}:{post:Post,group:Group,manage:b
       {!manage&&regular&&<button aria-label="Save post" aria-pressed={p.saved} onClick={()=>run("save")}><Bookmark className={p.saved?"fill-primary text-primary":""} size={20}/></button>}
     </header>
     <ContentBody post={p} flags={g.features} manage={manage} choose={(action,choice)=>send(action,g.id,p.id,{choice})}/>
+    {p.details.attachment&&<Attachment school={school} gid={g.id} entry={p.id} kind={p.details.attachment}/>}
+    {p.channel==="live"&&(g.features.boards||manage)&&<Board school={school} room={p.id} gid={g.id} manage={manage}
+      lines={p.comments.flatMap(c=>c.details?.stroke?[c.details]:[])} refresh={refresh}/>}
     {p.channel==="live"&&g.owner&&<Button variant="outline" onClick={()=>run("end")}>End room</Button>}
     {p.source&&<blockquote className="rounded-xl border bg-muted/40 p-4"><b className="text-sm">{p.credit}</b><p className="mt-2 whitespace-pre-wrap">{p.original}</p></blockquote>}
     <div className={row+" justify-between text-xs text-muted-foreground"}>
@@ -102,7 +107,7 @@ export function Community({school}:{school:string}){
   const [draft,write]=useState("")
   const [dest,choose]=useState("")
   const [audience,lock]=useState("")
-  const channel=({Stories:"story",Profiles:"profile",Chat:"chat",Live:"live",Discover:"discover"} as Record<string,string>)[view]||"feed"
+  const channel=({Stories:"story",Profiles:"profile",Chat:"chat",Live:"live",Discover:"discover",Recommended:"recommended"} as Record<string,string>)[view]||"feed"
   const refreshRate=channel==="chat"||channel==="live"?4000:channel==="story"||data?.policy.features.notifications?20000:0
   useEffect(()=>{
     if(!refreshRate)return
@@ -145,8 +150,8 @@ export function Community({school}:{school:string}){
   const directory=view==="Groups"&&!gid
   const filtered=groups.filter(g=>(g.title+" "+g.topic).toLowerCase().includes(search.toLowerCase()))
   const flags=active?.features??policy.features
-  const channels=[["Profiles","profile"],["Stories","story"],["Chat","chat"],["Live","live"],["Discover","discovery"]] as const
-  const mode:Format=channel==="feed"?format:channel==="discover"?"post":channel as Format
+  const channels=[["Profiles","profile"],["Stories","story"],["Chat","chat"],["Live","live"],["Discover","discovery"],["Recommended","recommendations"]] as const
+  const mode:Format=channel==="feed"?format:["discover","recommended"].includes(channel)?"post":channel as Format
   const alerts=groups.reduce((n,g)=>n+(g.unread??0),0)
   const canCompose=destination&&(mode==="post"||destination.features[mode])&&(mode!=="live"||destination.owner)
   const tabs=[["Feed",Home],["Groups",Users],manage?["Reports",Flag] as const:["Saved",Bookmark] as const] as const
@@ -176,6 +181,8 @@ export function Community({school}:{school:string}){
       {groups.filter(g=>g.unread).map(g=><div key={g.id} className={row+" mt-2"}>
         <Button variant="link" onClick={()=>navigate("Groups",g.id)}>{g.title} ({g.unread})</Button>
         <Button variant="outline" onClick={()=>send("seen",g.id)}>Mark read</Button></div>)}</details>}
+    {manage&&view==="Reports"&&<Safety school={school}/>}
+    {view==="Recommended"&&<p className={muted}>From groups you joined, ranked by study partners you follow and groups where you like or save posts.</p>}
     {view==="Discover"&&<form className="flex gap-2" onSubmit={e=>{e.preventDefault();lookup(search);turn(0)}}>
       <input className={field} value={search} onChange={e=>find(e.target.value)} placeholder="Search popular posts and study notes" maxLength={100}/>
       <Button>Search</Button></form>}
@@ -225,7 +232,10 @@ export function Community({school}:{school:string}){
           {active.owner&&data.requests.map(r=><div className={row} key={r.id}>{r.alias}<Button onClick={()=>send("approve",gid,r.id)}>Approve</Button><Button variant="outline" onClick={()=>send("block",gid,r.id)}>Decline and block</Button></div>)}
         </section>}
         {audience&&!destination&&<p role="alert">Your selected group is unavailable. This draft cannot be posted.</p>}
-        {!gid&&!manage&&channel!=="feed"&&channel!=="discover"&&<select aria-label="Open group" className={field} value={gid} onChange={e=>navigate(view,e.target.value)}>
+        {active&&!active.public&&active.state==="joined"&&!manage&&flags.following&&<Connections key={gid} school={school} gid={gid} flags={flags}/>}
+        {active&&active.state==="joined"&&!manage&&channel==="feed"&&flags.rich&&(flags.pdf||flags.videos)&&
+          <Upload key={gid} school={school} gid={gid} flags={flags} refresh={()=>{turn(0);reload(v=>v+1)}}/>}
+        {!gid&&!manage&&channel!=="feed"&&channel!=="recommended"&&channel!=="discover"&&<select aria-label="Open group" className={field} value={gid} onChange={e=>navigate(view,e.target.value)}>
           <option value="">All joined groups · choose one to contribute</option>
           {joined.filter(g=>g.features[mode as Exclude<Format,"post">]).map(g=><option key={g.id} value={g.id}>{g.title}</option>)}
         </select>}
@@ -246,12 +256,13 @@ export function Community({school}:{school:string}){
             <Button disabled={!draft.trim()}><Send/>{channelLabels[mode]}</Button>
           </div><div className={row+" text-xs text-muted-foreground"}>{destination.alias} · <Audience group={destination}/></div>
         </form>}
-        {!directory&&data.posts.map(p=><Discussion key={p.id} post={p} group={groups.find(g=>g.id===p.gid)!} manage={manage} send={send}/>)}
+        {!directory&&data.posts.map(p=><Discussion school={school} refresh={()=>reload(v=>v+1)} key={p.id} post={p} group={groups.find(g=>g.id===p.gid)!} manage={manage} send={send}/>)}
         {!directory&&!data.posts.length&&<div className={card}>{view==="Saved"?"No saved posts yet.":view==="Reports"?"No reported discussions.":channel!=="feed"?"No activity here yet.":!manage&&!destination?"Join a group to see its discussions.":"No discussions yet."}
           {!gid&&view==="Feed"&&<Button variant="link" onClick={()=>navigate("Groups")}>Explore groups</Button>}</div>}
         {!directory&&<div className={row}>{page>0&&<Button onClick={()=>turn(page-1)}>Newer</Button>}{data.more&&<Button onClick={()=>turn(page+1)}>Older</Button>}</div>}
       </div>
       <aside className="min-w-0 space-y-4">
+        {!manage&&policy.features.push&&<Devices school={school}/>}
         <section className={card+" space-y-3"}><h3 className="font-bold">{manage?"Hosted groups":"My groups"}</h3>
           {(manage?groups:joined).map(g=><button key={g.id} className="block w-full rounded-lg p-2 text-left text-sm hover:bg-secondary" onClick={()=>navigate("Groups",g.id)}>
             <b>{g.title}</b><br/>{g.members} members {data.requests.some(r=>r.gid===g.id)&&"· Requests"}</button>)}
