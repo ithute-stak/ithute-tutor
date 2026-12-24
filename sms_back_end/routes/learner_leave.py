@@ -29,7 +29,19 @@ class Scoped(BaseModel):
     school_id: UUID
 
 
+class ExceptionWindow(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    room: UUID
+    day: date
+    scope: Literal["daily", "lesson"]
+    through: date
+    reason: str = Field(min_length=1, max_length=500)
+    teachers: bool = False
+
+
 class Rules(Scoped):
+    lessons: bool = False
+    exceptions: list[ExceptionWindow] = Field(default_factory=list)
     revision: int = Field(ge=0)
     guardians: bool = False
     learners: bool = False
@@ -87,6 +99,29 @@ def configure(p: Rules, db: Session=Depends(get_db), context: SchoolContext=Depe
     begin(db,context,p)
     if config(db,p.school_id).revision!=p.revision:
         raise HTTPException(409,"Settings changed. Reload before saving.")
+    previous = config(db,p.school_id)
+    existing = previous.exceptions
+    if previous.locked_through != p.locked_through:
+        record(db,p.school_id,context.user_id,"attendance.lock",
+               dict(before=str(previous.locked_through),after=str(p.locked_through)))
+        p = p.model_copy(update={"exceptions":[w for w in p.exceptions
+                          if w not in existing or (p.locked_through and w.day <= p.locked_through)]})
+    keys = set()
+    for w in p.exceptions:
+        key = (w.room,w.day,w.scope)
+        if key in keys or w.through < w.day:
+            raise HTTPException(422,"Use one valid window per class, date and register.")
+        keys.add(key)
+        if w not in existing:
+            today = school_today(db,p.school_id)
+            if not p.locked_through or w.day > p.locked_through or not w.day <= today <= w.through:
+                raise HTTPException(422,"Choose a locked date up to today and a current or future expiry.")
+            if not db.query(SchoolClass).filter_by(school_id=p.school_id,class_id=w.room).first():
+                raise HTTPException(422,"Choose a class in this school.")
+    if p.exceptions != existing:
+        record(db,p.school_id,context.user_id,"attendance.exceptions",
+               dict(before=[w.model_dump(mode="json") for w in existing],
+                    after=[w.model_dump(mode="json") for w in p.exceptions]))
     new=p.model_copy(update={"revision":p.revision+1})
     db.execute(text("""INSERT INTO learner_leave_rules VALUES (:sid,CAST(:data AS jsonb))
         ON CONFLICT(school_id) DO UPDATE SET data=excluded.data"""),dict(sid=p.school_id,data=new.model_dump_json()))
@@ -94,8 +129,20 @@ def configure(p: Rules, db: Session=Depends(get_db), context: SchoolContext=Depe
     return new
 
 
-def unlocked(cfg,day):
-    if cfg.locked_through and day<=cfg.locked_through:
+def exception_allowed(cfg,day,db,room,ctx=None,scope="daily"):
+    if cfg.locked_through and day <= cfg.locked_through:
+        for w in cfg.exceptions:
+            if (w.room,w.day,w.scope) != (room,day,scope) or w.through < school_today(db,cfg.school_id):
+                continue
+            if ctx is None or ctx.is_platform_admin or ctx.role in {"school_admin","principal","vice_principal"}:
+                return True
+            if w.teachers and ctx.role in {"teacher","class_teacher"}:
+                return True
+    return False
+
+
+def unlocked(cfg,day,db,room,ctx=None,scope="daily"):
+    if cfg.locked_through and day <= cfg.locked_through and not exception_allowed(cfg,day,db,room,ctx,scope):
         raise HTTPException(409,"This attendance date is locked by the school.")
 
 
@@ -137,7 +184,7 @@ def school_days(db,cfg,e,start,end):
             continue
         if len(matches)!=1 or matches[0].is_closed:
             raise HTTPException(409,"Each leave day must belong to one open term.")
-        unlocked(cfg,d)
+        unlocked(cfg,d,db,e.class_id)
         days[d]=matches[0].id
     if not days or (cfg.maximum and len(days)>cfg.maximum):
         raise HTTPException(422,"Select at least one school day within the leave limit.")
@@ -209,8 +256,8 @@ def link(db,sid,request_id,mark,restore=False):
                dict(sid=sid,id=request_id,mark=mark.id,restore=restore))
 
 
-def protect(db,sid,mark):
-    unlocked(config(db,sid),mark.attendance_date)
+def protect(db,sid,mark,ctx):
+    unlocked(config(db,sid),mark.attendance_date,db,mark.classroom_id,ctx)
     if mark.student_id in approved(db,sid,mark.attendance_date) or db.scalar(text("SELECT 1 FROM leave_marks WHERE school_id=:sid AND attendance=:id"),dict(sid=sid,id=mark.id)):
         raise HTTPException(409,"Cancel approved leave before changing this mark.")
 
@@ -226,6 +273,10 @@ def apply(db,sid,row):
         school_id=sid,student_id=row.student).filter(StudentAttendance.attendance_date.in_(list(days))).with_for_update()}
     if any(m.status in ("present","late") or m.classroom_id!=e.class_id for m in existing.values()):
         raise HTTPException(409,"Attendance conflicts with this request. Review the register first.")
+    if db.scalar(text("""SELECT 1 FROM lesson_attendance WHERE school_id=:sid AND student=:student
+            AND day=ANY(:days) AND status IN ('present','late')"""),
+            dict(sid=sid,student=row.student,days=list(days))):
+        raise HTTPException(409,"Lesson attendance conflicts with this request.")
     for day,term in days.items():
         if day>today:
             continue
@@ -248,7 +299,7 @@ def undo(db,sid,row):
     marks=[]
     for key,restore in owned:
         mark=db.query(StudentAttendance).filter_by(school_id=sid,id=key,student_id=row.student).with_for_update().one()
-        unlocked(cfg,mark.attendance_date)
+        unlocked(cfg,mark.attendance_date,db,mark.classroom_id)
         open_period(db,sid,mark.attendance_date)
         if mark.status!="excused":
             raise HTTPException(409,"Attendance has changed. Review the register.")

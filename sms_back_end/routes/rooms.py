@@ -210,6 +210,9 @@ def book(p: Booking, db: Session=Depends(get_db), context: SchoolContext=Depends
 @router.post("/cancel")
 def cancel(p: Change, db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
     begin(db,context,p)
+    if db.scalar(text("""SELECT 1 FROM lesson_changes c JOIN lesson_attendance l
+            USING(school_id,period,original) WHERE c.school_id=:school_id AND c.booking=:id"""),p.model_dump()):
+        raise HTTPException(409,"Attendance already recorded for this lesson.")
     db.execute(text("""UPDATE lesson_changes SET booking=NULL WHERE school_id=:school_id AND booking=:id
         AND EXISTS (SELECT 1 FROM room_bookings WHERE school_id=:school_id AND id=:id AND revision=:revision)"""),p.model_dump())
     if not db.execute(text("""DELETE FROM room_bookings WHERE school_id=:school_id AND id=:id

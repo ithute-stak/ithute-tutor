@@ -49,7 +49,8 @@ def classes(db: Session = Depends(get_db), context: SchoolContext = Depends(read
     teachers = db.query(Teacher, Person).join(Person, Person.id == Teacher.user_id).filter(Teacher.school_id == sid)
     subjects = db.query(SchoolGradeSubject, Subject).join(Subject).filter(SchoolGradeSubject.school_id == sid)
     year = db.query(AcademicYear).filter_by(school_id=sid, is_current=True, is_closed=False).first()
-    return dict(rooms=[dict(id=r.id, link=l.id, name=f"{grade} · {r.name}", capacity=l.capacity,
+    from routes.learner_leave import config
+    return dict(lessons=config(db,sid).lessons, rooms=[dict(id=r.id, link=l.id, name=f"{grade} · {r.name}", capacity=l.capacity,
                             grade=r.grade_id) for r, l, grade in rooms.order_by(Grade.name, Class.name)],
                 year=year.id if year else None,
                 teachers=[] if context.role in TEACHERS else [
@@ -75,7 +76,8 @@ def enrolments(db, context, room, day):
 
 @router.get("/{room}")
 def roster(room: UUID, day: date, db: Session = Depends(get_db), context: SchoolContext = Depends(readers)):
-    from routes.learner_leave import approved
+    from routes.learner_leave import approved,config,exception_allowed
+    correction=exception_allowed(config(db,context.school_id),day,db,room,context)
     leave=approved(db,context.school_id,day)
     rows = enrolments(db, context, room, day).add_columns(Person, Student, StudentAttendance.status).join(
         Person, Person.id == StudentEnrollment.student_id
@@ -84,7 +86,8 @@ def roster(room: UUID, day: date, db: Session = Depends(get_db), context: School
         & (StudentAttendance.attendance_date == day) & (StudentAttendance.classroom_id == room)
     )).order_by(Person.last_name, Person.first_name)
     return [dict(id=s.id, enrollment=e.id, name=f"{p.first_name} {p.last_name}", current=e.is_current,
-                 number=s.admission_number, status=status, on_leave=s.id in leave) for e, p, s, status in rows]
+                 number=s.admission_number, status=status, on_leave=s.id in leave,
+                 correctable=bool(correction and status and e.is_current and s.id not in leave)) for e, p, s, status in rows]
 
 
 class Move(BaseModel):
@@ -131,7 +134,7 @@ def mark(room: UUID, payload: Roll, db: Session = Depends(get_db), context: Scho
     from routes import learner_leave as leave
     sid, day = context.school_id, payload.day
     leave.lock_admins(db,sid)
-    leave.unlocked(leave.config(db,sid),day)
+    leave.unlocked(leave.config(db,sid),day,db,room,context)
     requests=leave.approved(db,sid,day)
     if any(k in requests and v!="excused" for k,v in payload.marks.items()):
         raise HTTPException(409,"Approved leave must be recorded as excused. Reload the register.")
@@ -173,3 +176,35 @@ def open_period(db, sid, day):
     if len(period) != 1 or period[0][0].is_closed or period[0][1].is_closed:
         raise HTTPException(409, "Choose a date in one open academic term.")
     return period[0]
+
+
+class Correction(BaseModel):
+    school_id: UUID
+    day: date
+    student: UUID
+    previous: str
+    status: Literal["present","absent","late","excused"]
+
+
+@router.post("/{room}/correct")
+def correct(room: UUID, p: Correction, db: Session=Depends(get_db), context: SchoolContext=Depends(readers)):
+    from routes import learner_leave as leave
+    from utils.school_policy import check_attendance
+    leave.begin(db,context,p)
+    sid=context.school_id
+    if not leave.exception_allowed(leave.config(db,sid),p.day,db,room,context):
+        raise HTTPException(409,"A current daily exception is required.")
+    open_period(db,sid,p.day)
+    check_attendance(db,sid,p.day)
+    if not enrolments(db,context,room,p.day).filter_by(is_current=True,student_id=p.student).with_for_update().first():
+        raise HTTPException(409,"Placement changed.")
+    entry=db.query(StudentAttendance).filter_by(school_id=sid,classroom_id=room,student_id=p.student,
+                                               attendance_date=p.day).with_for_update().first()
+    if not entry or entry.status!=p.previous:
+        raise HTTPException(409,"Attendance changed. Reload the register.")
+    leave.protect(db,sid,entry,context)
+    entry.status=p.status
+    record(db,sid,context.user_id,"attendance.correction",
+           dict(room=str(room),day=str(p.day),previous=p.previous,status=p.status),p.student)
+    db.commit()
+    return dict(status=p.status)

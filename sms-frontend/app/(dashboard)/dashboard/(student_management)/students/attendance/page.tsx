@@ -1,5 +1,7 @@
 "use client"
 
+import {DailyCorrection,LessonRegister} from "@/components/lesson-register"
+
 import { LeaveBoard, MonthlyReport } from "@/components/learner-leave"
 
 import { TaskViews } from "@/components/task-views"
@@ -14,8 +16,8 @@ import api from "@/lib/axios-setup"
 
 type Item = {id:string;name:string}
 type Room = Item & {grade:string;link:string;capacity:number}
-type Options = {rooms:Room[];year:string|null;teachers:Item[];subjects:(Item & {grade:string})[]}
-type Row = Item & {on_leave?:boolean;current:boolean;enrollment:string;number:string;status:string|null}
+type Options = {lessons?:boolean;rooms:Room[];year:string|null;teachers:Item[];subjects:(Item & {grade:string})[]}
+type Row = Item & {correctable?:boolean;on_leave?:boolean;current:boolean;enrollment:string;number:string;status:string|null}
 const base = "/api/workspace/register"
 const selectStyle = "max-w-full rounded-md border bg-background px-3 py-2 text-sm"
 
@@ -83,13 +85,15 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
         <label>Register date<Input type="date" value={day} max={today} onChange={e=>{clear();setDay(e.target.value)}}/></label>
         <p className="py-2 text-sm">{list?.length ?? "…"} learners · {room.capacity} seats</p>
       </div>
+      {data.lessons&&day&&<LessonRegister key={room.id+day} school={id} room={room.id} day={day}/>}
       <TaskViews key={room.id+"-"+room.capacity} label="Class tasks" tasks={[
         { label: "Attendance", icon: "calendar", dialog: true, busy, feedback: error, content: <>
           {!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No learners enrolled on this date.</p> :
             <div className="divide-y rounded-xl border">
               {list.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
                 <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
-                {row.on_leave&&!row.status?<span>Approved leave · Excused</span>:(row.status||!row.current) ? <span className="capitalize">{row.status||"Historical · unmarked"}</span> :
+                {row.correctable&&row.status?<DailyCorrection key={row.status} school={id} room={room.id} day={day}
+                  student={row.id} previous={row.status} refresh={()=>refresh(n=>n+1)}/>:row.on_leave&&!row.status?<span>Approved leave · Excused</span>:(row.status||!row.current) ? <span className="capitalize">{row.status||"Historical · unmarked"}</span> :
                   <select aria-label={"Attendance for "+row.name} className={selectStyle} value={marks[row.id]||""}
                     onChange={e=>setMarks({...marks,[row.id]:e.target.value})}>
                     <option value="">Unmarked</option>{["present","absent","late","excused"].map(s=><option key={s}>{s}</option>)}</select>}

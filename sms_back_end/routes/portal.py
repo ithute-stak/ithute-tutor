@@ -281,7 +281,8 @@ def _teacher_portal(db, context, teacher):
                  Assignment.teacher_id == teacher.id, AssignmentSubmission.status == "submitted",
                  current.filter(TeachingAssignment.class_id == Assignment.class_id,
                                 TeachingAssignment.subject_id == Assignment.subject_id).exists()).all()
-    return dict(portal="teacher", today=school_today(db, sid), learning=learning,
+    from routes.learner_leave import config
+    return dict(portal="teacher", lessons=config(db,sid).lessons, today=school_today(db, sid), learning=learning,
                 schedule=_schedule(db, sid, teacher=teacher.id), teaching_assignments=assignments,
                 pending_marking=[dict(id=i, class_id=c, subject_id=s) for i,c,s in pending])
 

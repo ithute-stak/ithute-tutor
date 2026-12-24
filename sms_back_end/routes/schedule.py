@@ -127,6 +127,9 @@ class Occurrence(BaseModel):
 
 
 def lesson(db,sid,period,day):
+    if db.scalar(text("""SELECT 1 FROM lesson_attendance WHERE school_id=:sid AND period=:period
+                       AND original=:day"""),dict(sid=sid,period=period,day=day)):
+        raise HTTPException(409,"A recorded lesson cannot be rescheduled or skipped.")
     row=db.query(TimetableEntry,AcademicTerm).join(AcademicTerm,AcademicTerm.id==TimetableEntry.term_id).filter(
         TimetableEntry.school_id==sid,TimetableEntry.id==period,AcademicTerm.school_id==sid,
         AcademicTerm.is_closed.is_(False),AcademicTerm.start_date<=day,AcademicTerm.end_date>=day,

@@ -1,5 +1,7 @@
 "use client"
 
+import {DailyCorrection,LessonRegister} from "@/components/lesson-register"
+
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
 import {useState,type FormEvent} from "react"
@@ -13,7 +15,7 @@ export type Course={id:string,class_id:string,subject_id:string,academic_year_id
 export type Scope={id:string,course:Course,today:string}
 import {field,muted,panel,config,useList,Load} from "./portal-controls"
 
-type Learner={on_leave?:boolean,id:string,name:string,number:string,current:boolean,status?:string}
+type Learner={correctable?:boolean;on_leave?:boolean,id:string,name:string,number:string,current:boolean,status?:string}
 function Roll({id,course,day}:{id:string,course:Course,day:string}){
   const base="/api/workspace/register/"+course.class_id
   const {rows,error,reload}=useList<Learner>(id,base+"?day="+day)
@@ -36,7 +38,8 @@ function Roll({id,course,day}:{id:string,course:Course,day:string}){
       {!!open.length&&<Button variant="outline" onClick={()=>edit({...Object.fromEntries(open.map(r=>[r.id,"present"])),...marks})}>Mark remaining present</Button>}</div>
     {rows.map(r=><div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
       <div><b>{r.name}</b><p className={muted}>{r.number}</p></div>
-      {r.on_leave&&!r.status?<span>Approved leave · Excused</span>:r.status||!r.current?<span className="capitalize">{r.status||"Former learner"}</span>:
+      {r.correctable&&r.status?<DailyCorrection key={r.status} school={id} room={course.class_id} day={day}
+        student={r.id} previous={r.status} refresh={reload}/>:r.on_leave&&!r.status?<span>Approved leave · Excused</span>:r.status||!r.current?<span className="capitalize">{r.status||"Former learner"}</span>:
       <select aria-label={"Attendance for "+r.name} className={field+" max-w-40"} value={marks[r.id]??""} onChange={e=>edit({...marks,[r.id]:e.target.value})}>
         <option disabled value="">Select status</option>
         {["present","absent","late","excused"].map(s=><option key={s} value={s}>{s}</option>)}
@@ -47,7 +50,7 @@ function Roll({id,course,day}:{id:string,course:Course,day:string}){
   </fieldset></FormDialog>
 }
 
-export function Attendance({id,course,today}:Scope){
+export function Attendance({id,course,today,lessons}:Scope & {lessons?:boolean}){
   const [day,setDay]=useState(today)
   const starts=course.terms.map(term=>term.start).sort()
   const first=starts[0]
@@ -58,6 +61,7 @@ export function Attendance({id,course,today}:Scope){
     <p className={muted}>One register per class per day, shared across subjects.</p>
     {!first?<p role="status">No open terms for this class.</p>:first>today?opens:<>
       <label className="block max-w-xs">School date<input type="date" className={field} min={first} max={today} value={day} onChange={e=>setDay(e.target.value)}/></label>
+      {lessons&&available&&<LessonRegister key={course.id+day} school={id} room={course.class_id} assignment={course.id} day={day}/>}
       {available?<Roll key={day} id={id} day={day} course={course}/>:<>
         <p>Choose a date in an open term, up to today.</p>
         {opens}
