@@ -99,6 +99,12 @@ def year_for(db, sid, year, writing=False):
 
 @router.put("/plan")
 def assign(cmd: Assignment, db: Session = Depends(get_db), ctx: SchoolContext = Depends(planner)):
+    result = assign_in_transaction(cmd, db, ctx)
+    db.commit()
+    return result
+
+
+def assign_in_transaction(cmd, db, ctx):
     lock(db, ctx, cmd)
     sid = ctx.school_id
     e = db.query(StudentEnrollment).filter_by(id=cmd.placement, school_id=sid).with_for_update().first()
@@ -134,7 +140,6 @@ def assign(cmd: Assignment, db: Session = Depends(get_db), ctx: SchoolContext = 
         data.update(draft=str(cmd.draft), revision=row.revision, grade=str(plan.grade), name=plan.name,
                     reduction=str(cmd.reduction), summary=result)
     key = log(db, ctx, "plan", data, placement=e.id)
-    db.commit()
     return dict(version=key)
 
 

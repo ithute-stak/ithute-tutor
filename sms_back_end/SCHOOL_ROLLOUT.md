@@ -641,3 +641,32 @@ The register uses the school calendar date and includes closed enrolments only.
 - The invoice check groups open balances by currency. Legacy invoices use school currency.
   It does not apply credits or change any payment.
 - Per-row retries, reversal checks and ceremony registration remain separate follow-up work.
+
+## Phase 12 · Placement review and graduation ceremonies
+
+Apply tutor20270127_progression and refresh the existing runtime grants before
+starting the API. The progression_events table has forced school row security and
+append-only access. Preserve it if rolling back the application.
+
+In Academic year-end → Leavers and alumni → Register settings, school administrators
+can enable corrections, course assignment, fee plan assignment and ceremonies
+separately. All four start disabled. No existing school is opted in.
+
+- Check one decision at a time while drafting. The final preview and year change
+  still validate the complete roster and commit as one transaction.
+- Placement review uses the exact new enrolment IDs recorded on new completions.
+  Previous runs remain read-only. Change a current continuing learner’s class with
+  a reason or reverse the most recent correction. The original signed-off run stays
+  in history. This does not reopen closed years or restore a departed learner.
+  Grade order, capacity, attendance, reports, assessment activity, leave, pending
+  transfers, finance and registration dependencies can prevent changes.
+- Initial course and fee plan assignments can be made together. A rejected selection
+  rolls back both, records a failed row and allows a retry. Correct a stale selection
+  before resubmitting. Existing assignments use their original management screens.
+  No invoice, payment or credit is created here.
+- Create ceremonies for a graduating school year. Restrict them to selected course
+  offerings or allow all verified graduates in that year. Configure the venue, date,
+  total seats, guests per graduate and document checklists. Staff verify documents
+  outside Tutor. Only the confirmation and guest names are stored with the booking.
+  The reservation count includes graduates. Cancel a booking to release its seats.
+  Closing registration keeps the roster and does not alter graduation outcomes.

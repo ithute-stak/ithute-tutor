@@ -163,6 +163,8 @@ def _review(data, plan):
         order = data.get("grade_order")
         if order:
             grade = rooms[learner["room"]]["grade"]
+            if grade not in order:
+                raise HTTPException(422, "Add this grade to the school progression order.")
             if c.action == "graduate" and grade != order[-1]:
                 raise HTTPException(422, "Graduation is only available in the final grade.")
             if c.action == "promote":
@@ -199,6 +201,25 @@ def _review(data, plan):
                                  overrides=overrides))
 
 
+@router.post("/check/{enrollment}")
+def check_row(enrollment: UUID, plan: Plan, db: Session = Depends(get_db),
+              context: SchoolContext = Depends(managers)):
+    """Validate a single choice against the current roster and other selected seats."""
+    data = _workspace(db, context.school_id)[0]
+    roster = {l["enrollment"]: l for l in data["learners"]}
+    choices = {c.enrollment:c for c in plan.decisions}
+    if (len(choices) != len(plan.decisions) or not choices.keys() <= roster.keys()
+            or enrollment not in choices):
+        raise HTTPException(409, "Check one current placement and remove duplicate decisions.")
+    chosen = choices[enrollment]
+    other = sum(1 for key,c in choices.items() if key != enrollment and c.destination == chosen.destination)
+    subset = dict(data, learners=[roster[enrollment]], rooms=[
+        dict(r, reserved=r["reserved"] + (other if r["id"] == chosen.destination else 0))
+        for r in data["rooms"] if r["id"] in (roster[enrollment]["room"], chosen.destination)])
+    checked = _review(subset, plan.model_copy(update={"decisions":[chosen]}))
+    return dict(enrollment=enrollment, overrides=checked["overrides"])
+
+
 @router.post("/preview")
 def preview(plan: Plan, db: Session = Depends(get_db), context: SchoolContext = Depends(managers)):
     data = _workspace(db, context.school_id)[0]
@@ -212,7 +233,7 @@ def preview(plan: Plan, db: Session = Depends(get_db), context: SchoolContext = 
 @router.get("/history")
 def history(db: Session = Depends(get_db), context: SchoolContext = Depends(managers)):
     return db.execute(text("""SELECT id, created_at, action, details->'plan' AS plan,
-        details->'counts' AS counts, details->>'year' AS year, details->>'next_year' AS next_year
+        details->'placements' AS placements, details->'counts' AS counts, details->>'year' AS year, details->>'next_year' AS next_year
         FROM tutor_access_log WHERE school_id=:sid AND
         (action='year_end.complete' OR id=(SELECT id FROM tutor_access_log
             WHERE school_id=:sid AND actor_id=:actor AND action='year_end.preview'
@@ -261,14 +282,17 @@ def complete(payload: Confirm, db: Session = Depends(get_db), context: SchoolCon
     for term in past:
         term.is_closed, term.is_current = True, False
     db.flush()
+    created = {}
     for old in outgoing:
         c = choices[old.id]
         if c.destination:
-            db.add(StudentEnrollment(school_id=sid, student_id=old.student_id, class_id=c.destination,
+            created[old.id] = StudentEnrollment(school_id=sid, student_id=old.student_id, class_id=c.destination,
                 start_date=target.start_date, academic_year_id=target.id, academic_year=target.name,
-                term_id=first.id, term=first.name, status="active", is_current=True))
+                term_id=first.id, term=first.name, status="active", is_current=True)
+            db.add(created[old.id])
+    db.flush()
     target.is_current = first.is_current = True
-    receipt = dict(year=source.name, next_year=target.name, counts=previous["counts"],
+    receipt = dict(placements={str(k):str(e.id) for k,e in created.items()}, year=source.name, next_year=target.name, counts=previous["counts"],
                    preview=str(payload.preview), plan=previous["plan"])
     key = record(db, sid, context.user_id, "year_end.complete", receipt)
     db.commit()

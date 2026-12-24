@@ -278,7 +278,7 @@ def approve(payload: Approval, db: Session = Depends(get_db), context: SchoolCon
     return register(db, context, payload, snapshot, "superseded")
 
 
-def register(db, context, payload, snapshot, status):
+def register(db, context, payload, snapshot, status, *, commit=True):
     sid, pid = context.school_id, payload.placement
     db.execute(text("""UPDATE course_requests SET status=:status WHERE school_id=:sid AND placement=:pid
                        AND status='pending'"""), dict(sid=sid, pid=pid, status=status))
@@ -287,7 +287,8 @@ def register(db, context, payload, snapshot, status):
         dict(sid=sid, pid=pid, rev=payload.revision+1, course=payload.course,
              data=json.dumps(snapshot), actor=context.user_id))
     record(db, sid, context.user_id, "subjects.approve", dict(placement=str(pid), revision=payload.revision+1))
-    db.commit()
+    if commit:
+        db.commit()
     return snapshot
 
 
