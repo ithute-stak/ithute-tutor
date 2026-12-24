@@ -292,3 +292,18 @@ Apply tutor20270118_schedule before the API release. Grant SELECT, INSERT and UP
 - Select the assessment date and expand Assessments on this date. Choose the matching teaching assignment, room and time. Only one reservation can be linked to an unlocked assessment. Changing a slot does not change the mark book, assessment date, quiz availability or result publication.
 - Schedule interviews through Admissions. Applicant policy and consent still apply. Enable confirmed rooms to restrict venues to the school directory. Panel members plus the applicant must fit. Use a single local day. The existing applicant portal shows the guardian's own active appointment. The timetable shows only occupied time and venue. Rescheduling still replaces scores and queues the existing guardian notification.
 - Teachers, active learners and linked guardians see a dated timetable when opening or reloading the page. The weekly template is reference only. Moved lessons appear automatically. Assessment slots and generic assigned bookings are separate opt-ins. Untagged room reservations, applicant data, assessment titles and booking notes stay out of class feeds. Unlinking a guardian blocks subsequent reads.
+
+### Phase 7 · Daily attendance and learner leave
+
+Apply tutor20270119_leave before updating the API. Grant the restricted runtime
+SELECT, INSERT and UPDATE on learner_leave_rules and learner_leave, and SELECT,
+INSERT and DELETE on leave_marks. Verify forced school row security on all three.
+No backfill is required. Keep these tables if rolling the application back.
+
+School Configurations → Learner leave controls requesters, categories, duration,
+backdating, required reasons and the inclusive daily attendance lock. Requests are
+off until enabled. Blank limits add no restriction to the existing calendar.
+Managers review school-wide requests in the class register. The monthly report
+uses the selected class and register month and counts only recorded days.
+Future approvals appear in the register for teachers to save as excused on the day.
+Cancellation reverses only linked marks, subject to open periods and locks.

@@ -1,0 +1,304 @@
+"""School-local learner leave. A future approval never creates a future mark."""
+from calendar import monthrange
+from datetime import date, timedelta
+from typing import Literal
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from database.session import get_db
+from database.multi_tenant_school_management.models import (
+    ParentStudent, Person, StudentAttendance, StudentEnrollment, SchoolClass, Student,
+)
+from database.multi_tenant_school_management.models.academic_core import AcademicTerm, AcademicYear
+from routes.workspace_access import lock_admins, record
+from utils.school_context import SchoolContext, require_school_roles
+from utils.school_date import school_today
+from utils.school_policy import rules_for
+
+router = APIRouter(prefix="/learner-leave", tags=["Learner leave"])
+manage = require_school_roles("school_admin","principal","vice_principal")
+family = require_school_roles("parent","guardian","student","prefect")
+
+
+class Scoped(BaseModel):
+    model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    school_id: UUID
+
+
+class Rules(Scoped):
+    revision: int = Field(ge=0)
+    guardians: bool = False
+    learners: bool = False
+    categories: list[str] = Field(default_factory=list,max_length=100)
+    maximum: int | None = Field(default=None,gt=0)
+    backdate: int | None = Field(default=None,ge=0)
+    reason_required: bool = False
+    locked_through: date | None = None
+
+    @model_validator(mode="after")
+    def valid(self):
+        if (self.guardians or self.learners) and not self.categories:
+            raise ValueError("Add leave categories before enabling requests.")
+        if any(not x or len(x)>100 for x in self.categories) or len(set(x.casefold() for x in self.categories))!=len(self.categories):
+            raise ValueError("Use distinct category names.")
+        return self
+
+
+class Request(Scoped):
+    student: UUID
+    starts: date
+    ends: date
+    category: str = Field(min_length=1,max_length=100)
+    reason: str = Field(default="",max_length=1000)
+
+
+class Action(Scoped):
+    id: UUID
+
+
+def begin(db,ctx,p):
+    if p.school_id!=ctx.school_id:
+        raise HTTPException(403,"School changed.")
+    lock_admins(db,ctx.school_id)
+
+
+def config(db,sid):
+    data=db.scalar(text("SELECT data FROM learner_leave_rules WHERE school_id=:sid"),dict(sid=sid))
+    return Rules.model_validate(data) if data else Rules(school_id=sid,revision=0)
+
+
+def finish(db,ctx,event,key):
+    record(db,ctx.school_id,ctx.user_id,"learner_leave."+event,dict(id=str(key)))
+    db.commit()
+    return dict(id=key)
+
+
+@router.get("/rules")
+def settings(db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
+    return config(db,context.school_id)
+
+
+@router.put("/rules")
+def configure(p: Rules, db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
+    begin(db,context,p)
+    if config(db,p.school_id).revision!=p.revision:
+        raise HTTPException(409,"Settings changed. Reload before saving.")
+    new=p.model_copy(update={"revision":p.revision+1})
+    db.execute(text("""INSERT INTO learner_leave_rules VALUES (:sid,CAST(:data AS jsonb))
+        ON CONFLICT(school_id) DO UPDATE SET data=excluded.data"""),dict(sid=p.school_id,data=new.model_dump_json()))
+    finish(db,context,"configure",p.school_id)
+    return new
+
+
+def unlocked(cfg,day):
+    if cfg.locked_through and day<=cfg.locked_through:
+        raise HTTPException(409,"This attendance date is locked by the school.")
+
+
+def active(db,sid,student):
+    row=db.query(StudentEnrollment).filter_by(school_id=sid,student_id=student,is_current=True,status="active").first()
+    if not row or not row.class_id or not row.academic_year_id:
+        raise HTTPException(409,"An active placement with an academic year is required.")
+    return row
+
+
+def access(db,ctx,student):
+    if ctx.role in {"parent","guardian"}:
+        if not db.query(ParentStudent).filter_by(school_id=ctx.school_id,parent_id=ctx.user_id,student_id=student).first():
+            raise HTTPException(403,"Select a linked learner.")
+    elif ctx.role not in {"student","prefect"} or student!=ctx.user_id:
+        raise HTTPException(403,"Select your own record.")
+    return active(db,ctx.school_id,student)
+
+
+def enabled(cfg,ctx):
+    return cfg.guardians if ctx.role in {"parent","guardian"} else cfg.learners
+
+
+def school_days(db,cfg,e,start,end):
+    sid=cfg.school_id
+    year=db.query(AcademicYear).filter_by(id=e.academic_year_id,school_id=sid,is_closed=False).first()
+    if (not year or not year.start_date<=start<=end<=year.end_date or
+            (e.start_date and start<e.start_date) or (e.end_date and end>e.end_date)):
+        raise HTTPException(422,"Choose dates within this active placement and open year.")
+    rules=rules_for(db,sid)
+    terms=db.query(AcademicTerm).filter_by(academic_year_id=year.id,school_id=sid).all()
+    days={}
+    for i in range((end-start).days+1):
+        d=start+timedelta(days=i)
+        if d.isoweekday() not in rules.attendance_days or any(h.start<=d<=h.end for h in rules.holidays):
+            continue
+        matches=[t for t in terms if t.start_date<=d<=t.end_date]
+        if not matches:
+            continue
+        if len(matches)!=1 or matches[0].is_closed:
+            raise HTTPException(409,"Each leave day must belong to one open term.")
+        unlocked(cfg,d)
+        days[d]=matches[0].id
+    if not days or (cfg.maximum and len(days)>cfg.maximum):
+        raise HTTPException(422,"Select at least one school day within the leave limit.")
+    return days
+
+
+def history(db,ctx,student=None):
+    sid=ctx.school_id
+    params=dict(sid=sid)
+    scope=""
+    if student:
+        scope=" AND student=:student AND requester=:actor"
+        params.update(student=student,actor=ctx.user_id)
+    rows=db.execute(text("""SELECT id,student,starts,ends,category,reason,status,days FROM learner_leave
+        WHERE school_id=:sid"""+scope+" ORDER BY created_at DESC"),params).mappings().all()
+    if student:
+        return rows
+    names={id:f"{first} {last} · {number}" for id,first,last,number in db.query(
+        Student.id,Person.first_name,Person.last_name,Student.admission_number).join(
+        Person,Person.id==Student.id).filter(Student.id.in_([r.student for r in rows]))}
+    return [dict(r,name=names.get(r.student,"Former learner")) for r in rows]
+
+
+@router.get("/review")
+def review(db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
+    return history(db,context)
+
+
+@router.get("/mine")
+def mine(student: UUID, db: Session=Depends(get_db), context: SchoolContext=Depends(family)):
+    access(db,context,student)
+    cfg=config(db,context.school_id)
+    return dict(enabled=enabled(cfg,context),categories=cfg.categories,maximum=cfg.maximum,
+                reason_required=cfg.reason_required,requests=history(db,context,student))
+
+
+@router.post("/request")
+def request(p: Request, db: Session=Depends(get_db), context: SchoolContext=Depends(family)):
+    begin(db,context,p)
+    sid=context.school_id
+    e=access(db,context,p.student)
+    cfg=config(db,sid)
+    if not enabled(cfg,context):
+        raise HTTPException(403,"Leave requests are disabled.")
+    if p.category not in cfg.categories or (cfg.reason_required and not p.reason):
+        raise HTTPException(422,"Check the category and reason.")
+    if cfg.backdate is not None and (school_today(db,sid)-p.starts).days>cfg.backdate:
+        raise HTTPException(422,"This request starts too far in the past.")
+    days=list(school_days(db,cfg,e,p.starts,p.ends))
+    if db.scalar(text("""SELECT 1 FROM learner_leave WHERE school_id=:sid AND student=:student
+        AND status IN ('pending','approved') AND days && CAST(:days AS date[])"""),
+        dict(sid=sid,student=p.student,days=days)):
+        raise HTTPException(409,"Leave already requested for one of these school days.")
+    key=uuid4()
+    db.execute(text("""INSERT INTO learner_leave(school_id,id,student,requester,category,reason,starts,ends,days,status)
+        VALUES (:school_id,:id,:student,:actor,:category,:reason,:starts,:ends,:days,'pending')"""),
+        dict(**p.model_dump(),id=key,actor=context.user_id,days=days))
+    return finish(db,context,"request",key)
+
+
+def approved(db,sid,day):
+    return {r.student:r.id for r in db.execute(text("""SELECT student,id FROM learner_leave
+        WHERE school_id=:sid AND status='approved' AND :day=ANY(days)"""),dict(sid=sid,day=day))}
+
+
+def link(db,sid,request_id,mark,restore=False):
+    db.flush()
+    db.execute(text("INSERT INTO leave_marks(school_id,request,attendance,restore_absence) VALUES (:sid,:id,:mark,:restore)"),
+               dict(sid=sid,id=request_id,mark=mark.id,restore=restore))
+
+
+def protect(db,sid,mark):
+    unlocked(config(db,sid),mark.attendance_date)
+    if mark.student_id in approved(db,sid,mark.attendance_date) or db.scalar(text("SELECT 1 FROM leave_marks WHERE school_id=:sid AND attendance=:id"),dict(sid=sid,id=mark.id)):
+        raise HTTPException(409,"Cancel approved leave before changing this mark.")
+
+
+def apply(db,sid,row):
+    cfg=config(db,sid)
+    e=active(db,sid,row.student)
+    days=school_days(db,cfg,e,row.starts,row.ends)
+    if list(days)!=row.days:
+        raise HTTPException(409,"School days changed. Decline and request the revised dates.")
+    today=school_today(db,sid)
+    existing={m.attendance_date:m for m in db.query(StudentAttendance).filter_by(
+        school_id=sid,student_id=row.student).filter(StudentAttendance.attendance_date.in_(list(days))).with_for_update()}
+    if any(m.status in ("present","late") or m.classroom_id!=e.class_id for m in existing.values()):
+        raise HTTPException(409,"Attendance conflicts with this request. Review the register first.")
+    for day,term in days.items():
+        if day>today:
+            continue
+        mark=existing.get(day)
+        if mark and mark.status=="excused":
+            continue
+        if not mark:
+            mark=StudentAttendance(school_id=sid,student_id=row.student,classroom_id=e.class_id,
+                attendance_date=day,academic_year_id=e.academic_year_id,term_id=term)
+            db.add(mark)
+        mark.status="excused"
+        link(db,sid,row.id,mark,day in existing)
+
+
+def undo(db,sid,row):
+    from routes.register import open_period
+    cfg=config(db,sid)
+    owned=db.execute(text("SELECT attendance,restore_absence FROM leave_marks WHERE school_id=:sid AND request=:id"),
+                     dict(sid=sid,id=row.id)).all()
+    marks=[]
+    for key,restore in owned:
+        mark=db.query(StudentAttendance).filter_by(school_id=sid,id=key,student_id=row.student).with_for_update().one()
+        unlocked(cfg,mark.attendance_date)
+        open_period(db,sid,mark.attendance_date)
+        if mark.status!="excused":
+            raise HTTPException(409,"Attendance has changed. Review the register.")
+        marks.append((mark,restore))
+    db.execute(text("DELETE FROM leave_marks WHERE school_id=:sid AND request=:id"),dict(sid=sid,id=row.id))
+    for mark,restore in marks:
+        if restore:
+            mark.status="absent"
+        else:
+            db.delete(mark)
+
+
+@router.post("/{decision}")
+def decide(decision: Literal["approve","decline","cancel","withdraw"], p: Action, db: Session=Depends(get_db),
+           context: SchoolContext=Depends(require_school_roles("school_admin","principal","vice_principal","parent","guardian","student","prefect"))):
+    begin(db,context,p)
+    sid=context.school_id
+    row=db.execute(text("SELECT * FROM learner_leave WHERE school_id=:school_id AND id=:id FOR UPDATE"),p.model_dump()).first()
+    if not row or row.status!=("approved" if decision=="cancel" else "pending"):
+        raise HTTPException(409,"Request unavailable or already changed.")
+    if decision=="withdraw":
+        access(db,context,row.student)
+        if row.requester!=context.user_id:
+            raise HTTPException(403,"Only the requester may withdraw.")
+    else:
+        manage(context)
+        if decision=="approve":
+            apply(db,sid,row)
+        if decision=="cancel":
+            undo(db,sid,row)
+    status={"approve":"approved","decline":"declined","withdraw":"withdrawn","cancel":"cancelled"}[decision]
+    db.execute(text("UPDATE learner_leave SET status=:status WHERE school_id=:school_id AND id=:id"),
+               dict(**p.model_dump(),status=status))
+    return finish(db,context,status,p.id)
+
+
+@router.get("/report")
+def monthly(room: UUID, month: date, db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
+    sid=context.school_id
+    if not db.query(SchoolClass).filter_by(school_id=sid,class_id=room).first():
+        raise HTTPException(404,"Class unavailable.")
+    first=month.replace(day=1)
+    last=month.replace(day=monthrange(month.year,month.month)[1])
+    rows=db.query(StudentAttendance,Person,Student).join(Person,Person.id==StudentAttendance.student_id).join(
+        Student,Student.id==Person.id).filter(StudentAttendance.school_id==sid,StudentAttendance.classroom_id==room,
+        StudentAttendance.attendance_date.between(first,last)).order_by(Person.last_name,Person.first_name)
+    totals={}
+    for m,p,s in rows:
+        item=totals.setdefault(s.id,dict(id=s.id,name=f"{p.first_name} {p.last_name} · {s.admission_number}",
+                                        present=0,absent=0,excused=0,late=0))
+        if m.status in ("present","absent","excused","late"):
+            item[m.status]+=1
+    return list(totals.values())

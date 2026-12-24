@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import StudentAttendance, StudentEnrollment
+from routes import learner_leave as leave
 from routes.register import TEACHERS, assigned, open_period
 from database.multi_tenant_school_management.schemas.student_attendance import (
     StudentAttendanceCreate,
@@ -51,6 +52,11 @@ def create_student_attendance(
         require_school_roles("school_admin", "principal", "vice_principal", "teacher", "class_teacher", "registrar")
     ),
 ):
+    leave.lock_admins(db,context.school_id)
+    leave.unlocked(leave.config(db,context.school_id),payload.attendance_date)
+    request_id=leave.approved(db,context.school_id,payload.attendance_date).get(payload.student_id)
+    if request_id and payload.status!="excused":
+        raise HTTPException(409,"Approved leave must be recorded as excused.")
     enrollment = (
         db.query(StudentEnrollment)
         .filter(
@@ -91,6 +97,8 @@ def create_student_attendance(
     attendance.term_id = term.id if term else None
     if attendance.classroom_id is None:
         attendance.classroom_id = enrollment.class_id
+    if request_id:
+        leave.link(db,context.school_id,request_id,attendance)
     db.commit()
     db.refresh(attendance)
     return attendance
@@ -125,10 +133,12 @@ def update_student_attendance(
         require_school_roles("school_admin", "principal", "vice_principal", "teacher", "class_teacher", "registrar")
     ),
 ):
+    leave.lock_admins(db,context.school_id)
     attendance = _school_record(db, attendance_id, context)
     if attendance is None:
         raise HTTPException(status_code=404, detail="Attendance record not found in this school")
 
+    leave.protect(db,context.school_id,attendance)
     open_period(db, context.school_id, attendance.attendance_date)
     if payload.status is not None and payload.status not in {"present", "late", "absent", "excused"}:
         raise HTTPException(422, "Invalid attendance status")
@@ -151,9 +161,11 @@ def delete_student_attendance_route(
         require_school_roles("school_admin", "principal", "vice_principal", "registrar")
     ),
 ):
+    leave.lock_admins(db,context.school_id)
     entry = _school_record(db, attendance_id, context)
     if entry is None:
         raise HTTPException(status_code=404, detail="Attendance record not found in this school")
+    leave.protect(db,context.school_id,entry)
     open_period(db, context.school_id, entry.attendance_date)
     attendance = delete_attendance(db, attendance_id)
     if not attendance:
