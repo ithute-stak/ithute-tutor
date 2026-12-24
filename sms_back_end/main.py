@@ -76,7 +76,7 @@ from routes import school_services
 from routes import school_setup
 from routes import register
 from routes import families
-from routes.finance_management import desk, planning, batches
+from routes.finance_management import desk, planning, batches, family_invoices
 from utils.startup_seed import run_startup_seed
 from ws import connection_api
 
@@ -217,6 +217,7 @@ app.include_router(families.router)
 app.include_router(desk.router)
 app.include_router(planning.router)
 app.include_router(batches.router)
+app.include_router(family_invoices.router)
 app.include_router(onboarding.router)
 app.include_router(school.router)
 app.include_router(person.router)

@@ -1,3 +1,4 @@
+from routes.finance_management import family_invoices
 from utils.registration import selected
 from decimal import Decimal
 from uuid import UUID
@@ -115,12 +116,14 @@ def _profile(db, sid, enrollment):
 
 
 def _statement(db, sid, student):
+    access = family_invoices.policy(db, sid)
     invoices = db.query(FeeInvoice).filter_by(school_id=sid, student_id=student).order_by(
         FeeInvoice.created_at.desc(), FeeInvoice.id).all()
     payments = db.query(FeePayment).filter_by(school_id=sid, student_id=student).order_by(
         FeePayment.created_at.desc(), FeePayment.id).all()
     return dict(
-        invoices=[dict(number=i.invoice_number, description=i.description, year=i.academic_year,
+        invoices=[dict(pdf_id=i.id if access.allows(i) else None,
+                       number=i.invoice_number, description=i.description, year=i.academic_year,
                        due=i.due_date, billed=str(i.amount_due or 0), paid=str(i.amount_paid or 0),
                        balance=str(i.balance or 0), status=i.status) for i in invoices],
         payments=[dict(number=p.payment_number, date=p.created_at.date(), amount=str(p.amount_paid))
@@ -212,9 +215,7 @@ def _learner_portal(db, context):
                 learning=module_enabled(db, context.school_id, "learning"))
 
 
-@router.get("/family/{student_id}/statement.pdf")
-def family_statement(student_id: UUID, db: Session = Depends(get_db),
-                     context: SchoolContext = Depends(get_school_context)):
+def _require_family(db, context, student_id):
     sid = context.school_id
     if context.role not in ("parent", "guardian") or not db.query(ParentStudent).filter_by(
             school_id=sid, student_id=student_id, parent_id=context.user_id).first():
@@ -223,6 +224,29 @@ def family_statement(student_id: UUID, db: Session = Depends(get_db),
         school_id=sid, student_id=student_id, status="active", is_current=True).first()
     if not enrollment:
         raise HTTPException(404, "No active enrolment")
+    return enrollment
+
+
+@router.get("/family/{student_id}/invoices/{invoice_id}.pdf")
+def family_invoice(student_id: UUID, invoice_id: UUID, db: Session = Depends(get_db),
+                   context: SchoolContext = Depends(get_school_context)):
+    _require_family(db, context, student_id)
+    sid = context.school_id
+    invoice = db.query(FeeInvoice).filter_by(school_id=sid, student_id=student_id, id=invoice_id).first()
+    access = family_invoices.policy(db, sid)
+    if not invoice or not access.allows(invoice):
+        raise HTTPException(404, "Invoice unavailable")
+    person = db.get(Person, student_id)
+    name = f"{person.first_name} {person.last_name}" if person else "Learner"
+    return family_invoices.render(db, db.get(School, sid), invoice, name,
+                                  db.get(Student, student_id).admission_number, access)
+
+
+@router.get("/family/{student_id}/statement.pdf")
+def family_statement(student_id: UUID, db: Session = Depends(get_db),
+                     context: SchoolContext = Depends(get_school_context)):
+    sid = context.school_id
+    enrollment = _require_family(db, context, student_id)
     school = db.get(School, sid)
     person = db.get(Person, student_id)
     statement = _statement(db, sid, student_id)

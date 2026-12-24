@@ -1,4 +1,5 @@
 "use client"
+import {InvoiceAccess} from "@/components/invoice-access"
 import {Billing} from "@/components/billing"
 import {FeePlanning} from "@/components/fee-planning"
 
@@ -193,16 +194,18 @@ function Finance({initial}:{initial:string}){
   const planner=fees&&role!=="cashier"
   const planning=planner&&tab==="planning"
   const billing=planner&&tab==="batches"
+  const access=role==="school_admin"&&tab==="access"
   const pay=payroll&&(!fees||tab==="payroll")
   const {id,name,currency}=workspace.school
   return <main className="mx-auto w-full max-w-5xl space-y-5 p-4 md:p-8">
     <h1 className="text-2xl font-semibold">{name} · Finance</h1>
     <nav className="flex flex-wrap gap-3">
-      {fees&&<Button variant={pay||planning||billing?"outline":"default"} onClick={()=>setTab("fees")}>Student fees</Button>}
+      {fees&&<Button variant={pay||planning||billing||access?"outline":"default"} onClick={()=>setTab("fees")}>Student fees</Button>}
       {planner&&<Button variant={planning?"default":"outline"} onClick={()=>setTab("planning")}>Fee planning</Button>}
       {planner&&<Button variant={billing?"default":"outline"} onClick={()=>setTab("batches")}>Learner billing</Button>}
+      {role==="school_admin"&&<Button variant={access?"default":"outline"} onClick={()=>setTab("access")}>Invoice access</Button>}
       {payroll&&<Button variant={pay?"default":"outline"} onClick={()=>setTab("payroll")}>Payroll</Button>}
     </nav>
-    {billing?<Billing key={id} school={id} admin={role==="school_admin"}/>:planning?<FeePlanning key={id} school={id}/>:<LedgerView key={id+pay} id={id} role={role} pay={pay} currency={currency}/>}
+    {access?<InvoiceAccess key={id} school={id}/>:billing?<Billing key={id} school={id} admin={role==="school_admin"}/>:planning?<FeePlanning key={id} school={id}/>:<LedgerView key={id+pay} id={id} role={role} pay={pay} currency={currency}/>}
   </main>
 }
