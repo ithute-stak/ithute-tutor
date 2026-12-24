@@ -437,3 +437,56 @@ lesson_progress. Both use forced school row security.
   effect on assessments, marks or informal practice.
 - Withdrawing a path or disabling paths preserves progress. Only steps in the
   current list count. Removing and restoring a step restores its completion.
+
+## Phase 9 — Online quizzes and skills portfolios
+
+Apply tutor20270123_quizzes before starting the API. It extends the existing
+school-protected assessments and quiz_attempts tables. No settings or attempts
+are backfilled. Before release, finish marking any legacy attempts attached
+to assessments that have already been published. Publication now closes
+delivery, even without a lock. Existing published results remain unchanged.
+
+### School rules
+
+Open School Configurations and review Online quizzes and Skills portfolios
+separately. The existing review, effective date and history apply. Each new
+online quiz, test or exam takes a copy of the active school's quiz rules
+when a manager opens it. Reopening does not reset this copy or any attempts.
+Previously opened quizzes retain one untimed attempt with no passing threshold.
+
+- Minutes empty means untimed. Setting minutes enables automatic submission.
+  Starting an attempt starts its clock before questions are shown. The server
+  persists each acknowledged draft. Resume retrieves the original deadline
+  and answers. A stale write cannot replace a newer draft.
+- At the deadline, only the last server-saved answers count. Browser closure
+  and loss of connectivity do not pause a timer. The API also sweeps expired
+  attempts every 15 seconds and on restart. Closing may take a polling cycle.
+  Failed processing is retried. Check server logs for deferred attempts after
+  changes to enrolment or academic periods. A changed roster does not grant
+  permission to write an out-of-scope grade.
+- Attempts include the first sitting. Clear the limit for unlimited retakes.
+  The next sitting is available after marking, subject to the limit and any
+  stop-on-pass rule. Written responses require staff marking.
+- Select first, latest, highest or average. Every fully graded sitting records
+  its raw score and the resulting grade book score at that point. Averages
+  round half up to two decimal places. The optional pass threshold compares
+  this grade book score against the maximum as a percentage. The grade book
+  keeps one result per learner and assessment. Managers publish separately.
+  Publication waits for open attempts and marking, and follows moderation.
+
+### Skills
+
+Use the Skill or topic name field when writing quiz questions. Enable skills
+portfolios and optionally list exact topic names in school rules. Empty means
+all tagged topics. Current class and subject registration determine access.
+Learners open Learning materials → Skills portfolio. Teachers select Skills
+portfolios for a current course. Managers use Learning centre → Lessons →
+Skills portfolios and choose a class and subject.
+
+Evidence comes from graded attempts on published assessments in the learner's
+current class and academic year. Enabling the feature includes qualifying
+existing evidence. Each topic is grouped by subject and sitting. Select all
+points, the latest sitting or the best sitting for each skill. The minimum
+counts distinct sittings, including retakes. Clear the threshold for progress
+only. Changing portfolio rules recalculates the view without editing marks,
+questions, published reports or informal practice.

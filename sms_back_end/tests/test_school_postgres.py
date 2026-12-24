@@ -1025,6 +1025,68 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     # 40% assignment at 80, 60% quizzes at (100 + 3 * 60) / 4.
     final = report_card(student.id, term.id, db, learner)
     assert final["overall_percentage"] == 74 and final["overall_grade"] == "Developing"
+    from utils.school_policy import QuizPolicy, PortfolioPolicy
+    from datetime import timedelta as delta
+    from decimal import Decimal as D
+    rules = get_configuration(db, ctx)
+    rules.rules.quizzes = QuizPolicy(minutes=3, attempts=2, basis="average", passing=50, until_pass=True)
+    rules.rules.portfolio = PortfolioPolicy(enabled=True, skills=["Halves"], threshold=50, minimum=2)
+    rules = save_configuration(rules, db, ctx)
+    timed = create_assessment(test.model_copy(update={"title":"Timed","assessment_type":"quiz"}), db, staff)
+    q = quiz.add_quiz_question(timed.id, quiz.QuizQuestionCreate(
+        prompt="Half of six", topic_key="Halves", correct_answer="3", points=50), db, staff)
+    quiz.open_quiz(timed.id, db, ctx)
+    rules.rules.quizzes = QuizPolicy()
+    save_configuration(rules, db, ctx)
+    with pytest.raises(HTTPException, match="Start a timed"):
+        quiz.get_quiz(timed.id, db, learner)
+    first_try = quiz.start_attempt(timed.id, db, learner)
+    assert first_try.deadline == first_try.started_at + delta(minutes=3)
+    assert quiz.get_quiz(timed.id, db, learner)["policy"].attempts == 2
+    with pytest.raises(HTTPException, match="Finish marking"):
+        publish_assessment(timed.id, False, db, ctx)
+    save = quiz.Draft(version=0, responses={q.id:"4"})
+    quiz.save_draft(first_try.id, save, db, learner)
+    with pytest.raises(HTTPException, match="newer draft"):
+        quiz.save_draft(first_try.id, save, db, learner)
+    assert quiz.start_attempt(timed.id, db, learner).draft[str(q.id)] == "4"
+    first_try.deadline = first_try.started_at - delta(seconds=1)
+    db.commit()
+    with pytest.raises(HTTPException, match="expired"):
+        quiz.save_draft(first_try.id, quiz.Draft(version=1,responses={q.id:"3"}), db, learner)
+    late = quiz.submit_attempt(first_try.id, quiz.AttemptSubmission(responses={str(q.id):"3"}), db, learner)
+    assert late.timed_out and late.score == 0 and late.passed is False
+    with pytest.raises(HTTPException, match="has closed"):
+        quiz.start_attempt(timed.id, db, learner, first_try.id)
+    second = quiz.start_attempt(timed.id, db, learner)
+    with pytest.raises(HTTPException, match="still running"):
+        quiz.submit_attempt(second.id, quiz.AttemptSubmission(expired_only=True), db, learner)
+    with pytest.raises(HTTPException, match="Cannot mark"):
+        upsert_assessment_result(timed.id, score.model_copy(update={"score":None,"is_absent":True}), db, staff)
+    quiz.save_draft(second.id, quiz.Draft(version=0,responses={q.id:"3"}), db, learner)
+    second.deadline = second.started_at - delta(microseconds=1)
+    db.commit()
+    quiz.expire_due(db, b.id)
+    quiz.expire_due(db, b.id)
+    db.refresh(second)
+    assert second.timed_out and second.score == 50 and second.grade_score == 25 and second.passed
+    assert mark_sheet(timed.id, db, staff)[0]["score"] == "25.00"
+    assert len(quiz.assessment_attempts(timed.id, db, staff)) == 2
+    with pytest.raises(HTTPException, match="already been submitted"):
+        quiz.start_attempt(timed.id, db, learner)
+    assert not quiz.skills(None,None,db,learner)["learners"][0]["skills"]
+    publish_assessment(timed.id, False, db, ctx)
+    with pytest.raises(HTTPException, match="Published"):
+        quiz.start_attempt(timed.id, db, learner)
+    skill = quiz.skills(None,None,db,learner)["learners"][0]["skills"][0]
+    assert skill["achieved"] and skill["percent"] == 50 and len(skill["evidence"]) == 2
+    assert quiz.skills(dest,timed.subject_id,db,staff)["learners"][0]["skills"] == [skill]
+    with pytest.raises(HTTPException, match="assigned"):
+        quiz.skills(dest,timed.subject_id,db,outsider)
+    for basis, expected in zip(["first","latest","best","average"], [7,5,9,7]):
+        assert quiz.grade([D(7),D(9),D(5)],basis)==expected
+    assert not quiz.eligible(QuizPolicy(attempts=None, passing=50, until_pass=True), [second])
+    publish_assessment(timed.id, True, db, ctx)
     change_term(term.id,"activate",db,ctx)
     change_term(term.id,"close",db,ctx)
     with pytest.raises(HTTPException,match="closed"):

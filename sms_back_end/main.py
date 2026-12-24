@@ -81,6 +81,16 @@ from utils.startup_seed import run_startup_seed
 from ws import connection_api
 
 
+async def quiz_loop():
+    from routes.quiz import expire_schools
+    while True:
+        try:
+            await asyncio.to_thread(expire_schools)
+        except Exception:
+            logging.exception("Failed to check quiz deadlines")
+        await asyncio.sleep(15)
+
+
 async def activation_loop():
     while True:
         try:
@@ -96,11 +106,13 @@ async def lifespan(app: FastAPI):
     # Runtime startup performs seed/backfill only and never creates tables.
     run_startup_seed()
     worker = asyncio.create_task(activation_loop())
+    deadlines = asyncio.create_task(quiz_loop())
     try:
         yield
     finally:
         worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        deadlines.cancel()
+        await asyncio.gather(worker, deadlines, return_exceptions=True)
 
 
 app = FastAPI(

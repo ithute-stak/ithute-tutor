@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, JSON, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, Integer, CheckConstraint, Column, DateTime, ForeignKey, JSON, Numeric, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 
 from database.base import Base
@@ -11,6 +11,12 @@ class QuizAttempt(Base):
     assessment_id = Column(UUID(as_uuid=True), ForeignKey("assessments.id", ondelete="CASCADE"), nullable=False, index=True)
     student_id = Column(UUID(as_uuid=True), ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True)
     status = Column(String(24), nullable=False, default="in_progress", index=True)
+    deadline = Column(DateTime(timezone=True))
+    draft = Column(JSON)
+    draft_version = Column(Integer, nullable=False, default=0, server_default="0")
+    timed_out = Column(Boolean, nullable=False, default=False, server_default="false")
+    grade_score = Column(Numeric(10, 2))
+    passed = Column(Boolean)
     started_at = Column(DateTime(timezone=True), nullable=False)
     submitted_at = Column(DateTime(timezone=True), nullable=True)
     score = Column(Numeric(10, 2), nullable=True)

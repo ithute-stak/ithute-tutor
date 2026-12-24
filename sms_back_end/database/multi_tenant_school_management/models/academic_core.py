@@ -1,5 +1,6 @@
 from sqlalchemy import (
     Boolean,
+    JSON,
     CheckConstraint,
     Column,
     Date,
@@ -110,6 +111,7 @@ class TimetableEntry(Base):
 
 class Assessment(Base):
     __tablename__ = "assessments"
+    quiz_policy = Column(JSON, nullable=True)
     quiz_open = Column(Boolean, nullable=False, default=False, server_default="false")
 
     school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)

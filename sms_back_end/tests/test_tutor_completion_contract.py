@@ -62,7 +62,8 @@ def test_learning_and_quiz_frontends_are_real_workspaces():
     navigation = frontend("components/sidebar_data.tsx")
     assert "submitAssignment" in learning
     assert "gradeSubmission" in learning
-    assert "submitQuizAttempt" in quiz
+    assert "StudentQuizzes" in quiz
+    assert "/submit" in frontend("components/student-quizzes.tsx")
     assert "markQuizResponse" in quiz
     assert 'url: "/dashboard/quiz"' in navigation
     assert 'url: "/dashboard/student-care"' in navigation

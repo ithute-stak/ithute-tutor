@@ -1,6 +1,13 @@
+import type {Delivery} from "@/components/quiz-policy"
 import api from "@/lib/axios-setup"
 
 export type QuizAttempt = {
+  deadline?:string|null
+  draft?:Record<string,string>|null
+  draft_version:number
+  grade_score?:number|string|null
+  passed?:boolean|null
+  timed_out?:boolean
   id: string
   student_id: string
   status: "in_progress" | "submitted" | "needs_review" | "graded"
@@ -11,6 +18,9 @@ export type QuizAttempt = {
 }
 
 export type AvailableQuiz = {
+  policy:Delivery
+  used:number
+  can_start:boolean
   id: string
   title: string
   assessment_type: string
@@ -30,6 +40,8 @@ export type QuizQuestion = {
 }
 
 export type QuizDefinition = {
+  server_time:string
+  policy:Delivery
   assessment: {
     id: string
     title: string

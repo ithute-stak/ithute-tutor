@@ -1,4 +1,5 @@
 "use client"
+import {Skills} from "./skills"
 import {LearnerPaths} from "./learning-paths"
 
 import {SharedRecord} from "./school-records"
@@ -72,6 +73,7 @@ function Contents({id,tab,data,refresh}:{id:string,tab:string,data:Student,refre
       </details>)}
     </> },
     { label: "Learning paths", icon: "list", content: <LearnerPaths key={id} school={id} lessons={data.lessons} subjects={data.subjects}/> },
+    { label: "Skills portfolio", icon: "list", content: <Skills key={id} school={id}/> },
     { label: "Study plans", icon: "calendar", available: Boolean(data.study_plans?.length), content: <>
       <Plans plans={data.study_plans}/>
     </> },
