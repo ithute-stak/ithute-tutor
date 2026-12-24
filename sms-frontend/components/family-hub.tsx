@@ -82,7 +82,7 @@ export function Notices({id,manage,items,refresh}:{id:string;manage:boolean;item
           <strong>{n.title}</strong> · {new Date(n.created_at).toLocaleDateString()}
           <p className="whitespace-pre-line">{n.message}</p>
           {!n.is_read && <Button variant="outline" size="sm" onClick={async()=>{
-            try {await api.put("/api/notifications/"+n.id+"/read",{},config(id)); refresh()}
+            try {await api.put("/api/notifications/"+n.id+"/read",{},config(id)); window.dispatchEvent(new Event("tutor-inbox")); refresh()}
             catch(e){toast.error(failure(e))}
           }}>Mark as read</Button>}
         </article>)}

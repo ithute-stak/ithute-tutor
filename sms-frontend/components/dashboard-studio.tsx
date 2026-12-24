@@ -15,7 +15,9 @@ import {failure} from "./school-services"
 const labels={admin:"Administrators",teacher:"Teachers",student:"Learners",family:"Families",staff:"Other staff"}
 type Audience=keyof typeof labels
 const links:Record<Audience,readonly Shortcut[]>={admin:management,teacher:teacher.slice(1),student:student.slice(1),family:family.slice(1),staff:[]}
-type Policy={revision:number,layouts:Record<Audience,Layout>,days:number,attendance:boolean,show_logo:boolean,show_motto:boolean}
+const widgets:Record<string,string>={metrics:"Overview totals",shortcuts:"Quick access",attendance:"Daily attendance",analysis:"Period comparison",admissions:"Application status",inbox:"Notification centre"}
+const available:Record<Audience,string[]>={admin:["metrics","attendance","analysis","admissions","shortcuts","inbox"],student:["shortcuts","inbox"],teacher:["metrics","shortcuts","inbox"],family:["shortcuts","inbox"],staff:["metrics","inbox"]}
+type Policy={theme:string,personal_theme:boolean,analysis:boolean,admissions:boolean,revision:number,layouts:Record<Audience,Layout>,days:number,attendance:boolean,show_logo:boolean,show_motto:boolean}
 
 export function DashboardStudio({school}:{school:string}){
   const dashboard=useDashboard()
@@ -35,6 +37,12 @@ export function DashboardStudio({school}:{school:string}){
   function reload(){set(undefined);fail("");confirm(false);bump(n=>n+1)}
   if(!policy)return <Load reload={reload} error={error}/>
   const layout=policy.layouts[role]
+  const active=layout.widgets??available[role]
+  function shift(key:string,step:number){
+    const next=[...active],i=next.indexOf(key)
+    next.splice(i+step,0,...next.splice(i,1))
+    edit({widgets:next})
+  }
   const keys=[...new Set([...layout.priority,...links[role].map(([key])=>key)])]
   function update(changes:Partial<Policy>){
     set(old=>old&&({...old,...changes}));confirm(false)
@@ -76,15 +84,36 @@ export function DashboardStudio({school}:{school:string}){
             <textarea className={field} rows={3} maxLength={180} value={layout.message} onChange={e=>edit({message:e.target.value})}/></label>
           <label className="block text-sm"><input type="checkbox" checked={layout.compact} onChange={e=>edit({compact:e.target.checked})}/> Compact header and shortcuts</label>
           {!!keys.length&&<label className="block text-sm"><input type="checkbox" checked={layout.pins_enabled} onChange={e=>edit({pins_enabled:e.target.checked})}/> Allow personal pins</label>}
+          <label className="block text-sm"><input type="checkbox" checked={layout.mobile} onChange={e=>edit({mobile:e.target.checked})}/> Mobile bottom navigation</label>
+          <label className="block text-sm"><input type="checkbox" checked={layout.notifications} onChange={e=>edit({notifications:e.target.checked})}/> Enable notification centre</label>
+          <div className="space-y-3 border-t pt-4 text-sm">
+            <h3 className="font-semibold">Dashboard widgets</h3>
+            <p className={muted}>Choose and order cards. Only enabled services appear.</p>
+            {[...new Set([...active,...available[role]])].map(key=>{
+              const i=active.indexOf(key)
+              return <div key={key} className="flex min-h-10 items-center gap-2">
+                <label className="mr-auto"><input type="checkbox" checked={i>=0} onChange={e=>edit({widgets:e.target.checked?[...active,key]:active.filter(k=>k!==key)})}/> {widgets[key]}</label>
+                {i>=0&&[-1,1].map(step=><Button type="button" variant="ghost" size="icon" key={step}
+                  aria-label={"Move "+widgets[key]+(step>0?" down":" up")} disabled={i+step<0||i+step>=active.length}
+                  onClick={()=>shift(key,step)}>{step>0?<ArrowDown/>:<ArrowUp/>}</Button>)}
+              </div>
+            })}
+          </div>
           <div className="space-y-3 border-t pt-4 text-sm">
             <h3 className="font-semibold">School branding · all portals</h3>
+            <label className="block">Default appearance<select className={field} value={policy.theme} onChange={e=>update({theme:e.target.value})}>
+              <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+            </select></label>
+            <label className="block"><input type="checkbox" checked={policy.personal_theme} onChange={e=>update({personal_theme:e.target.checked})}/> Allow individual appearance preferences</label>
             <Link href="/dashboard/school-profile" className="block text-primary underline">Edit school colours, logo and motto</Link>
             <label className="block"><input type="checkbox" checked={policy.show_logo} onChange={e=>update({show_logo:e.target.checked})}/> Display school logo</label>
             <label className="block"><input type="checkbox" checked={policy.show_motto} onChange={e=>update({show_motto:e.target.checked})}/> Display motto</label>
           </div>
           {role==="admin"&&<div className="space-y-3 border-t pt-4 text-sm">
             <label className="block"><input type="checkbox" checked={policy.attendance} onChange={e=>update({attendance:e.target.checked})}/> Show daily attendance chart to administrators</label>
-            {policy.attendance&&<label className="block">Calendar days to show<input className={field} type="number" required min={1} max={90} value={policy.days||""} onChange={e=>update({days:Number(e.target.value)})}/></label>}
+            <label className="block"><input type="checkbox" checked={policy.analysis} onChange={e=>update({analysis:e.target.checked})}/> Compare consecutive attendance periods</label>
+            <label className="block"><input type="checkbox" checked={policy.admissions} onChange={e=>update({admissions:e.target.checked})}/> Show application status breakdown</label>
+            {(policy.attendance||policy.analysis)&&<label className="block">Calendar days to show<input className={field} type="number" required min={1} max={90} value={policy.days||""} onChange={e=>update({days:Number(e.target.value)})}/></label>}
           </div>}
         </section>
         {!!keys.length&&<section className={panel}>

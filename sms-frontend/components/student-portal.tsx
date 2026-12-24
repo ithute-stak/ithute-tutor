@@ -8,6 +8,7 @@ import {SharedRecord} from "./school-records"
 import { TaskViews } from "@/components/task-views"
 import {useEffect,useState} from "react"
 import Link from "next/link"
+import {Widgets} from "./portal-experience"
 import {Cover,Shortcuts} from "./dashboard-home"
 import api from "@/lib/axios-setup"
 import type {StudyPlan} from "@/api/tutor"
@@ -47,8 +48,8 @@ function Overview({data}:{data:Student}){
       {remaining[0]?.due_at&&<Link href="/dashboard?learn=assignments" className="block border-t pt-3 font-medium hover:underline">
         Next deadline · {remaining[0].title} · {new Date(remaining[0].due_at).toLocaleString()}</Link>}
     </section>
-    <Shortcuts items={sections.slice(1).filter(([key])=>data.learning||!learningTabs.includes(key))}
-      prefix="/dashboard?learn=" summary={summaries}/>
+    <Widgets items={{shortcuts:<Shortcuts items={sections.slice(1).filter(([key])=>data.learning||!learningTabs.includes(key))}
+      prefix="/dashboard?learn=" summary={summaries}/>}}/>
   </>
 }
 
@@ -111,6 +112,11 @@ export function StudentPortal({id}:{id:string,school:string}){
   const [error,fail]=useState("")
   const [revision,set]=useState(0)
   const refresh=()=>set(v=>v+1)
+  useEffect(()=>{
+    const sync=()=>set(n=>n+1)
+    window.addEventListener("tutor-notice-read",sync)
+    return ()=>window.removeEventListener("tutor-notice-read",sync)
+  },[])
   useEffect(()=>{
     const controller=new AbortController()
     api.get<Student|Reserved>("/api/portal/me",{...config(id),signal:controller.signal}).then(res=>{

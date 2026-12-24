@@ -5,6 +5,7 @@ import {DatedSchedule} from "./dated-schedule"
 
 import {useEffect,useState} from "react"
 import Link from "next/link"
+import {Widgets} from "./portal-experience"
 import {Cover,Shortcuts} from "./dashboard-home"
 import api from "@/lib/axios-setup"
 import {Notices,type Notice,type Slot} from "./family-hub"
@@ -43,6 +44,11 @@ export function TeacherPortal({id}:{id:string,school:string}){
   const [selected,select]=useState("")
   const refresh=()=>set(v=>v+1)
   useEffect(()=>{
+    const sync=()=>set(n=>n+1)
+    window.addEventListener("tutor-notice-read",sync)
+    return ()=>window.removeEventListener("tutor-notice-read",sync)
+  },[])
+  useEffect(()=>{
     const controller=new AbortController()
     api.get<Home>("/api/portal/me",{...config(id),signal:controller.signal}).then(({data})=>{
       if(!controller.signal.aborted){setHome(data);fail(false)}
@@ -59,12 +65,12 @@ export function TeacherPortal({id}:{id:string,school:string}){
     tab==="notices"?<><h2 className="text-xl font-bold">Announcements</h2>
       {home.notices?.length?<Notices id={id} manage={false} items={home.notices} refresh={refresh}/>:<p className={panel}>No announcements yet.</p>}</>:
     tab==="classes"?<>
-      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+      <Widgets items={{metrics:<div className="grid grid-cols-3 gap-2 sm:gap-3">
         {[[new Set(courses.map(c=>c.class_id)).size,"Classes"],[new Set(courses.map(c=>c.subject_id)).size,"Subjects"],[home.pending_marking.length,"To grade"]].map(([n,label])=>
           <div className="rounded-2xl border bg-card p-2 sm:p-4" key={label}><strong className="text-2xl">{n}</strong><p className={muted}>{label}</p></div>)}
       </div>
-      <Shortcuts prefix="/dashboard?teach=" items={sections.slice(1).filter(([key])=>
-        key==="notices"||key==="timetable"||!!courses.length&&(home.learning||!["assignments","skills","paths"].includes(key)))}/>
+      ,shortcuts:<Shortcuts prefix="/dashboard?teach=" items={sections.slice(1).filter(([key])=>
+        key==="notices"||key==="timetable"||!!courses.length&&(home.learning||!["assignments","skills","paths"].includes(key)))}/>}}/>
       <h2 className="text-xl font-bold">Classes &amp; subjects</h2>
       {!courses.length&&missing}
       <div className="grid gap-4 lg:grid-cols-2">{courses.map(c=>{

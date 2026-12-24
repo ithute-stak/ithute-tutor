@@ -11,9 +11,11 @@ import {config,muted,panel} from "./portal-controls"
 import {failure} from "./school-services"
 
 export const path="/api/workspace/dashboard"
-export type Layout={message:string,compact:boolean,pins_enabled:boolean,priority:string[]}
+export type Layout={widgets:string[]|null,mobile:boolean,notifications:boolean,message:string,compact:boolean,pins_enabled:boolean,priority:string[]}
 type Day={day:string,total:number,present:number,absent:number,late:number,excused:number}
-type View={revision:number,layout:Layout,version:number,audience:string,pins:string[],show_logo:boolean,show_motto:boolean,today:string,days:number,trend:Day[]|null}
+type Period={marks:number,days:number,learners:number,present:number,late:number,absent:number,excused:number}
+type Theme="light"|"dark"|"system"
+type View={admissions:Record<string,number>|null,widgets:string[],analysis?:{current?:Period,previous?:Period},theme:Theme,override:Theme|null,personal_theme:boolean,revision:number,layout:Layout,version:number,audience:string,pins:string[],show_logo:boolean,show_motto:boolean,today:string,days:number,trend:Day[]|null}
 export type Shortcut=readonly [string,string,LucideIcon]
 export const management:Shortcut[]=[
   ["admissions","Student admissions",UserRoundPlus],["students/attendance","Class register",ClipboardCheck],
@@ -27,24 +29,22 @@ const Context=createContext<{view?:View,toggle:(key:string)=>void,busy:boolean,e
 
 export function DashboardProvider({children}:{children:ReactNode}){
   const {workspace}=useSchoolWorkspace()
-  const pathname=usePathname()
-  if(!workspace)return children
-  const portal=["teacher","class_teacher","student","prefect","parent","guardian"].includes(workspace.role)
-  if(!portal&&pathname!=="/dashboard"&&pathname!=="/dashboard/settings")return children
-  return <Scoped key={workspace.school.id+workspace.role+(portal?"":pathname)} school={workspace.school.id}>{children}</Scoped>
+  if(!workspace)return <>{children}</>
+  return <Scoped key={workspace.school.id+workspace.role} school={workspace.school.id}>{children}</Scoped>
 }
 function Scoped({school,children}:{school:string,children:ReactNode}){
+  const summary=usePathname()==="/dashboard"
   const [view,set]=useState<View>()
   const [error,fail]=useState("")
   const [busy,start]=useState(false)
   const [tick,bump]=useState(0)
   useEffect(()=>{
     const controller=new AbortController()
-    api.get<View>(path,{...config(school),signal:controller.signal}).then(({data})=>{
+    api.get<View>(path,{...config(school),signal:controller.signal,params:{summary}}).then(({data})=>{
       if(!controller.signal.aborted){set(data);fail("")}
     }).catch(()=>{if(!controller.signal.aborted){set(undefined);fail("Dashboard preferences unavailable.")}})
     return ()=>controller.abort()
-  },[school,tick])
+  },[school,tick,summary])
   async function toggle(key:string){
     if(!view||busy)return
     const pins=view.pins.includes(key)?view.pins.filter(k=>k!==key):[key,...view.pins]
@@ -161,4 +161,10 @@ export function AttendanceTrend(){
       </div>
     </>}
   </section>
+}
+
+export function useOrdered<T extends Shortcut>(sections:readonly T[]){
+  const {view}=useDashboard()
+  const order=[...new Set([sections[0][0],...(view?.pins??[]),...(view?.layout.priority??[]),...sections.map(s=>s[0])])]
+  return order.flatMap(key=>sections.filter(s=>s[0]===key))
 }
