@@ -664,6 +664,11 @@ def upsert_assessment_result(
         raise HTTPException(400, "Score cannot exceed assessment maximum")
     item = db.query(AssessmentResult).filter_by(school_id=context.school_id, assessment_id=assessment.id,
                                                student_id=payload.student_id).one_or_none()
+    if assessment.quiz_open and (payload.is_absent or payload.is_excused):
+        from database.multi_tenant_school_management.models.tutor_assessment import QuizAttempt
+        if db.query(QuizAttempt).filter_by(school_id=context.school_id, assessment_id=assessment_id,
+                student_id=payload.student_id).filter(QuizAttempt.status.in_(("in_progress", "needs_review"))).first():
+            raise HTTPException(409, "Cannot mark a learner absent during a quiz or pending review")
     if item is None and payload.score is not None and linked_source(db, assessment):
         raise HTTPException(409, "Enter the score in the original assignment or quiz")
     if item is None:
@@ -704,6 +709,11 @@ def publish_assessment(
     lock_admins(db,context.school_id)
     assessment = editable_assessment(db, context, assessment_id)
     guard_publication(db,context,assessment,lock)
+    if assessment.quiz_open:
+        from database.multi_tenant_school_management.models.tutor_assessment import QuizAttempt
+        if db.query(QuizAttempt).filter_by(school_id=context.school_id, assessment_id=assessment_id).filter(
+                QuizAttempt.status.in_(("in_progress", "needs_review"))).first():
+            raise HTTPException(409, "Finish marking and submitting open attempts before publication")
     if lock:
         from database.multi_tenant_school_management.models.tutor_completion import Assignment, AssignmentSubmission
         from database.multi_tenant_school_management.models.tutor_assessment import QuizAttempt

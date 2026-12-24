@@ -1,3 +1,4 @@
+import {QuizRules,SkillRules,type Delivery,type Portfolio} from "./quiz-policy"
 import {GradebookPolicy,type Book} from "./gradebook-policy"
 import { GradeCopy } from "./grade-copy"
 import { useState } from "react"
@@ -16,6 +17,8 @@ export type Override = {promotion:Promotion|"manual"|null;weights:Weights|null;g
 const inherit:Override={promotion:null,weights:null,grades:null,report:null}
 export type AcademicRules = Report & {
   gradebook?:Book
+  quizzes?:Delivery
+  portfolio?:Portfolio
   learning_paths?:boolean
   teacher_paths?:boolean
   categories?: {name:string,active:boolean,exam_days:boolean}[]
@@ -117,7 +120,7 @@ export function AcademicOptions({saved,rules,change:update,catalog,attendance,le
     update({periods:periods.map((p,j)=>i===j?{...p,...patch}:p)})
   }
   const total=Object.values(weights).reduce((a,b)=>a+b,0)
-  const tasks = ["Attendance and exams", "Staff leave", "Grade book", "Learning paths", "Assessment categories", "Period templates", "Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules", "Admission numbers", "Holidays"]
+  const tasks = ["Attendance and exams", "Staff leave", "Grade book", "Learning paths", "Online quizzes", "Skills portfolios", "Assessment categories", "Period templates", "Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules", "Admission numbers", "Holidays"]
     const [task, setTask] = useState(tasks[0])
     return <>
       <label className="block text-sm font-medium">Rule to configure
@@ -128,6 +131,8 @@ export function AcademicOptions({saved,rules,change:update,catalog,attendance,le
       </label>
       {task==="Attendance and exams" && attendance}
       {task==="Grade book"&&<GradebookPolicy book={rules.gradebook} catalog={catalog} save={gradebook=>update({gradebook})}/>}
+      {task==="Online quizzes"&&<QuizRules value={rules.quizzes} save={quizzes=>update({quizzes})}/>}
+      {task==="Skills portfolios"&&<SkillRules value={rules.portfolio} save={portfolio=>update({portfolio})}/>}
       {task==="Learning paths"&&<section className={section}>
         <h3 className="font-semibold">Learning paths</h3>
         <label className="block"><input type="checkbox" checked={!!rules.learning_paths} onChange={e=>update({learning_paths:e.target.checked})}/> Enable learning paths for this school</label>

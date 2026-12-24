@@ -142,7 +142,37 @@ class Gradebook(Fields):
         return self
 
 
+class QuizPolicy(Fields):
+    minutes: int | None = Field(default=None, ge=1, le=525600)
+    attempts: int | None = Field(default=1, ge=1, le=10000)
+    passing: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=2)
+    until_pass: bool = False
+    basis: Literal["first", "latest", "best", "average"] = "latest"
+
+    @model_validator(mode="after")
+    def threshold_required(self):
+        if self.until_pass and self.passing is None:
+            raise ValueError("Set a passing mark to stop retakes after a pass")
+        return self
+
+
+class PortfolioPolicy(Fields):
+    enabled: bool = False
+    threshold: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=2)
+    minimum: int = Field(default=1, ge=1)
+    basis: Literal["all", "latest", "best"] = "all"
+    skills: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def unique_skills(self):
+        if len(set(self.skills)) != len(self.skills):
+            raise ValueError("Use unique skill names")
+        return self
+
+
 class Rules(ReportTemplate):
+    quizzes: QuizPolicy = Field(default_factory=QuizPolicy)
+    portfolio: PortfolioPolicy = Field(default_factory=PortfolioPolicy)
     learning_paths: bool = False
     teacher_paths: bool = False
     gradebook: Gradebook = Field(default_factory=Gradebook)
