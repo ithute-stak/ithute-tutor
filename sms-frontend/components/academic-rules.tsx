@@ -16,6 +16,8 @@ export type Override = {promotion:Promotion|"manual"|null;weights:Weights|null;g
 const inherit:Override={promotion:null,weights:null,grades:null,report:null}
 export type AcademicRules = Report & {
   gradebook?:Book
+  learning_paths?:boolean
+  teacher_paths?:boolean
   categories?: {name:string,active:boolean,exam_days:boolean}[]
   periods?: {name:string,category:string,first_day:number,last_day:number,max_score:string,weight:string}[]
   grades:Band[]
@@ -115,7 +117,7 @@ export function AcademicOptions({saved,rules,change:update,catalog,attendance,le
     update({periods:periods.map((p,j)=>i===j?{...p,...patch}:p)})
   }
   const total=Object.values(weights).reduce((a,b)=>a+b,0)
-  const tasks = ["Attendance and exams", "Staff leave", "Grade book", "Assessment categories", "Period templates", "Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules", "Admission numbers", "Holidays"]
+  const tasks = ["Attendance and exams", "Staff leave", "Grade book", "Learning paths", "Assessment categories", "Period templates", "Grading scale", "Report template", "Promotion", "Assessment weights", "Copy and reset grade rules", "Admission numbers", "Holidays"]
     const [task, setTask] = useState(tasks[0])
     return <>
       <label className="block text-sm font-medium">Rule to configure
@@ -126,6 +128,12 @@ export function AcademicOptions({saved,rules,change:update,catalog,attendance,le
       </label>
       {task==="Attendance and exams" && attendance}
       {task==="Grade book"&&<GradebookPolicy book={rules.gradebook} catalog={catalog} save={gradebook=>update({gradebook})}/>}
+      {task==="Learning paths"&&<section className={section}>
+        <h3 className="font-semibold">Learning paths</h3>
+        <label className="block"><input type="checkbox" checked={!!rules.learning_paths} onChange={e=>update({learning_paths:e.target.checked})}/> Enable learning paths for this school</label>
+        {rules.learning_paths&&<label className="block"><input type="checkbox" checked={!!rules.teacher_paths} onChange={e=>update({teacher_paths:e.target.checked})}/> Allow assigned teachers to manage their own paths and view learner progress</label>}
+        <p>Choose the completion order for each path. Learners mark their own progress. This does not affect grades. Turning paths off keeps saved progress.</p>
+      </section>}
       {task==="Assessment categories"&&<section className={section}>
         <h3 className="font-semibold">School assessment categories</h3>
         <p className={hint}>Standard categories include {standard.join(", ")}. Set percentages under Assessment weights. Retiring a category keeps its marks and weights.</p>
