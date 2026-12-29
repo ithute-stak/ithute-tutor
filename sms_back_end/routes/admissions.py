@@ -32,6 +32,7 @@ class AdmissionCreate(BaseModel):
 
 
 class AdmissionDecision(BaseModel):
+    eligibility_reviewed: bool = Field(default=False, strict=True)
     verified_guardian: bool = False
     status: Literal["under_review", "accepted", "waitlisted", "rejected", "enrolled"]
     notes: str | None = None
@@ -185,8 +186,16 @@ def decide_application(
         raise HTTPException(409, "Enrolled applications are final.")
     target = payload.status
     if application.intake and target == "accepted":
+        # Use the submitted snapshot even when the school has changed this register.
+        flags = application.intake.get("review_questions", [])
+        if flags and not payload.eligibility_reviewed:
+            raise HTTPException(409, "Review the flagged eligibility answers before approval.")
         require_interview(db,application)
         target = approval(db, application)
+        if flags:
+            record(db, context.school_id, context.user_id, "admissions.eligibility",
+                   dict(application=str(application.id), revision=application.intake.get("revision"),
+                        questions=flags, outcome=target))
         if target == "accepted" and application.status != target:
             deadline(db,application,payload.verified_guardian)
     record(db, context.school_id, context.user_id, "admissions.decision",

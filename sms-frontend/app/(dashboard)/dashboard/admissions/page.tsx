@@ -15,7 +15,7 @@ import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
 import type {AdmissionApplication} from "@/api/admissions"
 
-type Application=AdmissionApplication & {intake?:{interview?:Meeting,offer_until?:string,register_name?:string,definition?:{questions:{label:string}[]},answers?:string[],academic_year?:string,source:string,nationality:string,gender:string}}
+type Application=AdmissionApplication & {intake?:{review_questions?:number[],interview?:Meeting,offer_until?:string,register_name?:string,definition?:{questions:{label:string}[]},answers?:string[],academic_year?:string,source:string,nationality:string,gender:string}}
 type Evidence={id:string,label:string,kind:string,status:string,reason?:string}
 type Placement={start?:string,scheduled?:boolean,year?:string,rooms?:{id:string,name:string,free:number}[],room?:string,number?:string,status?:string,setup?:string}
 const statuses=["submitted","under_review","waitlisted","accepted","rejected","declined","expired","withdrawn","enrolled"]
@@ -164,6 +164,8 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
   const [place,setPlace]=useState<Placement>()
   const [reason,setReason]=useState("")
   const [verified,confirm]=useState(false)
+  const [eligibilityReviewed, setEligibilityReviewed] = useState(false)
+  const flagged = app.intake?.review_questions ?? []
   const [room,setRoom]=useState("")
   const [error,setError]=useState("")
   const [busy,setBusy]=useState(false)
@@ -182,7 +184,7 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
   },[school,app.intake,file,allocation,tick])
   async function run(fn:()=>Promise<string>){
     setBusy(true);setError("")
-    try{const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setRoom("")}}
+    try{const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setEligibilityReviewed(false);setRoom("")}}
     catch(e){setError(failure(e))}finally{setBusy(false)}
   }
   const config={headers:headers(school)}
@@ -194,7 +196,7 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     return ""
   }
   async function decide(status:string){
-    const {data}=await api.put(root+"/applications/"+app.id+"/decision",{status,verified_guardian:status==="accepted"&&admin&&verified,...(reason?{notes:reason}:{})},config)
+    const {data}=await api.put(root+"/applications/"+app.id+"/decision",{status,eligibility_reviewed:status==="accepted"&&eligibilityReviewed,verified_guardian:status==="accepted"&&admin&&verified,...(reason?{notes:reason}:{})},config)
     return data.status==="waitlisted"?"Added to the waiting list. Review again when a place opens.":"Application "+title(data.status)+"."
   }
   async function enrol(){
@@ -213,13 +215,17 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     <p className="break-all">{app.guardian_name} · {app.guardian_phone} · {app.guardian_email}</p>
     {app.intake?.register_name&&<section className="space-y-2 rounded-xl border p-3 [overflow-wrap:anywhere]">
       <h3 className="font-semibold">{app.intake.register_name}</h3>
-      {app.intake.definition?.questions.map((q,i)=><p key={i}><strong>{q.label}</strong><br/>{app.intake?.answers?.[i]||"—"}</p>)}
+      {app.intake.definition?.questions.map((q,i)=><p key={i}><strong>{q.label}</strong>{flagged.includes(i)&&<span className="ml-2 text-sm font-medium">Flagged for review</span>}<br/>{app.intake?.answers?.[i]||"—"}</p>)}
     </section>}
     {app.notes&&<p className="break-words">{app.notes}</p>}
     {app.status==="accepted"&&app.intake?.offer_until&&<p>Respond before {new Date(app.intake.offer_until).toLocaleString()} (your time)</p>}
     {app.status!=="withdrawn"&&app.status!=="enrolled"&&<label className="block">Review note or reason for rejection<Input value={reason} maxLength={300} onChange={e=>setReason(e.target.value)}/></label>}
     <TaskViews key={app.status} label="Application review" tasks={[
       { label: "Decision", icon: "review", available: Boolean(app.status!=="enrolled"&&app.status!=="withdrawn"), content: <>
+        {reviewing && flagged.length > 0 && <label className="flex items-start gap-2 rounded-xl border p-3">
+          <input type="checkbox" checked={eligibilityReviewed} onChange={e=>setEligibilityReviewed(e.target.checked)}/>
+          I reviewed the flagged answers and confirmed the learner meets this register’s requirements.
+        </label>}
         {admin&&app.intake&&reviewing&&ready&&<label className="flex items-start gap-2 rounded-xl bg-secondary p-3">
           <input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
           I verified the learner’s identity, the guardian’s authority and their email. Allow this guardian to accept or decline online and enrol automatically on acceptance.
@@ -227,7 +233,7 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
         <div className="flex flex-wrap gap-2">
           {app.status!=="enrolled"&&app.status!=="under_review"&&<Button variant="outline" onClick={()=>run(()=>decide("under_review"))}>Review</Button>}
           {reviewing&&<>
-            <Button disabled={!ready} onClick={()=>run(()=>decide("accepted"))}>Approve</Button>
+            <Button disabled={!ready || (flagged.length > 0 && !eligibilityReviewed)} onClick={()=>run(()=>decide("accepted"))}>Approve</Button>
             {app.status!=="waitlisted"&&<Button variant="outline" onClick={()=>run(()=>decide("waitlisted"))}>Waitlist</Button>}
             <Button disabled={!reason.trim()} variant="outline" onClick={()=>run(()=>decide("rejected"))}>Reject application</Button>
           </>}

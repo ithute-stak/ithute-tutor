@@ -9,7 +9,7 @@ import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
 
 type Year={id:string,name:string,start:string,end:string}
-export type Question={label:string,help:string,kind:"text"|"date"|"choice",choices:string[],required:boolean}
+export type Question={eligibility?:Record<string,"review"|"block">,label:string,help:string,kind:"text"|"date"|"choice",choices:string[],required:boolean}
 export type Register={
   id:string|null,revision:number,school_id:string,name:string,description:string,enabled:boolean,
   grade_ids:string[],academic_year_id:string,opens:string|null,closes:string|null,

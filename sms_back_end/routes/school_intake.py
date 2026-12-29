@@ -112,6 +112,8 @@ def _options(db,school,public=False):
         item = register.model_dump()
         if public:
             item.pop("capacity")
+            for question in item["questions"]:
+                question.pop("eligibility", None)
         else:
             item.update(received=received)
         entries.append(dict(**item, active=active, year=available.get(register.academic_year_id)))
@@ -238,9 +240,9 @@ def _submit(db,sid,form,files,actor=None):
     if form.academic_year_id != year.id:
         raise HTTPException(409,"The intake year has changed. Reload the application.")
     if register:
-        register.validate_answers(form, year.start_date)
+        flags = register.validate_answers(form, year.start_date)
         snapshot = dict(register_id=str(register.id), register_name=register.name, revision=register.revision,
-                        definition=register.model_dump(mode="json"), answers=form.answers)
+                        definition=register.model_dump(mode="json"), answers=form.answers, review_questions=flags)
     duplicate=db.query(Application).filter(
         Application.school_id==sid, Application.status.notin_(["rejected","withdrawn"]),
         func.lower(Application.applicant_first_name)==form.applicant_first_name.lower(),
@@ -358,14 +360,19 @@ def replace(aid:UUID,fid:UUID,document:UploadFile=File(...),db:Session=Depends(g
     app=_app(db,context.school_id,aid)
     if app.status not in ("submitted","under_review","waitlisted"):
         raise HTTPException(409,"Reopen the review first.")
-    result=db.execute(text("""UPDATE application_evidence SET status='pending',kind=:kind,content=:data,
-        reviewer=NULL,reviewed_at=NULL,reason=NULL WHERE id=:id AND school_id=:s AND application_id=:a"""),
-        dict(id=fid,s=context.school_id,a=aid,kind=kind,data=data))
+    # A reviewer holding the old URL must never approve different bytes.
+    replacement = uuid4()
+    result = db.execute(text("""UPDATE application_evidence
+        SET id=:replacement, status='pending', kind=:kind, content=:data,
+            reviewer=NULL, reviewed_at=NULL, reason=NULL
+        WHERE id=:id AND school_id=:s AND application_id=:a AND status='rejected'"""),
+        dict(id=fid, replacement=replacement, s=context.school_id, a=aid, kind=kind, data=data))
     if not result.rowcount:
-        raise HTTPException(404,"Document unavailable.")
-    record(db,context.school_id,context.user_id,"admissions.replaced",dict(id=str(fid)))
+        raise HTTPException(409, "Only the current rejected document can be replaced. Reload the application.")
+    record(db, context.school_id, context.user_id, "admissions.replaced",
+           dict(id=str(fid), replacement=str(replacement), application=str(aid)))
     db.commit()
-    return {"status":"pending"}
+    return {"status": "pending", "id": replacement}
 
 
 def _application_year(db,app):

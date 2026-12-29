@@ -2337,7 +2337,16 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
         assert approve(aid).status_code==409
         assert client.put(file,headers=admin,json={"status":"rejected","reason":"Unreadable"}).is_success
         assert approve(aid).status_code==409
-        assert client.post(file,headers=admin,files={"document":("new.pdf",b"%PDF-1.4 new")}).is_success
+        old_file = file
+        new_file = client.post(file,headers=admin,files={"document":("new.pdf",b"%PDF-1.4 new")})
+        assert new_file.is_success and new_file.json()["status"] == "pending"
+        file = path + "/" + new_file.json()["id"]
+        assert old_file != file
+        assert client.get(old_file,headers=admin).status_code == 404
+        assert client.put(old_file,headers=admin,json={"status":"verified"}).status_code == 404
+        assert client.post(old_file,headers=admin,files={"document":("old.pdf",b"%PDF-1.4 old")}).status_code == 409
+        assert client.get(file,headers=admin).content == b"%PDF-1.4 new"
+        assert approve(aid).status_code == 409
         assert client.put(file,headers=admin,json={"status":"verified"}).is_success
         # A new intake must not redirect an existing applicant to a different year.
         later=AcademicYear(school_id=sid,name="2028",start_date=date(2028,1,1),end_date=date(2028,12,31))
@@ -3222,6 +3231,74 @@ def test_separate_admission_registers(workspace, monkeypatch):
     with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as alternate:
         bind_school(alternate, other)
         assert alternate.scalar(text("SELECT count(*) FROM admission_registers")) == 0
+
+
+def test_register_eligibility_and_required_documents(workspace, monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+
+    db, _, (other, school), _ = workspace
+    app, admin, _, year, _, grade_id, _, _ = intake_workspace(workspace, monkeypatch, True)
+    sid = str(school.id)
+    question = dict(label="Prerequisite", kind="choice", required=True,
+                    choices=["Complete", "Pending", "Missing"],
+                    eligibility={"Pending": "review", "Missing": "block"})
+    config = dict(school_id=sid, academic_year_id=str(year.id), grade_ids=[str(grade_id)],
+                  name="Scholarship intake", enabled=True, revision=0,
+                  checklist=["Record", "Letter"], questions=[question])
+    with TestClient(app, client=("192.0.2.116", 5050)) as client:
+        path = "/admissions/registers"
+        for invalid in [dict(required=False), dict(eligibility={"Unknown": "block"}),
+                        dict(eligibility=dict.fromkeys(question["choices"], "block"))]:
+            bad = dict(config, questions=[dict(question, **invalid)])
+            assert client.put(path, headers=admin, json=bad).status_code == 422
+        saved = client.put(path, headers=admin, json=config)
+        assert saved.status_code == 200, saved.text
+        register = saved.json()["registers"][0]
+        assert register["questions"][0]["eligibility"] == question["eligibility"]
+        public = "/admissions/public/" + sid
+        assert "eligibility" not in client.get(public).json()["registers"][0]["questions"][0]
+        details = dict(applicant_first_name="Sample", applicant_last_name="Learner",
+                       date_of_birth="2021-01-01", gender="female", nationality="Mosotho",
+                       guardian_name="Test Guardian", guardian_email=f"{uuid4().hex}@example.org",
+                       guardian_phone="50123456", desired_grade_id=str(grade_id), revision=1,
+                       consent=True, academic_year_id=str(year.id), register_id=register["id"])
+        files = [("documents", (name + ".pdf", b"%PDF-1.4 sample")) for name in config["checklist"]]
+
+        def submit(answer, assisted=False, uploads=files):
+            return client.post("/admissions/assisted/" + sid if assisted else public,
+                               headers=admin if assisted else {},
+                               data={"details": json.dumps(dict(details, answers=[answer]))}, files=uploads)
+
+        assert submit("Missing").status_code == 422
+        assert submit("Missing", assisted=True).status_code == 422
+        assert submit("Complete", uploads=files[:1]).status_code == 409
+        reply = submit("Pending")
+        assert reply.status_code == 201, reply.text
+        aid = reply.json()["reference"]
+        # A later revision must not remove a submitted review requirement.
+        updated = dict(config, id=register["id"], revision=1, questions=[], checklist=["Record"])
+        assert client.put(path, headers=admin, json=updated).status_code == 200
+        application = client.get("/admissions/applications", headers=admin).json()[0]
+        assert application["intake"]["review_questions"] == [0]
+        decision = f"/admissions/applications/{aid}/decision"
+        docs = f"/admissions/file/{aid}"
+        records = client.get(docs, headers=admin).json()
+        assert len(records) == 2
+        accept = {"status": "accepted", "eligibility_reviewed": True}
+        assert client.put(decision, headers={"X-School-ID": str(other.id)}, json=accept).status_code == 403
+        for entry in records:
+            assert client.put(decision, headers=admin, json=accept).status_code == 409
+            file = docs + "/" + entry["id"]
+            assert client.post(file, headers=admin, files={"document": ("new.pdf", b"%PDF-1.4")}).status_code == 409
+            assert client.put(file, headers=admin, json={"status": "verified"}).is_success
+        blocked = client.put(decision, headers=admin, json={"status": "accepted"})
+        assert blocked.status_code == 409 and "flagged" in blocked.text
+        assert client.put(decision, headers=admin, json=dict(accept, eligibility_reviewed="yes")).status_code == 422
+        assert client.put(decision, headers=admin, json=accept).json()["status"] == "accepted"
+        assert db.scalar(text("""SELECT count(*) FROM tutor_access_log
+            WHERE school_id=:sid AND action='admissions.eligibility'
+              AND details->>'application'=:aid"""), dict(sid=school.id, aid=aid)) == 1
 
 
 def test_applicant_workflow(workspace, monkeypatch):
