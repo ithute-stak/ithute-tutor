@@ -1,0 +1,35 @@
+name: Tutor frontend verification
+
+on:
+  pull_request:
+    paths:
+      - "sms-frontend/**"
+      - ".github/workflows/tutor-frontend-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: sms-frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_TUTOR_API_URL: /api
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install from the locked workspace
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build Tutor
+        run: pnpm build
