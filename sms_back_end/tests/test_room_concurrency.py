@@ -1,0 +1,115 @@
+"""Real competing transactions in the disposable, migrated Tutor test DB."""
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from queue import Queue
+from time import monotonic, sleep
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+from database.multi_tenant_school_management.models import School
+from routes import rooms
+from utils.school_context import SchoolContext
+
+
+@pytest.fixture
+def reservation_store():
+    url = os.getenv("TUTOR_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires disposable Tutor PostgreSQL database")
+    engine = create_engine(url, pool_size=2, max_overflow=0, pool_timeout=5,
+                           connect_args={"connect_timeout": 5})
+    schema = "booking_" + uuid4().hex
+    # Both writers need committed fixtures. Keep all writes outside public.
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+            conn.exec_driver_sql(f"CREATE SCHEMA {schema}")
+            for table in ("schools", "school_rooms", "room_bookings", "tutor_access_log"):
+                conn.exec_driver_sql(
+                    f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)"
+                )
+        try:
+            yield engine, schema
+        finally:
+            with engine.begin() as conn:
+                conn.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+                conn.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
+    finally:
+        engine.dispose()
+
+
+def scope(conn, schema):
+    conn.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+    conn.exec_driver_sql(f"SET LOCAL search_path TO {schema}, public")
+    assert conn.scalar(text("SELECT current_schema()")) == schema
+
+
+def test_contending_room_writers_recheck_after_commit(reservation_store):
+    engine, schema = reservation_store
+    ctx = SchoolContext(uuid4(), "school_admin", uuid4())
+    with engine.begin() as conn:
+        scope(conn, schema)
+        with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
+            db.add(School(id=ctx.school_id, name=schema, category="primary_school"))
+            db.flush()
+            room = rooms.save_room(rooms.Room(
+                school_id=ctx.school_id, revision=0, name="Studio", capacity=8
+            ), db, ctx)["id"]
+
+    request = rooms.Booking(school_id=ctx.school_id, revision=0, room=room,
+                            day=date(2027, 1, 4), starts="09:00", ends="10:00",
+                            size=8, purpose="Workshop")
+
+    backend = Queue()
+
+    def compete():
+        with engine.begin() as conn:
+            scope(conn, schema)
+            backend.put(conn.scalar(text("SELECT pg_backend_pid()")))
+            with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
+                rooms.book(request.model_copy(update={"purpose": "Meeting"}), db, ctx)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with engine.begin() as owner:
+            scope(owner, schema)
+            with Session(bind=owner, join_transaction_mode="create_savepoint") as db:
+                winner = rooms.book(request, db, ctx)["id"]
+            # The handler released its savepoint. Keep its outer transaction open
+            # until PostgreSQL confirms the other backend is actually waiting.
+            rival = pool.submit(compete)
+            pid = backend.get(timeout=6)
+            deadline = monotonic() + 5
+            waiting = text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))")
+            while not owner.scalar(waiting, {"pid": pid}):
+                if rival.done():
+                    rival.result()
+                    pytest.fail("overlapping booking was accepted before commit")
+                if monotonic() >= deadline:
+                    pytest.fail("second writer never waited for the first")
+                sleep(0.02)
+        with pytest.raises(HTTPException, match="already reserved") as rejected:
+            rival.result(timeout=12)
+        assert rejected.value.status_code == 409
+
+    with engine.begin() as conn:
+        scope(conn, schema)
+        assert conn.execute(text("SELECT id, purpose FROM room_bookings")).all() == [
+            (winner, "Workshop")
+        ]
+        assert conn.scalar(text(
+            "SELECT count(*) FROM tutor_access_log WHERE action = 'booking.save'"
+        )) == 1
+        with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
+            for end in ("09:00", "08:59"):
+                invalid = rooms.Booking(**{**request.model_dump(), "ends": end})
+                with pytest.raises(HTTPException, match="later end time") as denied:
+                    rooms.book(invalid, db, ctx)
+                assert denied.value.status_code == 422
+            adjacent = rooms.Booking(**{**request.model_dump(), "starts": "10:00", "ends": "11:00"})
+            rooms.book(adjacent, db, ctx)
+        assert conn.scalar(text("SELECT count(*) FROM room_bookings")) == 2
