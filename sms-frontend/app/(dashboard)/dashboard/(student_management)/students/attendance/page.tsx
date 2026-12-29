@@ -107,7 +107,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
         { label: "Leave requests", icon: "review", available: review, dialog: true, content:
           <LeaveBoard school={id} changed={()=>{clear();refresh(n=>n+1)}}/> },
         { label: "Monthly report", icon: "calendar", available: review && !!day, dialog: true, content:
-          <MonthlyReport key={room.id+day+revision} school={id} room={room.id} month={day.slice(0,7)}/> },
+          <MonthlyReport key={room.id+day+revision} school={id} room={room.id} day={day}/> },
         { label: "Move learners", icon: "people", dialog: true, busy, feedback: error, available: Boolean(manager && day===today && data.rooms.length>1 && pending.length), content: <>
           <div className="divide-y rounded-xl border">
           {pending.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">

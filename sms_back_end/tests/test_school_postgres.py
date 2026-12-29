@@ -737,7 +737,7 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     first,second=[create_timetable_entry(slot.model_copy(update=dict(
         day_of_week=today.isoweekday(),start_time=later.starts.replace(hour=h),
         end_time=later.ends.replace(hour=h+1))),db,ctx) for h in (10,11)]
-    cfg=leave.configure(leave.Rules(school_id=b.id,revision=0,locked_through=today,lessons=True),db,ctx)
+    cfg=leave.configure(leave.Rules(school_id=b.id,revision=0,locked_through=today,lessons=True,attendance_detail=True),db,ctx)
     assert len(lessons.read(dest,today,None,db,staff))==2
     def roll_for(t):
         return lessons.Roll(school_id=b.id,original=today,period=t.id,day=today,room=dest,
@@ -759,6 +759,9 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
         lessons.save(roll_for(first),db,staff)
     assert len(get_all_student_attendance(db,staff))==1
     assert leave.monthly(dest,today,db,ctx)[0]["late"]==1
+    assert leave.sheet(dest,today,db,ctx)["rows"][0]["days"][str(today)] == "late"
+    assert all(str(today) not in row["days"] for row in leave.sheet(src,today,db,ctx)["rows"]
+               if row["id"] == student.id)
     assert all(i["rows"][0]["status"]=="present" for i in lessons.read(dest,today,None,db,staff))
     with pytest.raises(HTTPException,match="recorded"):
         remove_period(first.id,db,ctx)
@@ -3556,6 +3559,27 @@ def test_learner_leave(workspace, monkeypatch):
     with pytest.raises(HTTPException,match="disabled"):
         leave.request(p,db,child)
     register.mark(room.id,register.Roll(day=first,marks={student.id:"absent"}),db,ctx)
+    disabled = leave.sheet(room.id, first, db, ctx)
+    assert disabled == {"detail": False, "dates": [], "rows": leave.monthly(room.id, first, db, ctx)}
+    assert "days" not in disabled["rows"][0]
+    with pytest.raises(HTTPException):
+        leave.manage(guardian)
+    with pytest.raises(HTTPException):
+        leave.manage(SchoolContext(b.id, "teacher", user.id))
+    cfg.attendance_detail = True
+    cfg = leave.configure(cfg, db, ctx)
+    with pytest.raises(HTTPException, match="Class unavailable"):
+        leave.sheet(uuid4(), first, db, ctx)
+    assert leave.sheet(other.id, first, db, ctx)["rows"] == []
+    assert leave.sheet(room.id, date(2027, 2, 1), db, ctx)["dates"] == []
+    initial = leave.sheet(room.id, first, db, ctx)
+    assert initial["detail"] and initial["dates"][-1] == today
+    initial_row = initial["rows"][0]
+    assert initial_row["absent"] == 1
+    assert initial_row["days"][str(first)] == "absent"
+    assert initial_row["days"][str(holiday)] == "holiday"
+    assert initial_row["days"]["2027-01-03"] == "off"
+    assert initial_row["days"][str(last)] == "unmarked"
     action=leave.Action(school_id=b.id,**leave.request(p,db,guardian))
     assert leave.review(db,ctx)[0]["days"]==[first,last]
     with pytest.raises(HTTPException,match="already"):
@@ -3564,6 +3588,10 @@ def test_learner_leave(workspace, monkeypatch):
         leave.decide("approve",action,db,guardian)
     leave.decide("approve",action,db,ctx)
     assert leave.monthly(room.id,first,db,ctx)[0]["excused"]==2
+    excused = leave.sheet(room.id, first, db, ctx)["rows"][0]
+    assert excused["days"][str(first)] == "leave_excused"
+    assert excused["absent"] == 0 and excused["excused"] == 2
+    assert "reason" not in excused and "category" not in excused
     cfg.locked_through=first
     cfg=leave.configure(cfg,db,ctx)
     with pytest.raises(HTTPException,match="locked"):
@@ -3573,13 +3601,17 @@ def test_learner_leave(workspace, monkeypatch):
     leave.decide("cancel",action,db,ctx)
     totals=leave.monthly(room.id,first,db,ctx)[0]
     assert totals["absent"]==1 and totals["excused"]==0
+    assert leave.sheet(room.id, first, db, ctx) == initial
     future=date(2027,1,8)
     p.starts=p.ends=future
     action=leave.Action(school_id=b.id,**leave.request(p,db,guardian))
     leave.decide("approve",action,db,ctx)
     row=register.roster(room.id,future,db,ctx)[0]
     assert row["on_leave"] and row["status"] is None and "reason" not in row
+    assert future not in leave.sheet(room.id, first, db, ctx)["dates"]
     today=future
+    upcoming = leave.sheet(room.id, first, db, ctx)["rows"][0]
+    assert upcoming["days"][str(future)] == "leave" and upcoming["excused"] == 0
     with pytest.raises(HTTPException,match="excused"):
         register.mark(room.id,register.Roll(day=future,marks={student.id:"present"}),db,ctx)
     register.mark(room.id,register.Roll(day=future,marks={student.id:"excused"}),db,ctx)
@@ -3600,6 +3632,9 @@ def test_learner_leave(workspace, monkeypatch):
     with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
         bind_school(separate,a.id)
         assert separate.scalar(text("SELECT count(*) FROM learner_leave"))==0
+        assert not leave.config(separate, a.id).attendance_detail
+        with pytest.raises(HTTPException, match="Class unavailable"):
+            leave.sheet(room.id, first, separate, SchoolContext(a.id, "school_admin", user.id))
 
 
 def test_assessment_templates_and_custom_grade_weights(workspace):

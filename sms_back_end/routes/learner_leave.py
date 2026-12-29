@@ -40,6 +40,7 @@ class ExceptionWindow(BaseModel):
 
 
 class Rules(Scoped):
+    attendance_detail: bool = False
     lessons: bool = False
     exceptions: list[ExceptionWindow] = Field(default_factory=list)
     revision: int = Field(ge=0)
@@ -122,6 +123,9 @@ def configure(p: Rules, db: Session=Depends(get_db), context: SchoolContext=Depe
         record(db,p.school_id,context.user_id,"attendance.exceptions",
                dict(before=[w.model_dump(mode="json") for w in existing],
                     after=[w.model_dump(mode="json") for w in p.exceptions]))
+    if previous.attendance_detail != p.attendance_detail:
+        record(db, p.school_id, context.user_id, "attendance.detail",
+               dict(before=previous.attendance_detail, after=p.attendance_detail))
     new=p.model_copy(update={"revision":p.revision+1})
     db.execute(text("""INSERT INTO learner_leave_rules VALUES (:sid,CAST(:data AS jsonb))
         ON CONFLICT(school_id) DO UPDATE SET data=excluded.data"""),dict(sid=p.school_id,data=new.model_dump_json()))
@@ -353,3 +357,89 @@ def monthly(room: UUID, month: date, db: Session=Depends(get_db), context: Schoo
         if m.status in ("present","absent","excused","late"):
             item[m.status]+=1
     return list(totals.values())
+
+
+@router.get("/sheet")
+def sheet(room: UUID, month: date, db: Session = Depends(get_db),
+          context: SchoolContext = Depends(manage)):
+    """Class history through the school-local date. Never create missing marks."""
+    sid = context.school_id
+    if not config(db, sid).attendance_detail:
+        return dict(detail=False, rows=monthly(room, month, db, context), dates=[])
+    if not db.query(SchoolClass).filter_by(school_id=sid, class_id=room).first():
+        raise HTTPException(404, "Class unavailable.")
+    first = month.replace(day=1)
+    last = min(month.replace(day=monthrange(month.year, month.month)[1]), school_today(db, sid))
+    if last < first:
+        return dict(detail=True, rows=[], dates=[])
+
+    policy = rules_for(db, sid)
+    dates = [first + timedelta(days=i) for i in range((last - first).days + 1)]
+    calendar = {}
+    for day in dates:
+        if policy.restrict_holiday_attendance and any(h.start <= day <= h.end for h in policy.holidays):
+            calendar[day] = "holiday"
+        elif day.isoweekday() not in policy.attendance_days:
+            calendar[day] = "off"
+        else:
+            calendar[day] = "unmarked"
+
+    rows = {}
+
+    def learner(student, person):
+        return rows.setdefault(student.id, dict(
+            id=student.id, name=f"{person.first_name} {person.last_name} · {student.admission_number}",
+            present=0, late=0, absent=0, excused=0, days={},
+        ))
+
+    # Read dated placements, not the student's current class after a transfer.
+    e = StudentEnrollment
+    placements = db.query(e, Person, Student, AcademicYear).join(
+        Person, Person.id == e.student_id
+    ).join(Student, Student.id == Person.id).join(
+        AcademicYear, AcademicYear.id == e.academic_year_id
+    ).filter(e.school_id == sid, e.class_id == room, AcademicYear.school_id == sid,
+             e.start_date <= last, (e.end_date >= first) | (e.end_date.is_(None) & e.is_current.is_(True)))
+    for placement, person, student, year in placements:
+        if (not placement.is_current and placement.status == "completed"
+                and placement.start_date == placement.end_date):
+            continue
+        start = max(placement.start_date, year.start_date, first)
+        end = min(placement.end_date or last, year.end_date, last)
+        if start <= end:
+            learner(student, person)["days"].update({
+                day.isoformat(): calendar[day] for day in dates if start <= day <= end
+            })
+
+    # Preserve recorded history even when a placement or calendar was revised.
+    m = StudentAttendance
+    marks = db.query(m, Person, Student).join(Person, Person.id == m.student_id).join(
+        Student, Student.id == Person.id
+    ).filter(m.school_id == sid, m.classroom_id == room, m.attendance_date.between(first, last))
+    for mark, person, student in marks:
+        if mark.status in ("present", "late", "absent", "excused"):
+            item = learner(student, person)
+            item["days"][mark.attendance_date.isoformat()] = mark.status
+            item[mark.status] += 1
+
+    # An approved day may still have no mark. Display it separately without
+    # manufacturing an excused mark or exposing the applicant's reasons.
+    if rows:
+        approved_days = db.execute(text("""
+            SELECT DISTINCT l.student, d.day
+            FROM learner_leave l CROSS JOIN LATERAL unnest(l.days) AS d(day)
+            WHERE l.school_id = :sid AND l.status = 'approved'
+              AND l.student = ANY(CAST(:students AS uuid[])) AND d.day BETWEEN :first AND :last
+        """), dict(sid=sid, students=list(rows), first=first, last=last))
+        for student_id, day in approved_days:
+            item = rows[student_id]
+            key = day.isoformat()
+            status = item["days"].get(key)
+            if status is None or status in ("present", "late"):
+                continue
+            if status == "absent":
+                item["absent"] -= 1
+            item["days"][key] = "leave" if status != "excused" else "leave_excused"
+
+    return dict(detail=True, dates=dates,
+                rows=sorted(rows.values(), key=lambda row: row["name"].casefold()))

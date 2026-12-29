@@ -1,5 +1,6 @@
 "use client"
 
+import {AttendanceSheet, type Sheet} from "./attendance-sheet"
 import {useEffect,useState} from "react"
 import {toast} from "sonner"
 import api from "@/lib/axios-setup"
@@ -7,11 +8,11 @@ import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {Button} from "./ui/button"
 import {FormDialog} from "./ui/form-dialog"
 import {failure} from "./school-services"
-import {field,muted,panel,config,useList,Load} from "./portal-controls"
+import {field,muted,panel,config,Load} from "./portal-controls"
 
 const base="/api/learner-leave"
 type WindowRule={room:string,day:string,scope:"daily"|"lesson",through:string,teachers:boolean,reason:string}
-type Rules={lessons:boolean,exceptions:WindowRule[],revision:number,school_id:string,guardians:boolean,learners:boolean,categories:string[],maximum:number|null,backdate:number|null,reason_required:boolean,locked_through:string|null}
+type Rules={attendance_detail:boolean,lessons:boolean,exceptions:WindowRule[],revision:number,school_id:string,guardians:boolean,learners:boolean,categories:string[],maximum:number|null,backdate:number|null,reason_required:boolean,locked_through:string|null}
 type Entry={id:string,name?:string,category:string,reason:string,starts:string,ends:string,status:string,days:string[]}
 type Mine=Pick<Rules,"categories"|"maximum"|"reason_required">&{enabled:boolean,requests:Entry[]}
 
@@ -63,10 +64,11 @@ export function LeaveSettings({school}:{school:string}){
       <form className="space-y-4" onSubmit={e=>{
         e.preventDefault()
         const f=new FormData(e.currentTarget)
-        void save("rules",{revision:data.revision,lessons:f.has("lessons"),exceptions,guardians:f.has("guardians"),learners:f.has("learners"),reason_required:f.has("reason_required"),
+        void save("rules",{revision:data.revision,attendance_detail:f.has("attendance_detail"),lessons:f.has("lessons"),exceptions,guardians:f.has("guardians"),learners:f.has("learners"),reason_required:f.has("reason_required"),
           categories:String(f.get("categories")).split("\n").map(x=>x.trim()).filter(Boolean),
           maximum:f.get("maximum")||null,backdate:f.get("backdate")||null,locked_through:f.get("locked_through")||null})
       }}>
+        <label className="block"><input name="attendance_detail" type="checkbox" defaultChecked={data.attendance_detail}/> Show daily absences and attendance details in the monthly report for school managers</label>
         <label className="block"><input name="lessons" type="checkbox" defaultChecked={data.lessons}/> Enable lesson attendance</label>
         {(["guardians","learners","reason_required"] as const).map((key,i)=><label key={key} className="block">
           <input type="checkbox" name={key} defaultChecked={data[key]}/> {["Allow guardian requests","Allow learner requests","Require a reason"][i]}</label>)}
@@ -153,13 +155,8 @@ export function LeaveBoard({school,student,changed}:{school:string,student?:stri
   </section>
 }
 
-type Summary={id:string,name:string,present:number,late:number,absent:number,excused:number}
-export function MonthlyReport({school,room,month}:{school:string,room:string,month:string}){
-  const {rows,error,reload}=useList<Summary>(school,base+"/report?room="+room+"&month="+month+"-01")
-  if(!rows)return <Load error={error} reload={reload}/>
-  return <section className="space-y-3"><h3>Recorded days · {month}</h3>
-    {!rows.length&&<p>No marks for this class this month.</p>}
-    {rows.map(r=><div key={r.id} className="border-t pt-2"><strong>{r.name}</strong>
-      <p>Present {r.present} · Late {r.late} · Absent {r.absent} · Excused {r.excused}</p></div>)}
-  </section>
+export function MonthlyReport({school,room,day}:{school:string,room:string,day:string}){
+  const {data,error,reload}=useLeave<Sheet>(school,base+"/sheet?room="+room+"&month="+day)
+  if(!data)return <Load error={error} reload={reload}/>
+  return <AttendanceSheet report={data} day={day}/>
 }
