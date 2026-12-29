@@ -368,6 +368,27 @@ def change(key: UUID, cmd: Action, db: Session=Depends(get_db), ctx: SchoolConte
     return dict(id=key)
 
 
+def room_occupancy(rooms, occupied, reserved):
+    """Partition beds in the caller's active rooms for the current school day."""
+    rows = []
+    for room in rooms:
+        if not room.active:
+            continue
+        beds = {(room.id, label) for label in room.beds}
+        held = {(room.id, label) for label in room.holds}
+        in_house = beds & occupied
+        booked = beds & reserved
+        # A guest due out can still be in a bed reserved for tonight.
+        # Count the bed once and flag the handover separately.
+        rows.append(dict(
+            id=room.id, campus=room.campus, hostel=room.hostel, room=room.room,
+            beds=len(beds), held=len(held - in_house - booked), occupied=len(in_house),
+            reserved=len(booked - in_house), conflicts=len(in_house & booked),
+            available=len(beds - held - in_house - booked),
+        ))
+    return rows
+
+
 @router.get("")
 def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContext=Depends(staff)):
     response.headers["Cache-Control"] = "private, no-store"
@@ -407,6 +428,7 @@ def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContex
                   for e,_,number in active if e.academic_year_id] if operate and (rooms or manage) else [],
         terms=[dict(id=t.id,name=t.name,year=t.academic_year_id,start=t.start_date,end=t.end_date)
                for t in terms(db,sid).filter(AcademicTerm.end_date>=today).order_by(AcademicTerm.start_date)],
+        occupancy=room_occupancy(rooms.values(), occupied, reserved),
         stays=stays,summary=dict(occupied=len(occupied),reserved=len(reserved),
             conflicts=len(occupied & reserved),available=len(available-occupied-reserved),
             held=sum(len(r.holds) for r in rooms.values() if r.active),capacity=len(available)))

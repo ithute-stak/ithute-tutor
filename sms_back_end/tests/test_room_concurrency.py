@@ -49,6 +49,40 @@ def scope(conn, schema):
     assert conn.scalar(text("SELECT current_schema()")) == schema
 
 
+def race_for_reservation(engine, schema, first, second, message):
+    backend = Queue()
+
+    def compete():
+        with engine.begin() as conn:
+            scope(conn, schema)
+            backend.put(conn.scalar(text("SELECT pg_backend_pid()")))
+            with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
+                second(db)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with engine.begin() as owner:
+            scope(owner, schema)
+            with Session(bind=owner, join_transaction_mode="create_savepoint") as db:
+                winner = first(db)
+            # The handler released its savepoint. Keep its outer transaction open
+            # until PostgreSQL confirms the other backend is actually waiting.
+            rival = pool.submit(compete)
+            pid = backend.get(timeout=6)
+            deadline = monotonic() + 5
+            waiting = text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))")
+            while not owner.scalar(waiting, {"pid": pid}):
+                if rival.done():
+                    rival.result()
+                    pytest.fail("overlapping booking was accepted before commit")
+                if monotonic() >= deadline:
+                    pytest.fail("second writer never waited for the first")
+                sleep(0.02)
+        with pytest.raises(HTTPException, match=message) as rejected:
+            rival.result(timeout=12)
+        assert rejected.value.status_code == 409
+    return winner
+
+
 def test_contending_room_writers_recheck_after_commit(reservation_store):
     engine, schema = reservation_store
     ctx = SchoolContext(uuid4(), "school_admin", uuid4())
@@ -65,36 +99,11 @@ def test_contending_room_writers_recheck_after_commit(reservation_store):
                             day=date(2027, 1, 4), starts="09:00", ends="10:00",
                             size=8, purpose="Workshop")
 
-    backend = Queue()
-
-    def compete():
-        with engine.begin() as conn:
-            scope(conn, schema)
-            backend.put(conn.scalar(text("SELECT pg_backend_pid()")))
-            with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
-                rooms.book(request.model_copy(update={"purpose": "Meeting"}), db, ctx)
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with engine.begin() as owner:
-            scope(owner, schema)
-            with Session(bind=owner, join_transaction_mode="create_savepoint") as db:
-                winner = rooms.book(request, db, ctx)["id"]
-            # The handler released its savepoint. Keep its outer transaction open
-            # until PostgreSQL confirms the other backend is actually waiting.
-            rival = pool.submit(compete)
-            pid = backend.get(timeout=6)
-            deadline = monotonic() + 5
-            waiting = text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))")
-            while not owner.scalar(waiting, {"pid": pid}):
-                if rival.done():
-                    rival.result()
-                    pytest.fail("overlapping booking was accepted before commit")
-                if monotonic() >= deadline:
-                    pytest.fail("second writer never waited for the first")
-                sleep(0.02)
-        with pytest.raises(HTTPException, match="already reserved") as rejected:
-            rival.result(timeout=12)
-        assert rejected.value.status_code == 409
+    winner = race_for_reservation(
+        engine, schema, lambda db: rooms.book(request, db, ctx)["id"],
+        lambda db: rooms.book(request.model_copy(update={"purpose": "Meeting"}), db, ctx),
+        "already reserved",
+    )
 
     with engine.begin() as conn:
         scope(conn, schema)
@@ -113,3 +122,67 @@ def test_contending_room_writers_recheck_after_commit(reservation_store):
             adjacent = rooms.Booking(**{**request.model_dump(), "starts": "10:00", "ends": "11:00"})
             rooms.book(adjacent, db, ctx)
         assert conn.scalar(text("SELECT count(*) FROM room_bookings")) == 2
+
+
+@pytest.mark.parametrize("conflict", ["bed", "learner"])
+def test_concurrent_boarding_reservations(reservation_store, monkeypatch, conflict):
+    from database.multi_tenant_school_management.models import Person, Student, StudentEnrollment
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear, AcademicTerm
+    from routes import boarding
+
+    engine, schema = reservation_store
+    sid = uuid4()
+    ctx = SchoolContext(sid, "school_admin", uuid4())
+    day = date(2027, 1, 4)
+    end = date(2027, 1, 31)
+    monkeypatch.setattr(boarding, "school_today", lambda *_: day)
+    ids = [uuid4(), uuid4()]
+    with engine.begin() as conn:
+        scope(conn, schema)
+        # Separate tables keep both sessions on synthetic data. LIKE preserves
+        # the real unique indexes on learner-night and room-bed-night.
+        tables = [model.__table__.name for model in
+                  (Person, Student, StudentEnrollment, AcademicYear, AcademicTerm)]
+        for name in tables + ["boarding_policy", "boarding_rooms", "boarding_stays", "boarding_nights"]:
+            conn.exec_driver_sql(f'CREATE TABLE {schema}."{name}" (LIKE public."{name}" INCLUDING ALL)')
+        with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
+            school = School(id=sid, name=schema, category="primary_school")
+            year = AcademicYear(school_id=sid, name="Year", start_date=day, end_date=end)
+            db.add_all([school, year])
+            db.flush()
+            term = AcademicTerm(school_id=sid, academic_year_id=year.id, name="Term",
+                                start_date=day, end_date=end)
+            db.add(term)
+            for uid in ids:
+                db.add(Person(id=uid, first_name="Example", last_name="Boarder", gender="female",
+                              date_of_birth=date(2013, 1, 1), nationality="Mosotho"))
+                db.add(Student(id=uid, admission_number=uid.hex[:10]))
+                db.add(StudentEnrollment(school_id=sid, student_id=uid, start_date=day,
+                                         academic_year_id=year.id))
+            db.flush()
+            rules = boarding.configure(boarding.Policy(school_id=sid, enabled=True), db, ctx)
+            room = boarding.save_room(boarding.Room(school_id=sid, hostel="East", room="One",
+                                                     beds=["A", "B"]), db, ctx)
+            request = boarding.Reservation(
+                school_id=sid, room=room.id, bed="A", student=ids[0], term=term.id,
+                arrival=day, departure=date(2027, 1, 7), currency=school.currency,
+                policy_revision=rules.revision, room_revision=room.revision,
+            )
+
+    # Only one night overlaps. The unsuccessful attempt cannot keep its other nights.
+    contender = request.model_copy(update=dict(
+        student=ids[1] if conflict == "bed" else ids[0],
+        bed="A" if conflict == "bed" else "B",
+        arrival=date(2027, 1, 6), departure=date(2027, 1, 9),
+    ))
+    winner = race_for_reservation(
+        engine, schema, lambda db: boarding.reserve(request, db, ctx)["id"],
+        lambda db: boarding.reserve(contender, db, ctx), "already has a reservation",
+    )
+    with engine.begin() as conn:
+        scope(conn, schema)
+        assert conn.scalars(text("SELECT id FROM boarding_stays")).all() == [winner]
+        assert conn.scalars(text("SELECT stay FROM boarding_nights")).all() == [winner] * 3
+        assert conn.scalar(text(
+            "SELECT count(*) FROM tutor_access_log WHERE action='boarding.reserve'"
+        )) == 1

@@ -1,6 +1,7 @@
 "use client"
 
 import {useEffect,useState} from "react"
+import {RoomOccupancy, type OccupancyRow} from "./boarding-occupancy"
 import {BedDouble, Wrench} from "lucide-react"
 import api from "@/lib/axios-setup"
 import {Button} from "./ui/button"
@@ -12,7 +13,7 @@ type Room={id:string,revision:number,campus:string,hostel:string,room:string,war
 type Rent={amount:string,issue:string|null,posted:boolean,invoice?:string,due?:string,paid?:string,balance?:string}
 type Stay={room_id:string,rent:Rent|null,id:string,status:string,name:string,hostel:string,room:string,bed:string,arrival:string,departure:string,
   checked_in:string|null,checked_out:string|null,estimate:string|null,currency:string,term:string}
-type Data={finance:boolean,can_bill:boolean,manage:boolean,operate:boolean,policy:Policy,currency:string,today:string,rooms:Room[],wardens:Record<string,string>,
+type Data={occupancy?:OccupancyRow[],finance:boolean,can_bill:boolean,manage:boolean,operate:boolean,policy:Policy,currency:string,today:string,rooms:Room[],wardens:Record<string,string>,
   students:{id:string,name:string,year:string,number:string}[],terms:{id:string,name:string,start:string,end:string,year:string}[],
   summary:{capacity:number,occupied:number,reserved:number,available:number,held:number,conflicts:number},stays:Stay[]}
 type Save=(url:string,body:object,method?:"post"|"put")=>Promise<void>
@@ -82,7 +83,8 @@ export function Boarding({school}:{school:string}){
         <p className="text-sm font-semibold">Occupancy · {data.today}</p>
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">{[["Usable beds",s.capacity],["In house",s.occupied],["Reserved",s.reserved],["Available",s.available],["Maintenance",s.held]].map(([label,n])=>
           <div key={label} className="rounded-xl bg-secondary p-3"><dt className={muted}>{label}</dt><dd className="text-2xl font-semibold">{n}</dd></div>)}</dl>
-        <Button variant="outline" onClick={()=>occupancy(data)}>Export occupancy CSV</Button>
+        <Button variant="outline" onClick={()=>occupancy(data)}>Export bed list with names</Button>
+        {data.occupancy && <RoomOccupancy rows={data.occupancy} today={data.today} download={exportRows}/>}
         {s.conflicts>0&&<p role="alert">{s.conflicts} reserved beds still have an occupant. Check departures before arrival.</p>}
       </>}
     </section>

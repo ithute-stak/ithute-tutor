@@ -181,3 +181,58 @@ def test_rent_retry_and_term_limit(workspace, monkeypatch):
     assert issue(db, cmd.student, config, grade.id) == 4
     db.flush()
     assert issue(db, cmd.student, config, grade.id) == 0
+
+
+def test_occupancy_scopes_handover_and_early_checkout(workspace, monkeypatch):
+    db, user, (other, school), _ = workspace
+    ctx = select_school(db, user, school)
+    sid = school.id
+    today = date(2027, 1, 1)
+    monkeypatch.setattr(board, "school_today", lambda *_: today)
+    assert "occupancy" not in board.dashboard(Response(), db, ctx)
+    cmd, ids, room, policy = setup_stays(db, ctx, today)
+    policy = board.configure(policy.model_copy(update={"allow_wardens": True}), db, ctx)
+    cmd.policy_revision = policy.revision
+    board.save_room(board.Room(school_id=sid, campus="Annex", hostel="East",
+                               room="Suite", beds=["A"], holds=["A"]), db, ctx)
+    board.save_room(board.Room(school_id=sid, hostel="West", room="Closed",
+                               beds=["A"], active=False), db, ctx)
+    warden = SchoolContext(sid, "hostel_master", uuid4())
+    assert board.dashboard(Response(), db, warden)["occupancy"] == []
+    with pytest.raises(HTTPException, match="Room unavailable"):
+        board.reserve(cmd, db, warden)
+    with pytest.raises(HTTPException, match="disabled"):
+        board.dashboard(Response(), db, SchoolContext(sid, "bursar", user.id))
+
+    def current():
+        rows = board.dashboard(Response(), db, ctx)["occupancy"]
+        assert len(rows) == 2
+        for row in rows:
+            assert row["beds"] == sum(row[k] for k in ("occupied", "reserved", "held", "available"))
+            assert not {"student", "name", "rent", "warden"}.intersection(row)
+        assert next(r for r in rows if r["campus"] == "Annex")["held"] == 1
+        return next(r for r in rows if r["id"] == room.id)
+
+    first = board.reserve(cmd, db, ctx)["id"]
+    assert current()["reserved"] == 1
+    second = board.reserve(cmd.model_copy(update=dict(
+        arrival=cmd.departure, departure=cmd.departure + timedelta(days=3), student=ids[1]
+    )), db, ctx)["id"]
+
+    def act(key, action):
+        board.change(key, board.Action(school_id=sid, action=action), db, ctx)
+
+    act(first, "check_in")
+    assert current()["conflicts"] == 0
+    today = cmd.departure
+    row = current()
+    assert (row["occupied"], row["conflicts"], row["reserved"], row["available"]) == (1, 1, 0, 1)
+    with pytest.raises(HTTPException, match="previous occupant"):
+        act(second, "check_in")
+    act(first, "check_out")
+    row = current()
+    assert (row["occupied"], row["conflicts"], row["reserved"]) == (0, 0, 1)
+    act(second, "check_in")
+    act(second, "check_out")
+    assert current()["available"] == 2
+    assert not db.query(FeeInvoice).filter_by(school_id=sid).count()
