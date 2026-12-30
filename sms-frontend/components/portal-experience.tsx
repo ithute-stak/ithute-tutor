@@ -1,6 +1,6 @@
 "use client"
 
-import {createContext,useContext,useEffect,useState,type ReactNode} from "react"
+import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from "react"
 import {Bell,CheckCheck,ChevronLeft,ChevronRight,House,Menu,Monitor,Moon,RefreshCw,Sun} from "lucide-react"
 import {useTheme} from "next-themes"
 import {isAxiosError} from "axios"
@@ -140,7 +140,8 @@ function Active({children,school}:{children:ReactNode,school:string}){
 }
 
 export function Toolbar({school}:{school:string}){
-  const {view,refresh}=useDashboard()
+  const {view,refresh,error:loadError}=useDashboard()
+  const dismiss=useRef<HTMLButtonElement>(null)
   const {enabled,count,open}=useContext(Centre)
   const [error,fail]=useState("")
   const [busy,start]=useState(false)
@@ -172,8 +173,13 @@ export function Toolbar({school}:{school:string}){
       </DropdownMenuContent>
     </DropdownMenu>}
     {error&&<div className="absolute right-4 top-full max-w-[calc(100vw-2rem)] rounded-lg border bg-card p-3 shadow-md">
-      <p role="alert">{error}</p>
-      <Button type="button" variant="outline" className="mt-2" onClick={event=>{
+      <p role="alert">{error}{!view&&loadError?" "+loadError:""}</p>
+      {!view&&loadError&&<Button type="button" variant="outline" className="mt-2 mr-2" onClick={()=>{
+        // Keep focus on a stable control when the retry disappears.
+        dismiss.current?.focus()
+        refresh()
+      }}>Retry loading settings</Button>}
+      <Button ref={dismiss} type="button" variant="outline" className="mt-2" onClick={event=>{
         const toolbar=event.currentTarget.closest("header")
         fail("")
         // The policy may have removed the appearance trigger.

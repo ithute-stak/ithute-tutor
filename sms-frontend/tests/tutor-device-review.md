@@ -1,0 +1,47 @@
+# Tutor device and accessibility review
+
+This is the outstanding manual portion of the v1 checklist in draft PR #116. No result is recorded by this document. Each four-point group stays at zero until its full evidence is available. Keep the CI, critical blocker and release requirements in #116 unchanged.
+
+## Set up an isolated review
+
+- Record the exact build SHA, date, time zone, device model, OS and browser versions, screen reader and input method. Match the revision to both passing CI runs. Review the real devices separately from Playwright and automated Orca output.
+- Use only a disposable, network-isolated HTTPS test system with synthetic accounts and no live integrations. Do not use a real school, external identity service, delivery provider or production backup. Leave Community and financial activity off. Use a clean browser profile with sync disabled.
+- Prepare two schools with distinct invented names and overlapping room names. Include one administrator who can switch schools, a second administrator with the same role in the first school and a learner without administrative access. Use the opt-ins and fixture cases in `rooms-api.cjs` for the review school only. Confirm restricted data is absent at the other school.
+- Use a separate tab for sign-out or account changes and a separate test administrator for permission changes. Bound each scenario to five minutes. Stop and mark it blocked if the setup or expected state cannot be verified. Run one scenario at a time. Reset synthetic state between cases.
+
+## Physical browser restoration (4 points)
+
+Repeat each row on Android Chrome and iPhone Safari. With an unsaved booking or an open stay register, test each return path separately. Switch apps and resume, restore after the OS discards the browser process, and navigate away and back with browser history. Record whether the page resumed from memory or loaded again. An ordinary reload cannot demonstrate a cached return.
+
+| While away | Required observation on return |
+| --- | --- |
+| Keep the same session | A still-mounted draft and its focus survive revalidation. Record any loss after OS discard separately. Do not claim draft restoration from a fresh page without observing it. |
+| Disconnect during the identity check | Private content stays hidden. Retry receives focus, repeated failures remain covered and reconnecting restores only the authorized workspace. |
+| Expire the synthetic session, then repeat with explicit logout | Sign-in is required. There is no private flash, usable stale form, or silent submission. |
+| Switch to another school, then repeat with a learner and with a different administrator in the same school | Only the active identity's records, school choices and personal preferences appear. Old drafts, errors and pending saves do not cross the switch. |
+| Revoke the active role or a secondary membership | The restricted view closes or the revoked choice disappears. An unchanged active scope keeps its draft. Repeat with a visible tab during revocation. |
+
+Check the isolated request and audit records for unintended writes after every change. Record the first visible frame and the focused control on return. Treat a private flash, a foreign write, a still-usable revoked action or a lost audit event as a release blocker.
+
+## Human accessibility review (4 points)
+
+Use a hardware keyboard and then VoiceOver on iPhone and TalkBack on Android. Record actual spoken feedback and focus order for every row. Compare results with the automated scans for this SHA. Check light and dark modes, enlarged text, narrow layouts and the on-screen keyboard.
+
+| Workflow | Actions and observations |
+| --- | --- |
+| Rooms | Open and close the dialog, trigger invalid time and an overlap, then correct to an adjacent interval. Hear the problem, reach the field and confirm a single booking. |
+| Attendance | Open the absence list, toggle the filter, inspect monthly detail and repeat after a failed session check. Confirm filter state, row labels and focus on return. |
+| Admissions | Review missing evidence and eligibility feedback. Resolve it with synthetic inputs, then verify the decision is announced and stale approval cannot apply twice. |
+| Hostel | Navigate occupancy by room, attempt a conflicting allocation, then check out a test stay. Verify feedback, refreshed counts and return focus. |
+
+Confirm each control has an understandable name and state. Focus must be visible, unobscured, confined to an open modal and returned sensibly on dismissal. Check contrast over the actual backgrounds. Record any clipped content, inaccessible error, unexpected focus loss or keyboard trap. A scan with no serious or critical findings is required alongside the human results.
+
+## Evidence for the draft
+
+Record one row per scenario, return path and device. Use pass, fail or blocked. Leave unobserved results unverified. Include only sanitized test observations, never cookies, credentials or personal records.
+
+| SHA and CI runs | Date and device details | Scenario and input | Expected and observed behavior, including focus and speech | Audit result | Outcome and outstanding issue |
+| --- | --- | --- | --- | --- | --- |
+| | | | | | |
+
+Retest affected cases after changes. Dispose of the test profile and isolated fixtures at the end of the review. These checks authorize no release.

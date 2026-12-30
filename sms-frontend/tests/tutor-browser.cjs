@@ -971,12 +971,25 @@ async function openSchoolMenu(browser, width) {
     }
   }, async page => {
     const switcher = page.getByRole("button", {name: "Switch school workspace"})
+    // Leave a save in flight while the user opens the school switcher.
+    const preferences = origin + "/api/workspace/dashboard"
+    const saves = []
+    await page.route(url => url.origin + url.pathname === preferences, route => route.fulfill({json: {
+      pins: [], widgets: [], theme: "light", personal_theme: true, revision: 7, audience: "admin",
+      layout: {notifications: false, mobile: false, priority: [], pins_enabled: false}
+    }}), {times: 1})
+    await page.route(preferences + "/theme", route => { saves.push(route) })
     const activations = []
     page.on("request", request => {
       if (request.url().endsWith("/activate")) activations.push(request.method())
     })
     await page.goto(origin + "/dashboard/students/attendance")
     await page.getByRole("heading", {name: "North Fixture · Class register"}).waitFor()
+    const appearance = page.getByRole("button", {name: "Appearance", exact: true})
+    await keyboardOpen(appearance)
+    await page.getByRole("menuitem", {name: /^Dark/}).press("Enter")
+    await page.waitForSelector('header button[aria-label="Appearance"]:disabled', {timeout: 4000})
+    await page.getByRole("menu").waitFor({state: "hidden"})
     await keyboardOpen(switcher)
     const target = page.getByRole("menuitem", {name: /South Fixture/})
     await target.focus()
@@ -998,10 +1011,24 @@ async function openSchoolMenu(browser, width) {
     await retry.waitFor({timeout: 5000})
     await page.waitForFunction(el => document.activeElement === el, await retry.elementHandle(), {timeout: 3000})
     assert.equal(await target.isVisible(), false)
+    assert.equal(saves.length, 1)
+    const pending = saves[0].request()
+    assert.equal(pending.method(), "PUT")
+    assert.equal(pending.headers()["x-school-id"], north.id)
+    assert.deepEqual(pending.postDataJSON(), {school_id: north.id, revision: 7, theme: "dark"})
+    await saves[0].fulfill({status: 409, json: {detail: "North settings changed"}})
+    const stale = page.locator('header [role="alert"]').filter({hasText: "North settings changed"})
+    await stale.waitFor({state: "attached", timeout: 5000})
+    assert.equal(await stale.isVisible(), false)
+    assert.ok(await retry.evaluate(el => el === document.activeElement))
     await page.keyboard.press("Enter")
     await page.getByRole("heading", {name: "South Fixture · Class register"}).waitFor()
     assert.equal(await page.getByRole("menu").count(), 0)
     assert.deepEqual(activations, [])
+    assert.equal(await stale.count(), 0)
+    assert.equal(await appearance.count(), 0)
+    assert.equal(saves.length, 1)
+    console.log("PASS delayed appearance", width, "old policy error concealed, no save replay after switch")
     await keyboardOpen(switcher)
     await page.getByRole("menuitem", {name: /North Fixture/}).waitFor()
     await page.keyboard.press("Escape")

@@ -1114,14 +1114,39 @@ async function appearance(context, name, sid, other, errors) {
     const attempts = []
     const count = req => { if (req.url() === api + "/theme") attempts.push(req.method()) }
     tab.on("request", count)
+    const mobile = tab.viewportSize().width < 600
+    const started = await tab.evaluate(() => performance.timeOrigin)
+    if (mobile) {
+      // Only the first policy read fails. The rejected save and retry use FastAPI.
+      await tab.route(url => url.origin + url.pathname === api,
+        route => route.fulfill({status: 503, json: {detail: "Settings temporarily unavailable"}}), {times: 1})
+    }
     const [stale, updated] = await Promise.all([
-      tab.waitForResponse(r => r.url() === api + "/theme"), read(), reset.press("Enter")
+      tab.waitForResponse(r => r.url() === api + "/theme"),
+      tab.waitForResponse(r => new URL(r.url()).pathname === "/api/" + path), reset.press("Enter")
     ])
     assert.equal(stale.status(), 409)
     const message = tab.getByRole("alert").filter({hasText: /Dashboard settings changed/})
     await message.waitFor()
-    await verify(updated, null, false)
-    await tab.getByRole("button", {name: "Dismiss", exact: true}).press("Enter")
+    const dismiss = tab.getByRole("button", {name: "Dismiss", exact: true})
+    if (mobile) {
+      assert.equal(updated.status(), 503)
+      const retry = tab.getByRole("button", {name: "Retry loading settings"})
+      await retry.waitFor()
+      assert.equal(await control.count(), 0)
+      assert.match(await message.innerText(), /Dashboard preferences unavailable/)
+      const [restored] = await Promise.all([read(), retry.press("Enter")])
+      await verify(restored, null, false)
+      await retry.waitFor({state: "hidden"})
+      assert.ok(await dismiss.evaluate(node => document.activeElement === node))
+      await tab.keyboard.press("Enter")
+      console.log("PASS appearance retry after simulated 503, keyboard focus retained")
+    } else {
+      assert.equal(updated.status(), 200)
+      await verify(updated, null, false)
+      await dismiss.press("Enter")
+    }
+    assert.equal(await tab.evaluate(() => performance.timeOrigin), started)
     await message.waitFor({state: "hidden"})
     assert.ok(await tab.evaluate(() => document.activeElement?.matches("header button:enabled")))
     assert.deepEqual(attempts, ["PUT"])
