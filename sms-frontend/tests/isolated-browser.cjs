@@ -101,7 +101,7 @@ async function guardianSwitch() {
       url:origin+"/",secure:true,httpOnly:true,sameSite:"Strict"}])
     const page = await context.newPage()
     page.setDefaultTimeout(7000)
-    let writes=0, reads=0, failed=false
+    let writes=0, reads=0, failed=false, publication, downloads=0
     const base = "/api/academic/report-cards/"+fixture.child+"/"+fixture.term
     await context.routeWebSocket("**/*",socket=>socket.close())
     page.on("pageerror",()=>{failed=true})
@@ -119,6 +119,13 @@ async function guardianSwitch() {
           // The write never reached the server. The separate proxy case
           // covers the opposite outcome, a lost response after commit.
           return await route.abort("internetdisconnected")
+        }
+        if(path==="/api/academic/report-cards/"+fixture.child+"/pdf"){
+          assert.equal(req.headers()["x-tutor-expected-actor"],fixture.child)
+          assert.equal(url.searchParams.get("term_id"),fixture.term)
+          assert.equal(url.searchParams.get("publication"),publication)
+          downloads++
+          return await route.continue()
         }
         if(path===base+"/receipt"){
           reads++
@@ -146,7 +153,17 @@ async function guardianSwitch() {
       const response=await page.waitForResponse(origin+"/api/portal/me")
       assert.equal(response.status(),200)
       assert.equal(response.headers()["x-tutor-user-id"],actor)
-      const {children}=await response.json()
+      const data=await response.json()
+      if(actor===fixture.child){
+        assert.equal(data.portal,"student")
+        assert.equal(data.student_id,actor)
+        assert.equal(data.reports.length,1)
+        assert.equal(data.reports[0].id,fixture.term)
+        assert.equal(data.reports[0].publication,publication)
+        assert.ok(!Object.hasOwn(data.reports[0],"confirmed"))
+        return
+      }
+      const {children}=data
       assert.equal(children.length,1)
       assert.equal(children[0].student_id,fixture.child)
       const reports=children[0].reports
@@ -154,6 +171,7 @@ async function guardianSwitch() {
       assert.equal(reports[0].id,fixture.term)
       assert.equal(reports[0].confirmed,confirmed)
       assert.ok(reports[0].publication)
+      publication=reports[0].publication
       assert.equal(children[0].results.length,0)
     }
     await select(fixture.before)
@@ -175,6 +193,18 @@ async function guardianSwitch() {
     assert.equal(await page.getByRole("button",confirm).count(),0)
     assert.deepEqual([writes,reads,failed],[1,1,false])
     console.log("PASS isolated Chrome TLS, released report without marks, offline retry changed guardian without replay")
+    phase="learner download"
+    await select(fixture.learner)
+    await Promise.all([portal(fixture.child),page.goto(origin+"/dashboard?learn=results")])
+    const download=page.getByRole("button",{name:/^Download First .* report$/})
+    await download.waitFor()
+    assert.equal(await page.getByRole("button",confirm).count(),0)
+    assert.equal(await page.getByText("Receipt confirmed",{exact:true}).count(),0)
+    const [file]=await Promise.all([page.waitForEvent("download"),download.press("Enter")])
+    assert.equal(file.suggestedFilename(),"report-"+fixture.term+".pdf")
+    await file.delete()
+    assert.deepEqual([writes,reads,downloads,failed],[1,1,1,false])
+    console.log("PASS learner Chrome TLS, versioned download without marks, no guardian status or confirmation")
   } catch (e) {
     // No cookies, headers or response bodies in CI diagnostics.
     console.error("Guardian fixture failed",phase,e.name,e.stack?.split("\n").find(x=>x.includes("at guardianSwitch"))?.trim())

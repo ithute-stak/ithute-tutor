@@ -6,7 +6,7 @@ from database.multi_tenant_school_management.models import Grade, Class, Student
 from utils.school_pdf import document
 from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from routes.service.school_actions import check_membership_after_lock, verified_roles
+from routes.service.school_actions import lock_family_read, verified_roles
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import ParentStudent, Person, SchoolClass, StudentEnrollment, Teacher
@@ -155,20 +155,21 @@ def _academic_snapshot(db, context, student):
     from utils.school_policy import rules_for
     from routes.report_review import enabled
     reviewed = enabled(db, sid)
-    published = set(db.scalars(text("""SELECT term_id FROM tutor_report_review
-        WHERE school_id=:sid AND student_id=:student AND published IS NOT NULL"""),
-        {"sid": sid, "student": student})) if reviewed else set()
-    activity = {}
-    if reviewed and context.role in ("parent","guardian"):
-        activity = {r.term_id:r for r in db.execute(text("""SELECT r.term_id,r.published_at,a.confirmed_at
+    released = {}
+    guardian = context.role in ("parent", "guardian")
+    if reviewed and guardian:
+        released = {r.term_id:r for r in db.execute(text("""SELECT r.term_id,r.published_at,a.confirmed_at
             FROM tutor_report_review r LEFT JOIN tutor_report_activity a
             ON a.school_id=r.school_id AND a.student_id=r.student_id AND a.term_id=r.term_id
             AND a.published_at=r.published_at AND a.guardian_id=:guardian
             WHERE r.school_id=:sid AND r.student_id=:student AND r.published IS NOT NULL"""),
             dict(sid=sid,student=student,guardian=context.user_id))}
-    # A reviewed PDF can be published without any published marks. Include
-    # only this guardian's linked learner's released terms, never draft results.
-    missing = activity.keys() - {report["id"] for report in data["reports"]}
+    elif reviewed and context.role in ("student", "prefect") and context.user_id == student:
+        released = {r.term_id:r for r in db.execute(text("""SELECT term_id,published_at
+            FROM tutor_report_review WHERE school_id=:sid AND student_id=:student AND published IS NOT NULL"""),
+            dict(sid=sid,student=student))}
+    # Include released copies even without marks. Guardian activity stays private.
+    missing = released.keys() - {report["id"] for report in data["reports"]}
     if missing:
         terms = db.query(AcademicTerm).filter(
             AcademicTerm.school_id == sid, AcademicTerm.id.in_(missing)).all()
@@ -176,10 +177,12 @@ def _academic_snapshot(db, context, student):
         data["reports"].sort(key=lambda item: item["start"], reverse=True)
     defaults = rules_for(db, sid)
     for report in data["reports"]:
-        if report["id"] in activity:
-            entry = activity[report["id"]]
-            report.update(publication=entry.published_at, confirmed=bool(entry.confirmed_at))
-        report["available"] = not reviewed or report["id"] in published
+        entry = released.get(report["id"])
+        report["available"] = not reviewed or entry is not None
+        if entry is not None:
+            report["publication"] = entry.published_at
+            if guardian:
+                report["confirmed"] = bool(entry.confirmed_at)
         book = defaults.gradebook
         if book.gpa or book.credits or book.attendance:
             from routes.academic_core import report_card
@@ -208,6 +211,7 @@ def _family_snapshot(db, context, student):
 
 
 def _learner_portal(db, context):
+    lock_family_read(db, context)
     sid, uid = context.school_id, context.user_id
     # A current placement takes priority over a future reservation.
     places = db.query(StudentEnrollment).filter_by(school_id=sid, student_id=uid)
@@ -227,17 +231,8 @@ def _learner_portal(db, context):
                 learning=module_enabled(db, context.school_id, "learning"))
 
 
-def _check_family_scope(db, context):
-    sid = context.school_id
-    # Policy and membership changes take the school row for update. Let
-    # family readers run together, but recheck access after a pending edit.
-    if db.query(School.id).filter_by(id=sid).with_for_update(read=True).first() is None:
-        raise HTTPException(403, "Family access required")
-    check_membership_after_lock(db, context)
-
-
 def _require_family(db, context, student_id):
-    _check_family_scope(db, context)
+    lock_family_read(db, context)
     sid = context.school_id
     if context.role not in ("parent", "guardian") or not db.query(ParentStudent).filter_by(
             school_id=sid, student_id=student_id, parent_id=context.user_id).first():
@@ -351,7 +346,7 @@ def _teacher_portal(db, context, teacher):
 
 
 def _family_queries(db, context):
-    _check_family_scope(db, context)
+    lock_family_read(db, context)
     links = db.query(ParentStudent).join(StudentEnrollment,
         StudentEnrollment.student_id == ParentStudent.student_id).filter(
         ParentStudent.school_id == context.school_id, ParentStudent.parent_id == context.user_id,

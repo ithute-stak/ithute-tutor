@@ -5,6 +5,7 @@ from fastapi import Depends, Header, HTTPException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from database.multi_tenant_school_management.models import School
 from utils.school_context import SchoolContext, require_school_roles
 
 
@@ -23,9 +24,17 @@ def verified_roles(*roles: str):
 
 def check_membership_after_lock(db: Session, ctx: SchoolContext) -> None:
     # Access changes use this same lock. The membership loaded by the request
-    # dependency may have changed while this write waited for the school.
+    # dependency may have changed while this request waited for the school.
     if ctx.membership_id is not None and not db.scalar(text("""
         SELECT 1 FROM school_memberships
         WHERE id=:membership AND school_id=:school AND user_id=:actor AND is_active AND role=:role
     """), dict(membership=ctx.membership_id, school=ctx.school_id, actor=ctx.user_id, role=ctx.role)):
         raise HTTPException(403, "School permissions changed. Reload the workspace.")
+
+
+def lock_family_read(db: Session, ctx: SchoolContext) -> None:
+    # Family reads can proceed together. A pending unlink, publication
+    # or policy change must finish before loading private records.
+    if db.query(School.id).filter_by(id=ctx.school_id).with_for_update(read=True).first() is None:
+        raise HTTPException(403, "Family access required")
+    check_membership_after_lock(db, ctx)

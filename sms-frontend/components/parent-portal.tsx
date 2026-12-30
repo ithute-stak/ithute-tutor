@@ -76,7 +76,7 @@ function StatementView({child}:{child:Active}){
 }
 
 export type AcademicRecords=Pick<Active,"student_id"|"attendance"|"attendance_days"|"results"|"reports"|"schedule">
-export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:string,learner?:string}){
+export function AcademicView({child,tab,learner,guardian=false}:{child:AcademicRecords,tab:string,learner?:string,guardian?:boolean}){
   if(tab==="attendance")return <>
     <FamilyLeave student={child.student_id}/>
     <div className="my-4 flex flex-wrap gap-3">{Object.entries(child.attendance).map(([key,n])=><span className="rounded-lg bg-secondary px-3 py-2 capitalize" key={key}>{key} · {n}</span>)}</div>
@@ -100,7 +100,7 @@ export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:stri
         {t.available===false?<p className={muted}>Report awaiting publication</p>:<SchoolDownload
         url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id} publication={t.publication}
         label={(t.publication?"Download ":"")+t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>}
-        {t.publication&&<ParentReport period={[learner,t.name,t.start.slice(0,4)].filter(Boolean).join(" · ")} key={child.student_id+t.id+t.publication+String(!!t.confirmed)} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
+        {guardian&&t.publication&&<ParentReport period={[learner,t.name,t.start.slice(0,4)].filter(Boolean).join(" · ")} key={child.student_id+t.id+t.publication+String(!!t.confirmed)} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
       </section>)}
     </> },
     { label: "Assessment results", icon: "review", content: <>
@@ -124,7 +124,7 @@ export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:stri
 
 function Records({child,tab}:{child:Active,tab:string}){
   if(tab==="fees")return <StatementView key={child.student_id} child={child}/>
-  if(tab!=="classwork")return <AcademicView child={child} tab={tab} learner={child.name}/>
+  if(tab!=="classwork")return <AcademicView child={child} tab={tab} learner={child.name} guardian/>
   return <TaskViews key={child.student_id} label="Classwork tasks" tasks={[
     { label: "Lessons", icon: "list", content: <>
       {!child.lessons.length&&<p>No lessons yet.</p>}

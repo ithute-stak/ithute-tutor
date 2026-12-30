@@ -30,7 +30,7 @@ from database.multi_tenant_school_management.models import (
     Teacher,
 )
 from database.session import get_db
-from routes.service.school_actions import check_membership_after_lock, verified_roles
+from routes.service.school_actions import check_membership_after_lock, lock_family_read, verified_roles
 from utils.school_policy import Category, Configuration, KEY, PolicyView, ScheduledRules, local_day, configuration, rules_for
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
@@ -1011,6 +1011,8 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
         # after waiting for any concurrent unlink or publication.
         lock_school(db, context.school_id)
         check_membership_after_lock(db, context)
+    elif context.role in ("student", "prefect"):
+        lock_family_read(db, context)
     card = report_card(student_id, term_id, db, context)
     published = download(db, context, student_id, term_id, inline, publication)
     if published is not None:

@@ -187,10 +187,8 @@ def check_school(client):
     assert client.get("/api/rooms", headers={"X-School-ID": str(south)}).status_code == 403
     assert client.post("/api/auth/logout", headers=other).status_code == 403
     assert client.get("/api/auth/me").status_code == 200
-    assert client.post("/api/auth/logout").status_code == 200
-    assert client.get("/api/auth/me").status_code == 401
-    check_denied_workspace(client, 401)
-    print("PASS middleware HTTPS forwarding, CORS, origin, secure cookie, school isolation and logout")
+    # Reuse this authenticated manager for the revocation before logout.
+    # All five accounts sign in through the normal rate-limited API.
 
 
 def check_restored_family(client, trust):
@@ -467,7 +465,7 @@ def check_invoice_access(client, scope, other, mine, school, child, former, sout
     print("PASS synthetic invoice through TLS, opt-in and withdrawal audited, racing download refused, both guardians, unchanged amounts")
 
 
-def check_browser_switch(client, other, scope, mine, child, term):
+def check_browser_switch(client, other, learner, scope, mine, child, term):
     """Only the disposable TLS check can supply these short-lived local sessions."""
     import subprocess
 
@@ -477,7 +475,7 @@ def check_browser_switch(client, other, scope, mine, child, term):
                NEXT_TELEMETRY_DISABLED="1", NEXT_PUBLIC_TUTOR_API_URL="/api")
     key = "__Host-tutor-school-session"
     # Only a private pipe carries the test cookies, never arguments, logs or disk.
-    data = dict(before=client.cookies[key], after=other.cookies[key],
+    data = dict(before=client.cookies[key], after=other.cookies[key], learner=learner.cookies[key],
                 first=scope["X-Tutor-Expected-Actor"], second=mine["X-Tutor-Expected-Actor"],
                 child=str(child), term=str(term))
     with subprocess.Popen(["node","node_modules/next/dist/bin/next","start","-H",HOST,"-p","3217"],
@@ -657,7 +655,27 @@ def check_other_guardian(client, trust, scope, school, child, former, term, stam
         check(other, mine, True)
         check(client, scope, False)
         check(other, mine, True)
-        check_browser_switch(client, other, scope, mine, child, term)
+        with httpx.Client(base_url=ORIGIN, headers={"Origin":ORIGIN}, trust_env=False,
+                          verify=trust, timeout=7) as learner:
+            signed = learner.post("/api/auth/school/login", json={
+                "email":"learner-north@example.org", "password":os.environ["BROWSER_PASSWORD"]})
+            assert signed.status_code == 200
+            own = {**scope, "X-Tutor-Expected-Actor":str(child)}
+            path = f"/api/academic/report-cards/{child}/pdf"
+            params = dict(term_id=str(term), **version)
+            stale = {**params, "publication":(stamp-timedelta(microseconds=1)).isoformat()}
+            for target, query, headers, expected in (
+                    (path, stale, own, 409), (path, params, scope, 403),
+                    (path, params, {**own,"X-School-ID":str(south)}, 403),
+                    (f"/api/academic/report-cards/{former}/pdf", params, own, 403)):
+                denied = learner.get(target, params=query, headers=headers)
+                assert denied.status_code == expected and b"%PDF-" not in denied.content
+            assert learner.get(base+"/receipt", headers=own, params=version).status_code == 403
+            assert learner.post(base+"/confirm", headers=own, json=version).status_code == 403
+            check_browser_switch(client, other, learner, scope, mine, child, term)
+            assert learner.post("/api/auth/logout").status_code == 200
+            assert learner.get(path, params=params, headers=own).status_code == 401
+            print("PASS learner report TLS, stale version, foreign learner, wrong school, guardian actions and logout denied")
         assert activity() == [saved]
         check_queued_unlink(other, mine, school, uid, former, child)
         check(other, mine, True)
@@ -758,12 +776,15 @@ def check_shared_session(client, trust):
     before = booking_state()
     with httpx.Client(base_url=ORIGIN, headers={"Origin": ORIGIN}, trust_env=False,
                       verify=trust, timeout=8) as manager:
-        login(manager, "north@example.org")
+        check_school(manager)
         changed = manager.patch(f"/api/workspace/access/{membership_id}", json={
             "role": "principal", "active": False, "expected_role": "principal",
             "expected_active": True, "reason": "Synthetic one-school revocation"})
         assert changed.status_code == 200 and changed.json()["active"] is False
         assert manager.post("/api/auth/logout").status_code == 200
+        assert manager.get("/api/auth/me").status_code == 401
+        check_denied_workspace(manager, 401)
+        print("PASS middleware HTTPS forwarding, CORS, origin, secure cookie, school isolation and logout")
 
     check_denied_workspace(client, 403)
     assert client.get(calendar).status_code == 403
@@ -857,7 +878,6 @@ def main():
         with listening(issuer), application() as settings, listening(proxy):
             with httpx.Client(base_url=ORIGIN, headers={"Origin": ORIGIN}, trust_env=False,
                               verify=trust, timeout=8) as client:
-                check_school(client)
                 check_restored_family(client, trust)
                 check_renewal(client, issuer, settings)
                 check_shared_session(client, trust)
