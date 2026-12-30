@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from sqlalchemy.engine import make_url
 
 
@@ -122,6 +122,11 @@ def check_records():
     for name in ("north", "south"):
         with SessionLocal() as db:
             actor, sid = admin_scope(db, name)
+            session = db.execute(text("""SELECT session_digest IS NULL AS revoked,
+                expires_at < now() AS expired FROM tutor_local_accounts WHERE user_id=:uid"""),
+                {"uid": actor}).one()
+            assert (session.revoked, session.expired) == ((False, True) if name == "north" else (True, None))
+            print("PASS session audit", name, "expired" if name == "north" else "revoked")
             saved = db.execute(text("""
                 SELECT id, purpose FROM room_bookings WHERE school_id=:sid ORDER BY starts
             """), {"sid": sid}).all()
@@ -189,16 +194,31 @@ def main():
         raise RuntimeError("Requires the disposable browser service and restricted login")
 
     from database.session import SessionLocal, engine
+    if engine.url != url:
+        raise RuntimeError("Unexpected database configuration")
+    if sys.argv[1:] == ["--expire-north"]:
+        # Age just the synthetic admin session without exposing an HTTP test endpoint.
+        from sqlalchemy import text
+        with SessionLocal() as db:
+            actor, _ = admin_scope(db, "north")
+            expired = db.execute(text("""UPDATE tutor_local_accounts
+                SET expires_at=now() - interval '1 second'
+                WHERE user_id=:actor AND email='north@example.org'
+                AND session_digest IS NOT NULL AND expires_at>now() RETURNING user_id"""),
+                {"actor": actor}).scalar_one()
+            assert expired == actor
+            db.commit()
+        return
+    if sys.argv[1:] == ["--verify"]:
+        check_records()
+        return
+    if sys.argv[1:]:
+        raise RuntimeError("Unexpected browser fixture command")
+
     from database.multi_tenant_school_management.schemas.school import SchoolCreate
     from routes import admissions, applicant, auth, boarding, learner_leave, register, rooms, school, school_intake
     from scripts.provision_local_school import provision
     from utils.auth.local_school import activate
-
-    if engine.url != url:
-        raise RuntimeError("Unexpected database configuration")
-    if sys.argv[1:] == ["--verify"]:
-        check_records()
-        return
 
     for name in ("north", "south"):
         email = f"{name}@example.org"
@@ -217,6 +237,13 @@ def main():
     for router in (auth.router, school.router):
         api.router.routes.extend(route for route in router.routes if route.path in allowed and
                                  (route.path != "/schools/" or "GET" in route.methods))
+    # Exercise the real no-refresh-cookie path only. Never contact central identity.
+    @api.post("/auth/refresh")
+    def refresh_local(request: Request):
+        if auth.settings.AUTH_REFRESH_COOKIE_NAME in request.cookies:
+            raise RuntimeError("Unexpected central refresh cookie in local test")
+        return auth.refresh(request)
+
     api.include_router(rooms.router)
     api.include_router(boarding.router)
     api.include_router(register.router)

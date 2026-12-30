@@ -219,7 +219,7 @@ async function onlineApplication(page, name, width, {sid, grade, register}, othe
   await request(page, endpoint + "/track", 404, null, {...key, email: "unrelated@example.org"}, "POST")
   if (other) await request(page, "admissions/public/" + other.sid + "/track", 404, null, key, "POST")
   await request(page, "admissions/file/" + key.reference, 401, sid)
-  console.log("PASS online admissions", width, name, "blocked answer, two documents, consent and scoped tracking after logout")
+  console.log("PASS online admissions", width, name, "blocked answer, two documents, consent and scoped tracking after session end")
 }
 
 async function admissions(page, name, width, sid, other) {
@@ -418,6 +418,64 @@ async function boarding(page, name, width, sid, other) {
   return {sid, id: stay.id, room: suite.id, student: drew.id}
 }
 
+async function requireSignIn(page, next) {
+  await page.waitForURL(url => url.origin === origin && url.pathname === "/login" &&
+    url.searchParams.get("next") === next)
+  await page.getByRole("button", {name: "Sign in", exact: true}).waitFor()
+  assert.equal(await page.getByRole("button", {name: "School", exact: true}).getAttribute("aria-pressed"), "true")
+}
+
+async function schoolSignIn(page, email) {
+  await page.goto(origin + "/dashboard/admissions")
+  await requireSignIn(page, "/dashboard/admissions")
+  await page.getByLabel("Email address").fill(email)
+  const password = page.locator('input[name="password"]')
+  assert.equal(await password.getAttribute("type"), "password")
+  await password.fill(process.env.BROWSER_PASSWORD)
+  const [login, workspace] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + "/api/auth/school/login" && r.request().method() === "POST"),
+    page.waitForResponse(r => r.url() === origin + "/api/schools/workspace" && r.ok()),
+    page.getByRole("button", {name: "Sign in", exact: true}).click()
+  ])
+  assert.equal(login.status(), 200)
+  assert.equal(login.headers()["cache-control"], "no-store")
+  assert.deepEqual(await login.json(), {signed_in: true})
+  await page.waitForURL(origin + "/dashboard")
+  return (await workspace.json()).school.id
+}
+
+async function endSchoolSession(page, name, width, seed) {
+  const sid = seed.school_id
+  const localCookie = async () => (await page.context().cookies()).some(c => c.name === "__Host-tutor-school-session")
+  if (name === "north") {
+    require("node:child_process").execFileSync("python", ["tests/browser_rooms.py", "--expire-north"], {
+      cwd: "../sms_back_end", timeout: 12000, env: {...process.env, PYTHONPATH: "."}
+    })
+    assert.ok(await localCookie())
+  } else {
+    await request(page, "auth/logout", 200, null, {}, "POST")
+    assert.equal(await localCookie(), false)
+  }
+  // The open boarding screen still has data until it learns that access ended.
+  const [lost, refresh] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + "/api/operations/boarding"),
+    page.waitForResponse(r => r.url() === origin + "/api/auth/refresh"),
+    page.getByRole("button", {name: "Refresh", exact: true}).click()
+  ])
+  assert.equal(lost.status(), 401)
+  assert.equal(refresh.status(), 401)
+  await requireSignIn(page, "/dashboard/operations")
+  assert.equal(await page.getByText("Stay register", {exact: true}).count(), 0)
+  assert.ok(!(await page.locator("body").innerText()).includes("Drew " + name))
+  await request(page, "admissions/applications", 401, sid)
+  await request(page, "rooms/booking", 401, sid,
+    {...seed, purpose: "Expired session", starts: "14:00", ends: "15:00"}, "PUT")
+  await page.reload()
+  await requireSignIn(page, "/dashboard/operations")
+  console.log("PASS school sign-in", width, name, name === "north" ? "server expiry" : "logout",
+    "boarding cleared, admissions read and booking write denied")
+}
+
 async function exercise(browser, name, width, other) {
   // The CI certificate is valid only for this short-lived loopback server.
   const context = await browser.newContext({
@@ -462,15 +520,14 @@ async function exercise(browser, name, width, other) {
   })
 
   try {
-    await page.goto(origin + "/ready")
     const email = name + "@example.org"
-    await request(page, "auth/school/login", 200, null,
-      {email, password: process.env.BROWSER_PASSWORD}, "POST")
+    const signedInSchool = await schoolSignIn(page, email)
     const cookie = (await context.cookies()).find(c => c.name === "__Host-tutor-school-session")
     assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === "Strict")
     assert.equal((await request(page, "auth/me", 200)).email, email)
     const workspace = await request(page, "schools/workspace", 200)
     const sid = workspace.school.id
+    assert.equal(sid, signedInSchool)
     assert.equal(workspace.role, "school_admin")
     assert.equal(workspace.school.name, "Fixture " + name)
     const schools = await request(page, "schools/", 200)
@@ -550,11 +607,11 @@ async function exercise(browser, name, width, other) {
     const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
     const application = await admissions(page, name, width, sid, other?.application)
     const stay = await boarding(page, name, width, sid, other?.stay)
-    await request(page, "auth/logout", 200, null, {}, "POST")
+    await endSchoolSession(page, name, width, seed)
     await request(page, calendar, 401, sid)
     await onlineApplication(page, name, width, application, other?.application)
     assert.deepEqual(errors, [])
-    console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and logout")
+    console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and session end")
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")
     return {seed, reportScope, application, stay}
   } catch (e) {
