@@ -75,6 +75,46 @@ async function fixture(browser, width, api, exercise) {
   }
 }
 
+// Only speech after the marker can confirm an action. Keep the temporary
+// Orca trace private and report fixed scenario labels only.
+function speechProbe() {
+  if (!readerMode) return async () => {}
+  const fs = require("node:fs")
+  const path = process.env.ORCA_TRACE
+  const start = fs.statSync(path).size
+  return async (scenario, ...phrases) => {
+    const deadline = performance.now() + 4000
+    const remaining = new Set(phrases)
+    const file = fs.openSync(path, "r")
+    let offset = start, partial = ""
+    const bytes = Buffer.alloc(65536)
+    try {
+      while (performance.now() < deadline) {
+        const size = fs.readSync(file, bytes, 0, bytes.length, offset)
+        if (!size) {
+          await new Promise(resolve => setTimeout(resolve, 100))
+          continue
+        }
+        offset += size
+        const lines = (partial + bytes.toString("utf8", 0, size)).split("\n")
+        partial = lines.pop()
+        for (const line of lines) {
+          const speech = line.split("SPEECH OUTPUT:")[1]?.toLowerCase()
+          if (!speech) continue
+          for (const phrase of remaining) if (speech.includes(phrase)) remaining.delete(phrase)
+        }
+        if (!remaining.size) {
+          console.log("PASS Orca feedback", scenario)
+          return
+        }
+      }
+    } finally {
+      fs.closeSync(file)
+    }
+    throw new Error("No complete Orca feedback for " + scenario)
+  }
+}
+
 async function keyboardOpen(control) {
   await control.focus()
   assert.ok(await control.evaluate(node => document.activeElement === node))
@@ -558,6 +598,7 @@ async function attendance(browser, width, backgroundSwitch = false) {
       await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
       assert.equal(await list.first().isVisible(), false)
       // The retry must remain accessible even with the report's focus trap active.
+      const offlineSpeech = speechProbe()
       await page.route(origin + "/api/auth/me", route => route.abort("internetdisconnected"), {times: 1})
       await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true})))
       const guard = page.getByRole("dialog", {name: "School session"})
@@ -566,6 +607,7 @@ async function attendance(browser, width, backgroundSwitch = false) {
       assert.equal(await page.getByText(/North pupil/).first().isVisible(), false)
       assert.ok(await retry.evaluate(node => document.activeElement === node))
       await scanScreen(page, "session-retry")
+      await offlineSpeech("attendance offline retry", "could not verify", "try again")
       await page.keyboard.press("Enter")
       await guard.waitFor({state: "hidden"})
       await dialog.getByText("1 absent · 1 unmarked · 3 on register").waitFor()
@@ -687,9 +729,11 @@ async function review(browser, width) {
     await button("Decision").click()
     assert.ok(await button("Approve").isDisabled())
     await flag.check()
+    const decisionSpeech = speechProbe()
     await keyboardOpen(button("Approve"))
     await dialog.getByRole("status").filter({hasText: "Application accepted."}).waitFor()
     if (readerMode) await page.waitForTimeout(1200)
+    await decisionSpeech("admission decision", "application accepted")
     await button("Placement and guardian").click()
     await dialog.getByText(/Otherwise contact a school administrator/).waitFor()
     assert.equal(await button("Enrol & link guardian").count(), 0)
@@ -797,11 +841,13 @@ async function occupancy(browser, width) {
     page.once("dialog", d => d.dismiss())
     await keyboardOpen(checkout)
     assert.equal(attempts, 0)
+    const conflictSpeech = speechProbe()
     page.once("dialog", d => d.accept())
     await keyboardOpen(checkout)
     const conflict = page.getByRole("status").filter({hasText: "Refresh the stay before checkout."})
     await conflict.waitFor()
     await page.waitForFunction(el => document.activeElement === el, await conflict.elementHandle(), {timeout: 3000})
+    await conflictSpeech("checkout conflict", "refresh the stay")
     assert.equal(attempts, 1)
     assert.equal(departed, false)
     await report.getByText("1 of 3 beds occupied · 33.33%").waitFor()
@@ -954,10 +1000,12 @@ async function booking(browser, width) {
     await dialog.getByLabel("People attending").fill("12")
     await dialog.getByLabel("Start time").fill("08:59")
     await dialog.getByLabel("End time").fill("10:00")
+    const bookingSpeech = speechProbe()
     await keyboardOpen(button("Save booking"))
     await dialog.getByRole("status").filter({hasText: conflict}).waitFor()
     assert.equal(await dialog.getByLabel("Purpose").inputValue(), "Lab practical")
     await scanScreen(page, "booking")
+    await bookingSpeech("booking conflict", "weekly period already uses")
     await dialog.getByLabel("Start time").fill("09:00")
     await button("Save booking").click()
     await page.getByText("Lab practical · 12 attending").waitFor()

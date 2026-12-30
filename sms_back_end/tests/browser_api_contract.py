@@ -48,11 +48,27 @@ async def verify():
         "/operations/boarding/access": {"get"},
         "/admissions/assisted/{school_id}": {"post"},
         "/admissions/file/{aid}/{fid}": {"get", "put", "post"},
+        "/admissions/placement/{aid}": {"get", "post"},
+        "/admissions/placement/{aid}/renew": {"post"},
         "/portal/me": {"get"},
     }
     for path, methods in required.items():
         assert methods <= paths[path].keys(), path
     assert "201" in paths["/admissions/assisted/{school_id}"]["post"]["responses"]
+    # Updated clients bind each placement to the reviewer and renew only the
+    # invitation they saw. Older clients can still omit the new headers.
+    placement = "/admissions/placement/{aid}"
+    for path, method in ((placement, "get"), (placement, "post"), (placement + "/renew", "post")):
+        headers = {p["name"].lower(): p for p in paths[path][method]["parameters"] if p["in"] == "header"}
+        expected = {"x-tutor-expected-reviewer": "uuid"}
+        if path.endswith("/renew"):
+            expected["x-tutor-invite-expires"] = "date-time"
+        for name, fmt in expected.items():
+            parameter = headers[name]
+            assert not parameter.get("required"), (path, method, name)
+            schema = parameter["schema"]
+            assert any(t.get("format") == fmt for t in schema.get("anyOf", [schema])), (path, name)
+    print("PASS admission placement reviewer and renewal headers")
     # Inspect the specification only. Do not enable Community or send uploads.
     uploads = {
         "/admissions/public/{school_id}": "documents",
