@@ -182,7 +182,8 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
   const {verifySchoolSession}=useSchoolWorkspace()
   const reviewer=useAppSelector(state=>state.auth.user?.id)
   const panelRef=useRef<HTMLFieldSetElement>(null)
-  const [unconfirmed,setUnconfirmed]=useState(false)
+  type PendingReview = "Decision" | "Placement"
+  const [unconfirmed,setUnconfirmed]=useState<PendingReview | null>(null)
   const retryStatus=useRef<HTMLButtonElement>(null)
   const [docs,setDocs]=useState<Evidence[]>([])
   const [place,setPlace]=useState<Placement>()
@@ -214,8 +215,8 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
   useEffect(()=>{
     if(!app.intake)return
     const c=new AbortController()
-    const opts={headers:headers(school),signal:c.signal}
-    Promise.all([api.get<Evidence[]>(file,{...opts,headers:{...opts.headers,"X-Tutor-Expected-Reviewer":reviewer}}),
+    const opts={headers:{...headers(school),"X-Tutor-Expected-Reviewer":reviewer},signal:c.signal}
+    Promise.all([api.get<Evidence[]>(file,opts),
       api.get<Placement>(allocation,opts)]).then(([d,p])=>{
       if(c.signal.aborted)return
       setDocs(d.data)
@@ -258,11 +259,12 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
     }finally{setBusy(false)}
   }
   const config={headers:headers(school),skipAuthRefresh:true}
-  const evidenceConfig={...config,headers:{...config.headers,"X-Tutor-Expected-Reviewer":reviewer}}
-  async function readDecision(){
-    // Consult the current record without claiming who submitted the decision.
+  const reviewConfig={...config,headers:{...config.headers,"X-Tutor-Expected-Reviewer":reviewer}}
+  async function readApplication(action:PendingReview,conflict?:string){
+    // Confirm only the saved state. A lost reply cannot identify who placed the learner
+    // or recover a private guardian invitation.
     // Keep all writes unavailable if the status read also fails.
-    setDocs([]);confirm(false);setEligibilityReviewed(false);setSetup("");setRoom("")
+    setDocs([]);confirm(false);setEligibilityReviewed(false);setSetup("");setRoom("");setPlace(undefined)
     try{
       const {data,headers:responseHeaders}=await api.get<Application>(root+"/applications/"+app.id,
         {...config,headers:{...config.headers,"Cache-Control":"no-cache"}})
@@ -271,15 +273,18 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
         return ""
       }
       replace(data)
-      setUnconfirmed(false)
+      setUnconfirmed(null)
+      if(conflict&&data.status==="accepted")return conflict
+      if(action==="Placement"&&data.status==="enrolled")
+        return "The register shows this learner as enrolled. Check the class and start date before renewing any pending guardian link."
       return "The register shows this application as "+title(data.status)+". Review it before taking further action."
     }catch{
-      setUnconfirmed(true)
+      setUnconfirmed(action)
       return ""
     }
   }
   async function download(d:Evidence){
-    const {data}=await api.get<Blob>(file+"/"+d.id,{...evidenceConfig,responseType:"blob"})
+    const {data}=await api.get<Blob>(file+"/"+d.id,{...reviewConfig,responseType:"blob"})
     const a=document.createElement("a")
     a.href=URL.createObjectURL(data);a.download="document-"+d.id+"."+d.kind;a.click()
     setTimeout(()=>URL.revokeObjectURL(a.href),30000)
@@ -298,26 +303,41 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
       if(!code||code>=500||[401,403,408,412].includes(code))return {data:null}
       throw e
     })
-    if(!data)return readDecision()
+    if(!data)return readApplication("Decision")
     replace(data)
     return data.status==="waitlisted"?"Added to the waiting list. Review again when a place opens.":"Application "+title(data.status)+"."
   }
   async function enrol(){
-    const {data}=await api.post<Placement>(allocation,{school_id:school,verified_guardian:verified,class_id:room||null},config)
-    if(data.status==="waitlisted")return "No remaining seats. Added to the waiting list."
+    let conflict:string|undefined
+    const {data}=await api.post<Placement>(allocation,{
+      school_id:school,verified_guardian:verified,class_id:room||null
+    },reviewConfig).catch(e=>{
+      const code=isAxiosError(e)?e.response?.status:undefined
+      if(code===409)conflict=failure(e)
+      if(!code||code>=500||[401,403,408,409].includes(code))return {data:null}
+      throw e
+    })
+    if(!data)return readApplication("Placement",conflict)
+    if(data.status==="waitlisted"){
+      replace({...app,status:"waitlisted"})
+      return "No remaining seats. Added to the waiting list."
+    }
+    if(data.status!=="enrolled")return readApplication("Placement")
+    replace({...app,status:"enrolled"})
+    setPlace({number:data.number,room:data.room,start:data.start,scheduled:data.scheduled})
     setSetup(data.setup??"")
     return (data.scheduled?"Place reserved from "+data.start+" in ":"Enrolled in ")+data.room+" · "+data.number+(data.setup?"":" · Existing guardian linked.")
   }
   const reviewing=["submitted","under_review","waitlisted"].includes(app.status)
   const ready=!app.intake || (docs.length>0&&docs.every(d=>d.status==="verified"))
   if(unconfirmed)return <fieldset ref={panelRef} disabled={busy} className={panel}>
-    <p id="decision-unconfirmed" role="alert">Decision unconfirmed. Reload the current application before continuing.</p>
-    <Button ref={retryStatus} type="button" aria-describedby="decision-unconfirmed" onClick={()=>run(readDecision)}>Reload application</Button>
+    <p id="decision-unconfirmed" role="alert">{unconfirmed} unconfirmed. Reload the current application before continuing.</p>
+    <Button ref={retryStatus} type="button" aria-describedby="decision-unconfirmed" onClick={()=>run(()=>readApplication(unconfirmed))}>Reload application</Button>
   </fieldset>
   return <fieldset ref={panelRef} disabled={busy} className={panel}>
     <h2 className="break-words text-xl font-semibold">{app.applicant_first_name} {app.applicant_last_name}</h2>
     <p className="break-all text-xs text-muted-foreground">{app.id}</p>
-    <p>{app.intake?.academic_year||place?.year} {place?.start&&(" · "+(place.scheduled?"Reserved until ":"Enrolment start ")+place.start)}</p>
+    <p>{app.intake?.academic_year||place?.year} {place?.start&&(" · "+(place.scheduled?"Place reserved from ":"Enrolment start ")+place.start)}</p>
     <p>{app.date_of_birth} · {options.grades.find(g=>g.id===app.desired_grade_id)?.name} · {title(app.status)}</p>
     <p className="break-all">{app.guardian_name} · {app.guardian_phone} · {app.guardian_email}</p>
     {app.intake?.register_name&&<section className="space-y-2 rounded-xl border p-3 [overflow-wrap:anywhere]">
@@ -355,12 +375,12 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
           <p className="break-words">{d.label} · {d.status} {d.reason}</p>
           <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={()=>run(()=>download(d))}>Download</Button>
             {reviewing&&["verified","rejected"].map(status=><Button key={status} size="sm" variant="outline" disabled={status==="rejected"&&!reason.trim()}
-              onClick={()=>run(async()=>{await api.put(file+"/"+d.id,{status,reason,expected_status:d.status},evidenceConfig);return "Document "+status+"."},true)}>{status==="verified"?"Verify":"Reject document"}</Button>)}</div>
+              onClick={()=>run(async()=>{await api.put(file+"/"+d.id,{status,reason,expected_status:d.status},reviewConfig);return "Document "+status+"."},true)}>{status==="verified"?"Verify":"Reject document"}</Button>)}</div>
           {reviewing&&d.status==="rejected"&&<label className="block">Upload replacement
             <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e=>{
               const f=e.target.files?.[0];if(!f)return
               const body=new FormData();body.append("document",f)
-              run(async()=>{await api.post(file+"/"+d.id,body,evidenceConfig);return "Replacement ready for review."},true)
+              run(async()=>{await api.post(file+"/"+d.id,body,reviewConfig);return "Replacement ready for review."},true)
             }}/></label>}
         </div>)}
       </> },
@@ -375,9 +395,9 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
         </>}
         {app.status==="accepted"&&!admin&&<p>The guardian can respond online if access was verified at approval. Otherwise contact a school administrator.</p>}
         {app.status==="accepted"&&!app.intake&&<p>This earlier application requires linking an existing learner.</p>}
-        {place?.number&&<p>{place.number} · {place.room}</p>}
+        {place?.number&&<p>{place.number} · {place.room}{place.scheduled&&place.start&&" · Starts "+place.start}</p>}
         {app.status==="enrolled"&&app.intake&&admin&&!setup&&<Button variant="outline" onClick={()=>run(async()=>{
-          const {data}=await api.post(allocation+"/renew",{},config)
+          const {data}=await api.post(allocation+"/renew",{},reviewConfig)
           setSetup(data.setup)
           return "Previous unused link cancelled. Deliver the new link privately."
         })}>Renew pending guardian link</Button>}

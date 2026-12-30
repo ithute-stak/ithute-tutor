@@ -4,15 +4,16 @@ const {chromium, webkit} = require("playwright-core")
 const origin = "https://127.0.0.1:3218"
 const day = "2027-01-18"
 
-async function request(page, path, status, school, body, method = "GET") {
+async function request(page, path, status, school, body, method = "GET", reviewer) {
   const result = await page.evaluate(async args => {
     const headers = {"content-type": "application/json"}
     if (args.school) headers["X-School-ID"] = args.school
+    if (args.reviewer) headers["X-Tutor-Expected-Reviewer"] = args.reviewer
     const response = await fetch("/api/" + args.path, {
       method: args.method, headers, body: JSON.stringify(args.body)
     })
     return {status: response.status, data: await response.json()}
-  }, {path, school, body, method})
+  }, {path, school, body, method, reviewer})
   assert.equal(result.status, status, method + " " + path + " returned " + result.status)
   return result.data
 }
@@ -242,6 +243,8 @@ async function admissions(page, name, width, sid, other) {
   if (other) {
     await request(page, path + other.files, 403, other.sid)
     await request(page, path + other.files, 404, sid)
+    await request(page, path + other.placement, 404, sid)
+    await request(page, path + other.placement + "/renew", 404, sid, {}, "POST")
     await write(other.decision, {status: "accepted", eligibility_reviewed: true}, 404)
   }
   const button = label => page.getByRole("button", {name: label, exact: true})
@@ -433,7 +436,82 @@ async function admissions(page, name, width, sid, other) {
   console.log("PASS guarded admission decision", name, "wrong reviewer, stale status and repeated approval rejected")
   console.log("PASS authenticated admissions", width, name, "two uploads, eligibility, stale approval denial and recovery")
   if (other) console.log("PASS admissions cross-school denial")
-  return {sid, files, decision, grade, register: options.registers[0].id}
+  const placement = "placement/" + aid
+  const endpoint = path + placement
+  const placementUrl = origin + "/api/" + endpoint
+  await button("Placement and guardian").click()
+  const [room] = (await read(placement)).rooms
+  assert.equal(room.free, 25)
+  const body = {school_id:sid, verified_guardian:true, class_id:room.id}
+  const enrol = button("Enrol & link guardian")
+  assert.ok(await enrol.isDisabled())
+  await dialog.getByLabel("Class allocation").selectOption(room.id)
+  await dialog.getByRole("checkbox", {name:/I verified this learner/}).check()
+  await request(page, endpoint, 403, sid, undefined, "GET", grade.id)
+  await request(page, endpoint, 403, sid, body, "POST", grade.id)
+  if (name === "north") {
+    // Keep the original browser and selected class while the second admin changes access.
+    northFixture("--restrict-north")
+    try {
+      await request(page, endpoint, 403, sid, body, "POST", reviewer)
+      assert.equal((await read(placement)).rooms[0].free, 25)
+      assert.equal((await read("applications/" + aid)).status, "accepted")
+    } finally {
+      northFixture("--restore-north")
+    }
+    console.log("PASS placement permission change", "stale administrator denied, no seat consumed")
+  }
+
+  const attempts = []
+  const watchPlacement = req => {
+    if (req.url() === placementUrl && req.method() === "POST") {
+      attempts.push([req.headers()["x-tutor-expected-reviewer"], req.postDataJSON()])
+    } else if (req.url() === recordUrl || req.url().includes("/auth/refresh") || req.url() === placementUrl + "/renew") {
+      attempts.push([req.method(), req.url()])
+    }
+  }
+  page.on("request", watchPlacement)
+  const privateLink = dialog.getByLabel(/Private guardian setup link/)
+  if (name === "north") {
+    let saved
+    await page.route(placementUrl, async route => {
+      const response = await route.fetch({timeout:7000, maxRedirects:0, maxRetries:0})
+      const result = await response.json()
+      saved = [response.status(), result.status, result.scheduled, Boolean(result.setup)]
+      await route.abort("failed")
+    }, {times:1})
+    await page.route(recordUrl, route => route.abort("internetdisconnected"), {times:1})
+    await enrol.click()
+    await dialog.getByText(/Placement unconfirmed/).waitFor()
+    assert.deepEqual(saved, [200, "enrolled", true, true])
+    assert.equal(await enrol.count(), 0)
+    const retry = button("Reload application")
+    await page.waitForFunction(el => el === document.activeElement, await retry.elementHandle(), {timeout:3500})
+    await page.keyboard.press("Enter")
+    await dialog.getByText(/The register shows this learner as enrolled/).waitFor()
+    assert.deepEqual(attempts, [[reviewer, body], ["GET", recordUrl], ["GET", recordUrl]])
+    assert.equal(await privateLink.count(), 0)
+    console.log("PASS lost placement reply", "failed first read, focused keyboard retry, no write replay or link disclosure")
+  } else {
+    const [placed] = await Promise.all([onResponse(placement, "POST"), enrol.click()])
+    assert.equal(placed.status(), 200)
+    assert.equal(placed.headers()["cache-control"], "no-store")
+    await privateLink.waitFor()
+    assert.ok((await privateLink.inputValue()).includes("#invite="))
+    assert.deepEqual(attempts, [[reviewer, body]])
+  }
+  await button("Placement and guardian").click()
+  const receipt = await read(placement)
+  assert.ok(receipt.number && receipt.scheduled && receipt.room === "A" && receipt.start === year.start)
+  assert.ok(!("setup" in receipt))
+  await dialog.getByText(receipt.number + " · A · Starts " + receipt.start, {exact:true}).waitFor()
+  assert.equal(await enrol.count(), 0)
+  page.off("request", watchPlacement)
+  await request(page, endpoint, 409, sid, body, "POST", reviewer)
+  await request(page, endpoint + "/renew", 403, sid, {}, "POST", grade.id)
+  assert.deepEqual(await read(placement), receipt)
+  console.log("PASS scheduled placement", name, "one seat, confirmed start, duplicate and wrong reviewer rejected")
+  return {sid, files, decision, grade, placement, register: options.registers[0].id}
 }
 
 async function boarding(page, name, width, sid, other) {
@@ -1032,7 +1110,7 @@ async function revokeWardenRoom(page, stay) {
   }
 }
 
-async function visiblePermissionChange(page, seed) {
+async function visiblePermissionChange(page, seed, application) {
   // Only the browser timer is accelerated. The membership, cookie and requests are real.
   await page.clock.install()
   async function openBoarding() {
@@ -1071,6 +1149,7 @@ async function visiblePermissionChange(page, seed) {
       {...seed, purpose: "Stale admin", starts: "14:00", ends: "15:00"}, "PUT")
     await request(page, "operations/boarding", 403, seed.school_id)
     await request(page, "operations/boarding/access", 403, seed.school_id)
+    await request(page, "admissions/" + application.placement + "/renew", 403, seed.school_id, {}, "POST")
     assert.ok(await rent.isVisible())
     const [reloaded] = await Promise.all([
       page.waitForEvent("framenavigated", frame => frame === page.mainFrame())
@@ -1915,7 +1994,7 @@ async function exercise(browser, name, width, other) {
     const stay = await boarding(page, name, width, sid, other?.stay)
     if (name === "north") {
       await revokeWardenRoom(page, stay)
-      await visiblePermissionChange(page, seed)
+      await visiblePermissionChange(page, seed, application)
     }
     await offlineReturn(page, name)
     const background = await backgroundRegister(page, name, errors)

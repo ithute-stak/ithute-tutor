@@ -190,6 +190,38 @@ def check_boarding(db, actor, sid, reviewer):
         assert db.query(model).filter_by(school_id=sid).count() == 0
 
 
+def check_placement(db, name, sid, actor, aid, event):
+    from sqlalchemy import text
+    from database.multi_tenant_school_management.models import (
+        ParentStudent, Student, StudentAdmissionReservation, StudentEnrollment,
+    )
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear
+    from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication
+
+    app = db.query(AdmissionApplication).filter_by(school_id=sid, id=UUID(aid)).one()
+    assert app.status == "enrolled" and app.reviewed_by == actor and app.enrolled_student_id
+    year = db.query(AcademicYear).filter_by(school_id=sid, name="Admissions fixture").one()
+    seat = db.query(StudentEnrollment).filter_by(school_id=sid, academic_year_id=year.id).one()
+    assert seat.status == "scheduled" and not seat.is_current and seat.start_date == year.start_date
+    assert seat.student_id == app.enrolled_student_id and seat.scheduled_guardian_id
+    student = db.get(Student, seat.student_id)
+    assert student.class_id is None and student.admission_number
+    assert db.query(StudentAdmissionReservation).filter_by(
+        admission_number=student.admission_number, is_used=True).count() == 1
+    assert not db.query(ParentStudent).filter_by(school_id=sid, student_id=seat.student_id).count()
+    guardian = db.execute(text("""
+        SELECT m.user_id FROM school_memberships m JOIN tutor_local_accounts t ON t.user_id=m.user_id
+        WHERE m.school_id=:sid AND m.role='guardian' AND m.is_active AND t.email=:email
+        AND t.enabled AND t.invite_digest IS NOT NULL AND t.password_hash IS NULL
+    """), {"sid": sid, "email": app.guardian_email}).scalar_one()
+    assert guardian == seat.scheduled_guardian_id
+    assert event.subject_id == seat.student_id
+    assert event.details == dict(application=aid, room=str(seat.class_id), guardian=str(guardian),
+                                 verified=True, via="staff", year=str(year.id),
+                                 start=year.start_date.isoformat(), scheduled=True)
+    print("PASS placement audit", name, "one seat, claimed number, deferred guardian, matching event")
+
+
 def check_records():
     from sqlalchemy import text
     from database.session import SessionLocal
@@ -230,14 +262,15 @@ def check_records():
                 """), {"sid": sid, "actor": actor}).scalar_one()
                 assert db.scalar(text("""SELECT session_digest IS NULL AND expires_at IS NULL
                     FROM tutor_local_accounts WHERE user_id=:uid"""), {"uid": reviewer})
-                # Verify both warden changes in addition to the two existing role probes.
-                assert [tuple(event) for event in access] == [
-                    (reviewer, actor, "school_admin", "hostel_master"),
-                    (reviewer, actor, "hostel_master", "school_admin"),
-                ] + [
+                registrar = [
                     (reviewer, actor, "school_admin", "registrar"),
                     (reviewer, actor, "registrar", "school_admin"),
-                ] * 2
+                ]
+                # Admission placement first, then warden, visible and background sessions.
+                assert [tuple(event) for event in access] == registrar + [
+                    (reviewer, actor, "school_admin", "hostel_master"),
+                    (reviewer, actor, "hostel_master", "school_admin"),
+                ] + registrar * 2
             else:
                 assert not access
             print("PASS access audit", name, len(access), "staff changes")
@@ -267,7 +300,7 @@ def check_records():
             ]
             assert all((event.actor_id == actor) == (event.action != "learner_leave.request") for event in events)
             print("PASS attendance audit", name, "original marks restored, no fabricated marks, distinct actors")
-            actions = db.execute(text("""SELECT action, actor_id, details FROM tutor_access_log
+            actions = db.execute(text("""SELECT action, actor_id, subject_id, details FROM tutor_access_log
                 WHERE school_id=:sid AND action LIKE 'admissions.%'"""), {"sid": sid}).all()
             assert all(row.actor_id == actor for row in actions)
             def single(action):
@@ -275,6 +308,9 @@ def check_records():
                 return item
 
             aid = single("received")["application"]
+            [event] = [row for row in actions if row.action == "admissions.enrolled"]
+            assert not any(row.action in ("admissions.full", "admissions.invite_renewed") for row in actions)
+            check_placement(db, name, sid, actor, aid, event)
             replacement = single("replaced")
             assert replacement["application"] == aid and replacement["id"] != replacement["replacement"]
             assert single("eligibility") == dict(application=aid, revision=1, questions=[0], outcome="accepted")

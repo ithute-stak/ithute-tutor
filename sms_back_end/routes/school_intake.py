@@ -434,7 +434,9 @@ def approval(db, app, reviewed_document_ids=None):
 
 
 @router.get("/placement/{aid}", dependencies=[Depends(private_applications)])
-def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
+              expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     app=_app(db,context.school_id,aid)
     if app.enrolled_student_id:
         e=db.query(StudentEnrollment).filter_by(school_id=app.school_id,student_id=app.enrolled_student_id).order_by(
@@ -485,7 +487,8 @@ def _guardian(db,app,actor):
 
 @router.post("/placement/{aid}")
 def enrol(aid:UUID,payload:Placement,response:Response,db:Session=Depends(get_db),
-          context:SchoolContext=Depends(admin)):
+          context:SchoolContext=Depends(admin), expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     sid=context.school_id
     if payload.school_id!=sid:
         raise HTTPException(409,"School changed.")
@@ -565,8 +568,10 @@ def _place(db, app, response, actor, class_id=None):
 
 
 @router.post("/placement/{aid}/renew")
-def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolContext=Depends(admin)):
+def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolContext=Depends(admin),
+          expected: ExpectedReviewer = None):
     """Rotate only an unclaimed invitation issued by the current school."""
+    check_reviewer(context, expected)
     sid=context.school_id
     app=_app(db,sid,aid)
     if not app.intake or app.status!="enrolled":
