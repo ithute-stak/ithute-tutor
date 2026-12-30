@@ -8,7 +8,9 @@ import { CalendarDays, ClipboardCheck } from "lucide-react"
 import { Dialog, DialogTrigger } from "@/components/ui/dialog"
 import { CustomDialogContent } from "@/components/ui/custom-dialog"
 import { TaskViews } from "@/components/task-views"
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
+import { isAxiosError } from "axios"
+import { useAppSelector } from "@/store/hooks"
 import Link from "next/link"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -40,38 +42,84 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
   const room = data?.rooms.find(r=>r.id===roomId)
   const review = ["school_admin","principal","vice_principal"].includes(role)
   const manager = !["teacher","class_teacher"].includes(role)
-  const headers = {"X-School-ID":id}
+  const {verifySchoolSession} = useSchoolWorkspace()
+  const actor = useAppSelector(state=>state.auth.user?.id)
+  const [uncertain,setUncertain] = useState(false)
+  const [notice,setNotice] = useState("")
+  const retry = useRef<HTMLButtonElement>(null)
+  const result = useRef<HTMLParagraphElement>(null)
+  useEffect(()=>{
+    if(busy)return
+    const target=uncertain?retry.current:notice?result.current:null
+    if(!target)return
+    const frame=requestAnimationFrame(()=>{if(target.isConnected&&!document.hidden)target.focus()})
+    return ()=>cancelAnimationFrame(frame)
+  },[busy,uncertain,notice])
 
   useEffect(()=>{
+    if(!actor)return
     const controller = new AbortController()
-    api.get<Options>(base,{headers:{"X-School-ID":id},signal:controller.signal}).then(({data})=>{
+    api.get<Options>(base,{headers:{"X-School-ID":id,"X-Tutor-Expected-Actor":actor},signal:controller.signal}).then(({data})=>{
       if(!controller.signal.aborted){
         setData(data)
         choose(old=>data.rooms.some(r=>r.id===old)?old:data.rooms[0]?.id ?? "")
       }
     }).catch(e=>{if(!controller.signal.aborted) setError(failure(e))})
     return ()=>controller.abort()
-  },[id,revision])
+  },[id,revision,actor])
 
   useEffect(()=>{
-    if(!roomId || !day) return
+    if(!roomId || !day || !actor) return
     const controller = new AbortController()
-    api.get<Row[]>(base+"/"+roomId,{params:{day},headers:{"X-School-ID":id},signal:controller.signal})
+    api.get<Row[]>(base+"/"+roomId,{params:{day},headers:{"X-School-ID":id,"X-Tutor-Expected-Actor":actor},signal:controller.signal})
       .then(({data})=>{if(!controller.signal.aborted) setList(data)})
       .catch(e=>{if(!controller.signal.aborted) setError(failure(e))})
     return ()=>controller.abort()
-  },[id,roomId,day,revision])
+  },[id,roomId,day,revision,actor])
 
-  function clear() { setList(undefined);setError("");setMarks({}) }
-  async function save(url:string,body:unknown,method="post") {
-    if(busy) return
-    setBusy(true)
+  function clear() {
+    setList(undefined);setError("");setMarks({});setUncertain(false);setNotice("")
+  }
+  const headers = {"X-School-ID":id,"X-Tutor-Expected-Actor":actor}
+  const roll = base+"/"+roomId+"/attendance"
+
+  // A missing response cannot establish which staff member recorded the
+  // marks. Read the authoritative roster and never replay a pending save.
+  async function checkRegister(){
+    clear()
     try {
-      await api.request({method,url,data:body,headers})
+      const response = await api.get<Row[]>(base+"/"+roomId,{
+        params:{day},headers:{...headers,"Cache-Control":"no-cache"},skipAuthRefresh:true
+      })
+      if(response.headers["x-tutor-user-id"]!==actor){window.location.reload();return}
+      setList(response.data)
+      setNotice("Register reloaded. Review the current marks before making changes.")
+    } catch(e) {
+      if(isAxiosError(e)&&[401,403].includes(e.response?.status??0)){window.location.reload();return}
+      setUncertain(true)
+    }
+  }
+  async function retryRead(){
+    if(busy||!actor||!(await verifySchoolSession(retry.current??undefined))||document.hidden)return
+    setBusy(true)
+    try {await checkRegister()} finally {setBusy(false)}
+  }
+  async function save(url:string,body:unknown,method="post") {
+    const source=document.activeElement
+    if(busy||!actor||!(await verifySchoolSession(source instanceof HTMLElement?source:undefined))||
+      document.hidden||!source?.isConnected)return
+    setBusy(true);setNotice("");setError("")
+    try {
+      await api.request({method,url,data:body,headers,skipAuthRefresh:true})
       toast.success("Saved")
       clear()
       refresh(n=>n+1)
-    } catch(e) {setError(failure(e))} finally {setBusy(false)}
+    } catch(e) {
+      const status=isAxiosError(e)?e.response?.status:undefined
+      if(status===401||status===403){window.location.reload();return}
+      if(url===roll&&(!status||status===408||status>=500))await checkRegister()
+      else setError(failure(e))
+    } finally {setBusy(false)}
   }
   function assign(e:FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -108,7 +156,11 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
       {data.lessons&&day&&<LessonRegister key={room.id+day} school={id} room={room.id} day={day}/>}
       <TaskViews key={room.id+"-"+room.capacity} label="Class tasks" tasks={[
         { label: "Attendance", icon: "calendar", dialog: true, busy, feedback: error, content: <>
-          {!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No learners enrolled on this date.</p> :
+          {notice&&<p ref={result} role="status" tabIndex={-1} className="rounded-lg bg-secondary p-3 focus-visible:ring-2">{notice}</p>}
+          {uncertain?<div>
+            <p role="alert" id="attendance-unconfirmed">Attendance unconfirmed. Check the register before saving again.</p>
+            <Button ref={retry} aria-describedby="attendance-unconfirmed" onClick={retryRead}>Check register</Button>
+          </div>:!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No learners enrolled on this date.</p> :
             <div className="divide-y rounded-xl border">
               {list.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
                 <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
@@ -121,7 +173,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
             </div>}
           {!!pending.length && <div className="flex flex-wrap gap-3">
             <Button variant="outline" onClick={()=>setMarks(Object.fromEntries(pending.map(r=>[r.id,marks[r.id]||"present"])))}>Mark remaining present</Button>
-            <Button disabled={pending.some(r=>!r.on_leave&&!marks[r.id])} onClick={()=>save(base+"/"+roomId+"/attendance",{day,marks:Object.fromEntries(pending.map(r=>[r.id,r.on_leave?"excused":marks[r.id]]))})}>Save attendance</Button>
+            <Button disabled={pending.some(r=>!r.on_leave&&!marks[r.id])} onClick={()=>save(roll,{day,marks:Object.fromEntries(pending.map(r=>[r.id,r.on_leave?"excused":marks[r.id]]))})}>Save attendance</Button>
           </div>}
         </> },
         { label: "Move learners", icon: "people", dialog: true, busy, feedback: error, available: Boolean(manager && day===today && data.rooms.length>1 && pending.length), content: <>

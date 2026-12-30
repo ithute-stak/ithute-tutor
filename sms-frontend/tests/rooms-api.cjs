@@ -9,7 +9,7 @@ async function request(page, path, status, school, body, method = "GET", reviewe
     const headers = {"content-type": "application/json"}
     if (args.school) headers["X-School-ID"] = args.school
     if (args.reviewer) {
-      const key = args.path.startsWith("rooms") ? "X-Tutor-Expected-Actor" : "X-Tutor-Expected-Reviewer"
+      const key = args.path.startsWith("admissions/") ? "X-Tutor-Expected-Reviewer" : "X-Tutor-Expected-Actor"
       headers[key] = args.reviewer
     }
     const response = await fetch("/api/" + args.path, {
@@ -55,16 +55,71 @@ async function attendance(browser, page, name, width, sid, other) {
   await page.getByLabel("Register date").fill(date)
   await page.getByText("3 learners · 25 seats").waitFor()
   await button("Attendance").click()
-  for (const first of ["Avery", "Blake", "Casey"]) {
-    await dialog.getByLabel("Attendance for " + first + " " + name).selectOption(first === "Casey" ? "late" : "absent")
+  const roster = register + "/" + room
+  const listing = roster + "?day=" + date
+  const post = roster + "/attendance"
+  const endpoint = origin + "/api/" + post
+  const readUrl = origin + "/api/" + listing
+  const actor = (await request(page, "auth/me", 200)).id
+  const initial = await request(page, listing, 200, sid, undefined, "GET", actor)
+  assert.ok(initial.length === 3 && initial.every(row => !row.status))
+  await request(page, listing, 403, sid, undefined, "GET", room)
+  await request(page, post, 403, sid, {day:date, marks:{[initial[0].id]:"present"}}, "POST", room)
+  const mark = async () => {
+    for (const first of ["Avery", "Blake", "Casey"]) {
+      await dialog.getByLabel("Attendance for " + first + " " + name).selectOption(first === "Casey" ? "late" : "absent")
+    }
   }
-  const [saved] = await Promise.all([
-    page.waitForResponse(r => r.url() === origin + "/api/" + register + "/" + room + "/attendance"),
-    button("Save attendance").click()
-  ])
-  assert.equal(saved.status(), 200)
-  assert.equal((await saved.json()).recorded, 3)
+  await mark()
+  const attempts = []
+  const observe = req => {
+    if (req.url() === endpoint || req.url() === readUrl || req.url().includes("/auth/refresh")) {
+      attempts.push([req.method(), req.headers()["x-tutor-expected-actor"]])
+    }
+  }
+  page.on("request", observe)
+  let committed
+  await page.route(endpoint, async route => {
+    if (name === "north") {
+      const res = await route.fetch({timeout:6500, maxRetries:0, maxRedirects:0})
+      committed = [res.status(), (await res.json()).recorded]
+    }
+    await route.abort("failed")
+  }, {times:1})
+  if (name === "north") await page.route(readUrl, route => route.abort("internetdisconnected"), {times:1})
+  const save = button("Save attendance")
+  const recovered = page.waitForResponse(r => r.url() === readUrl && r.ok())
+  await save.click()
+  if (name === "north") {
+    const retry = button("Check register")
+    await retry.waitFor()
+    assert.deepEqual(committed, [200, 3])
+    assert.equal(await save.count(), 0)
+    await page.waitForFunction(el => document.activeElement === el, await retry.elementHandle(), {timeout:3500})
+    await page.keyboard.press("Enter")
+  }
+  const read = await recovered
+  assert.equal(read.headers()["x-tutor-user-id"], actor)
+  assert.equal(read.headers()["cache-control"], "private, no-store")
+  const notice = dialog.getByText(/Register reloaded. Review the current marks/)
+  await notice.waitFor()
+  await page.waitForFunction(el => document.activeElement === el, await notice.elementHandle(), {timeout:3500})
+  const expected = [["POST",actor], ["GET",actor]]
+  if (name === "north") expected.push(["GET",actor])
+  assert.deepEqual(attempts, expected)
+  if (name === "south") {
+    assert.deepEqual(await read.json(), initial)
+    assert.ok(await save.isDisabled())
+    await mark()
+    const [saved] = await Promise.all([page.waitForResponse(r => r.url() === endpoint), save.click()])
+    assert.equal(saved.status(), 200)
+    assert.equal((await saved.json()).recorded, 3)
+    expected.push(["POST",actor], ["GET",actor])
+  }
   await dialog.getByText("late", {exact: true}).waitFor()
+  assert.deepEqual(attempts, expected)
+  page.off("request", observe)
+  console.log("PASS interrupted attendance", name, "actor guard, scoped read, focus and no automatic replay")
   await close()
   const totals = await report()
   assert.equal(totals.detail, false)
@@ -1991,7 +2046,15 @@ async function exercise(browser, name, width, other) {
       return route.fulfill({status: 503, json: {detail: "Calendar temporarily unavailable"}})
     }, {times: 1})
     async function focused(target) {
-      await page.waitForFunction(node => document.activeElement === node, await target.elementHandle(), {timeout: 4000})
+      try {
+        await page.waitForFunction(node => document.activeElement === node, await target.elementHandle(), {timeout: 4000})
+      } catch (error) {
+        console.error("Calendar focus mismatch", await target.evaluate(node => ({
+          active: document.activeElement?.tagName, role:document.activeElement?.getAttribute("role"),
+          disabled:node.matches(":disabled"), hidden:document.hidden, covered:!!document.querySelector("dialog[open]")
+        })))
+        throw error
+      }
     }
     async function checkDay() {
       await focused(check)

@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
@@ -19,11 +19,12 @@ from routes.service.capacity import reserve_place
 from routes.students import EnrollmentCreate, STUDENT_MANAGERS, _open_enrollment
 from routes.workspace_access import record
 from utils.school_date import school_today
-from utils.school_context import SchoolContext, require_school_roles
+from utils.school_context import SchoolContext
+from routes.service.school_actions import check_membership_after_lock, verified_roles
 
 router = APIRouter(prefix="/workspace/register", tags=["Class register"])
 TEACHERS = ("teacher", "class_teacher")
-readers = require_school_roles("school_admin", "principal", "vice_principal", "registrar", *TEACHERS)
+readers = verified_roles("school_admin", "principal", "vice_principal", "registrar", *TEACHERS)
 
 
 def assigned(db, context, day):
@@ -75,8 +76,12 @@ def enrolments(db, context, room, day):
 
 
 @router.get("/{room}")
-def roster(room: UUID, day: date, db: Session = Depends(get_db), context: SchoolContext = Depends(readers)):
+def roster(room: UUID, day: date, db: Session = Depends(get_db), context: SchoolContext = Depends(readers),
+           response: Response = None):
     from routes.learner_leave import approved,config,exception_allowed
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     correction=exception_allowed(config(db,context.school_id),day,db,room,context)
     leave=approved(db,context.school_id,day)
     rows = enrolments(db, context, room, day).add_columns(Person, Student, StudentAttendance.status).join(
@@ -97,7 +102,7 @@ class Move(BaseModel):
 
 @router.post("/{room}/move")
 def move(room: UUID, payload: Move, db: Session = Depends(get_db),
-         context: SchoolContext = Depends(require_school_roles(*STUDENT_MANAGERS))):
+         context: SchoolContext = Depends(verified_roles(*STUDENT_MANAGERS))):
     sid = context.school_id
     old = db.query(StudentEnrollment).filter_by(
         school_id=sid, class_id=room, id=payload.enrollment, is_current=True
@@ -134,6 +139,7 @@ def mark(room: UUID, payload: Roll, db: Session = Depends(get_db), context: Scho
     from routes import learner_leave as leave
     sid, day = context.school_id, payload.day
     leave.lock_admins(db,sid)
+    check_membership_after_lock(db, context)
     leave.unlocked(leave.config(db,sid),day,db,room,context)
     requests=leave.approved(db,sid,day)
     if any(k in requests and v!="excused" for k,v in payload.marks.items()):
@@ -191,6 +197,7 @@ def correct(room: UUID, p: Correction, db: Session=Depends(get_db), context: Sch
     from routes import learner_leave as leave
     from utils.school_policy import check_attendance
     leave.begin(db,context,p)
+    check_membership_after_lock(db, context)
     sid=context.school_id
     if not leave.exception_allowed(leave.config(db,sid),p.day,db,room,context):
         raise HTTPException(409,"A current daily exception is required.")

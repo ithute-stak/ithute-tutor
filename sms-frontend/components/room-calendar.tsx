@@ -40,10 +40,15 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
   const bookingError=useRef<HTMLDivElement>(null)
   useEffect(()=>{
     if(!data&&error)retryCalendar.current?.focus()
-    if(pending&&!busy)checkSlot.current?.focus()
-    // The fieldset is disabled during submission. Once editable, bring a
-    // rejected slot into view without losing the values needed to correct it.
-    if(dialog?.kind==="booking"&&!pending&&!busy&&error)bookingError.current?.focus()
+    if(dialog?.kind!=="booking"||busy||!error)return
+    // The session dialog restores the submit control just before the form
+    // disables it. Wait for that blur and the enabled state to settle.
+    const target=pending?checkSlot.current:bookingError.current
+    if(!target)return
+    const frame=requestAnimationFrame(()=>{
+      if(target.isConnected&&!document.hidden)target.focus()
+    })
+    return ()=>cancelAnimationFrame(frame)
   },[pending,busy,data,error,dialog])
   const bookButton=useRef<HTMLButtonElement>(null)
   const dateField=useRef<HTMLInputElement>(null)

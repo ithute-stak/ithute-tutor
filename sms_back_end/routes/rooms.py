@@ -3,7 +3,7 @@ from datetime import date, time
 from uuid import UUID, uuid4
 import json
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -13,21 +13,13 @@ from database.multi_tenant_school_management.models.academic_core import (
     AcademicTerm, AcademicYear, TeachingAssignment, TimetableEntry,
 )
 from routes.workspace_access import lock_admins, record
-from utils.school_context import SchoolContext, require_school_roles
+from utils.school_context import SchoolContext
+from routes.service.school_actions import check_membership_after_lock, verified_roles
 from utils.school_policy import rules_for
 from utils.school_date import school_today
 
 router = APIRouter(prefix="/rooms", tags=["Rooms and scheduling"])
-_room_admin = require_school_roles("school_admin", "principal", "vice_principal")
-
-
-def manage(context: SchoolContext = Depends(_room_admin),
-           expected: UUID | None = Header(default=None, alias="X-Tutor-Expected-Actor")) -> SchoolContext:
-    # The cookie can change between the browser session check and this request.
-    # Never use a client-supplied identity to authorize or attribute a change.
-    if expected is not None and expected != context.user_id:
-        raise HTTPException(403, "Account changed. Reload the calendar.")
-    return context
+manage = verified_roles("school_admin", "principal", "vice_principal")
 
 
 class Change(BaseModel):
@@ -64,13 +56,7 @@ def begin(db,ctx,p):
     if ctx.school_id != p.school_id:
         raise HTTPException(403,"School changed.")
     lock_admins(db,ctx.school_id)
-    # Access changes use this same lock. The membership loaded by the request
-    # dependency may have changed while this write waited for the school.
-    if ctx.membership_id is not None and not db.scalar(text("""
-        SELECT 1 FROM school_memberships
-        WHERE id=:membership AND school_id=:school AND user_id=:actor AND is_active AND role=:role
-    """), dict(membership=ctx.membership_id, school=ctx.school_id, actor=ctx.user_id, role=ctx.role)):
-        raise HTTPException(403, "School permissions changed. Reload the calendar.")
+    check_membership_after_lock(db, ctx)
 
 
 def commit(db,ctx,action,identity):
