@@ -443,7 +443,34 @@ async function linkedBookings(page, seed, other) {
     await save(422, {assignment: other.assignment, assessment})
   }
   assert.deepEqual((await read()).bookings, [])
-  const exam = await save(200, {assignment, assessment})
+  // Use the actual assessment dialog for the conflicting attempt and the retry.
+  await page.getByLabel("School date").fill(date)
+  await page.getByText("Weekly period", {exact: true}).waitFor()
+  const exams = page.locator("details").filter({hasText: "Assessments on this date"})
+  await exams.locator("summary").click()
+  await exams.getByRole("button", {name: "Reserve assessment", exact: true}).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.locator('select[name="room"]').selectOption(seed.room)
+  await dialog.getByLabel("Teaching assignment").selectOption(assignment)
+  assert.equal(await dialog.getByLabel("Purpose").inputValue(), "Science practical")
+  assert.equal(await dialog.getByLabel("Booking date").inputValue(), date)
+  await dialog.getByLabel("People attending").fill("10")
+  await dialog.getByLabel("End time").fill("13:00")
+  async function submit(start, status) {
+    await dialog.getByLabel("Start time").fill(start)
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + "/api/rooms/booking" && r.request().method() === "PUT"),
+      dialog.getByRole("button", {name: "Save booking", exact: true}).click()
+    ])
+    assert.equal(response.status(), status)
+    assert.equal(response.request().headers()["x-school-id"], sid)
+    return response.json()
+  }
+  await submit("11:59", 409)
+  await dialog.getByText("Weekly period already uses this room, teacher or class.").waitFor()
+  const exam = await submit("12:00", 200)
+  await dialog.waitFor({state: "hidden"})
+  await page.getByText("Science practical · 10 attending", {exact: true}).waitFor()
   const after = {starts: "13:00", ends: "14:00"}
   assert.match((await save(409, {...after, assignment, assessment})).detail, /Assessment already reserved/)
   assert.match((await save(409, {starts: "12:59", ends: "13:30"})).detail, /already reserved/)
@@ -544,6 +571,7 @@ async function exercise(browser, name, width, other) {
     const url = new URL(req.url())
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
+    if (path === "/api/academic/assignments" && req.method() === "GET") return route.continue()
     if (path === "/ready" || /^\/api\/(auth|schools|admissions|rooms|workspace\/register|learner-leave|operations\/boarding)(\/|$)/.test(path)) return route.continue()
     if (req.method() !== "GET") {
       errors.push("Unexpected write " + path)
