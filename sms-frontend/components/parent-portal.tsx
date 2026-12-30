@@ -8,7 +8,8 @@ import {SharedRecord} from "./school-records"
 
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
-import {useEffect,useLayoutEffect,useRef,useState} from "react"
+import {useEffect,useId,useLayoutEffect,useRef,useState} from "react"
+import {isAxiosError} from "axios"
 import {useAppSelector} from "@/store/hooks"
 
 import {Widgets} from "./portal-experience"
@@ -242,37 +243,85 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
   },[received,confirmed])
   const [busy,block]=useState(false)
   const [error,notify]=useState("")
+  const [checking,checkOnly]=useState(false)
+  const [attempt,resetDialog]=useState(0)
+  const [message,explain]=useState("")
+  const messageId=useId()
+  const retry=useRef<HTMLButtonElement>(null)
+  const feedback=useRef<HTMLParagraphElement>(null)
+  useEffect(()=>{
+    if(busy||!message)return
+    const frame=requestAnimationFrame(()=>{
+      if(!document.hidden)(checking?retry:feedback).current?.focus()
+    })
+    return ()=>cancelAnimationFrame(frame)
+  },[checking,busy,message])
   useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url])
-  async function act(open:boolean,source:HTMLButtonElement){
+  async function act(action:"open"|"confirm"|"check",source:HTMLButtonElement){
     if(!workspace||!actor||busy||!(await verifySchoolSession(source))||!source.isConnected||document.hidden)return
     const headers={"X-School-ID":workspace.school.id,"X-Tutor-Expected-Actor":actor}
+    const options={headers,skipAuthRefresh:true,timeout:10000}
     const path="/api/academic/report-cards/"+student
+    const version=path+"/"+term
     block(true);notify("")
     try{
-      if(open){
-        const {data,headers:reply}=await api.get<Blob>(path+"/pdf",{headers,skipAuthRefresh:true,
+      if(action==="open"){
+        const {data,headers:reply}=await api.get<Blob>(path+"/pdf",{...options,
           responseType:"blob",params:{term_id:term,inline:true,publication:stamp}})
         if(data.type!=="application/pdf"||reply["x-tutor-user-id"]!==actor)throw Error()
         if(!source.isConnected||document.hidden)return
         setUrl(URL.createObjectURL(data))
-      }else{
-        const result=await api.post(path+"/"+term+"/confirm",{publication:stamp},{headers,skipAuthRefresh:true})
-        if(result.data?.confirmed!==true)throw Error()
-        ack(true)
+        return
       }
-    }catch{notify(open?"Report unavailable. Refresh the report list.":"Receipt unconfirmed. Refresh the report list to check its status.")}
-    finally{block(false)}
+      explain("")
+      if(action==="confirm"&&!checking){
+        try{
+          const result=await api.post(version+"/confirm",{publication:stamp},options)
+          if(result.headers["x-tutor-user-id"]===actor&&result.data?.confirmed===true){
+            ack(true)
+            return
+          }
+        }catch(e){
+          if(isAxiosError(e)&&[401,403,404,409].includes(e.response?.status??0))throw e
+        }
+      }
+      // A missing response can follow a committed change. Never replay the POST.
+      const {data,headers:reply}=await api.get(version+"/receipt",{...options,params:{publication:stamp}})
+      if(reply["x-tutor-user-id"]!==actor||data.school_id!==workspace.school.id||
+        data.student!==student||data.term!==term||data.publication!==stamp||typeof data.confirmed!=="boolean")throw Error()
+      checkOnly(false)
+      if(data.confirmed)ack(true)
+      else{
+        resetDialog(n=>n+1)
+        explain("No receipt is recorded for this report. You can confirm it now.")
+      }
+    }catch(e){
+      const status=isAxiosError(e)?e.response?.status:undefined
+      if(status===401||status===403){window.location.reload();return}
+      if(action==="open")notify("Report unavailable. Refresh the report list.")
+      else if(status===404||status===409){
+        checkOnly(true)
+        explain("Report changed or unavailable. Refresh the report list before confirming.")
+      }else{
+        checkOnly(true)
+        explain("Receipt status unavailable. Check again without resending your confirmation.")
+      }
+    }finally{block(false)}
   }
   return <div className="space-y-3">
     <p className={muted}>The school records report opens, downloads and receipt confirmations. Any of these stops reminders for this copy.</p>
     <div className="flex flex-wrap items-center gap-2">
-      <Button disabled={busy} onClick={e=>url?setUrl(""):act(true,e.currentTarget)}>{url?"Close report":"Open report"}</Button>
-      {received?<span ref={receipt} role="status" tabIndex={-1} className="rounded-sm focus-visible:ring-2">Receipt confirmed</span>:<FormDialog title="Confirm receipt" feedback={error}>
+      <Button disabled={busy} onClick={e=>url?setUrl(""):act("open",e.currentTarget)}>{url?"Close report":"Open report"}</Button>
+      {received?<span ref={receipt} role="status" tabIndex={-1} className="rounded-sm focus-visible:ring-2">Receipt confirmed</span>:
+        checking?<Button ref={retry} disabled={busy} aria-describedby={messageId}
+          onClick={e=>act("check",e.currentTarget)}>Check receipt status</Button>:
+        <FormDialog key={attempt} title="Confirm receipt" busy={busy}>
         <p>Confirm that you received the {period} report card. This stops reminders for this copy.</p>
-        <Button disabled={busy} onClick={e=>act(false,e.currentTarget)}>Confirm receipt</Button>
+        <Button disabled={busy} onClick={e=>act("confirm",e.currentTarget)}>Confirm receipt</Button>
       </FormDialog>}
     </div>
     {error&&<p role="alert">{error}</p>}
+    {message&&<p role="status" ref={feedback} id={messageId} tabIndex={-1} className="rounded-sm focus-visible:ring-2">{message}</p>}
     {url&&<><a className="underline" href={url} target="_blank" rel="noreferrer">View PDF in browser</a>
       <iframe className="h-[60vh] w-full rounded border" src={url} title="Published term report"/></>}
   </div>

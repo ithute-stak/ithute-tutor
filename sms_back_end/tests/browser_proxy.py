@@ -91,6 +91,12 @@ class Proxy(QuietHandler):
         with httpx.Client(trust_env=False, timeout=5) as upstream:
             response = upstream.request(self.command, UPSTREAM + self.path[4:],
                                         headers=headers, content=self.body())
+        # Disconnect after the upstream transaction has completed. This switch
+        # belongs only to the disposable loopback proxy and is never forwarded.
+        if (self.command == "POST" and self.path.endswith("/confirm")
+                and self.headers.get("X-Fixture-Drop-Receipt") == "once" and response.status_code == 200):
+            self.close_connection = True
+            return
         self.send_response(response.status_code)
         for key, value in response.headers.multi_items():
             if key not in {"transfer-encoding", "connection", "content-length", "server", "date"}:
@@ -187,7 +193,7 @@ def check_school(client):
     print("PASS middleware HTTPS forwarding, CORS, origin, secure cookie, school isolation and logout")
 
 
-def check_restored_family(client):
+def check_restored_family(client, trust):
     """The synthetic guardian lost one link before the backup was made."""
     from sqlalchemy import text
     from browser_rooms import admin_scope
@@ -248,7 +254,7 @@ def check_restored_family(client):
                 starts="2025-02-04", ends="2025-02-04")
     denied = client.post("/api/learner-leave/request", headers=scope, json=body)
     assert denied.status_code == 403 and denied.json()["detail"] == "Select a linked learner."
-    check_report_receipt(client, scope, school, admin, parent, retained, removed, south)
+    check_report_receipt(client, scope, school, admin, parent, retained, removed, south, trust)
     assert client.post("/api/auth/logout").status_code == 200
     for path in (access, portal, mine+str(retained)):
         expired = client.get(path, headers=scope)
@@ -257,7 +263,7 @@ def check_restored_family(client):
     print("PASS restored family through TLS, stale actor and foreign scope refused, unlink retained, no duplicate leave or audit")
 
 
-def check_report_receipt(client, scope, school, admin, parent, child, former, south):
+def check_report_receipt(client, scope, school, admin, parent, child, former, south, trust):
     """Use an inert PDF fixture only on the disposable restored copy. No mail or worker."""
     from datetime import timedelta
     from hashlib import sha256
@@ -356,6 +362,8 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
         assert len(versions) == 4 and {v.actor_id for v in versions} == {admin}
         assert len({v[1] for v in versions}) == 4
     print("PASS report replacement under lock, three TLS waiters rejected, four publication audits and no stale activity")
+    check_other_guardian(client, trust, scope, school, child, former, term, stamp, south)
+    assert not activity()
     probe(200)
     [first] = activity()
     assert first.student_id == child and first.published_at == stamp
@@ -366,8 +374,93 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
         admin_scope(db, "north")
         review.save_style(previous.model_copy(update={"revision":saved.revision}), db, ctx)
     probe(409)
+    assert client.get(path+f"/{term}/receipt", params={"publication":stamp.isoformat()},
+                      headers=scope).status_code == 409
     assert activity() == [first]
     print("PASS report through TLS, stale account, school, link, publication and disabled review refused, one receipt")
+
+
+def check_other_guardian(client, trust, scope, school, child, former, term, stamp, south):
+    """Two real local sessions for one learner, only one missing receipt reply."""
+    from datetime import timedelta
+    from secrets import token_urlsafe
+    from sqlalchemy import text
+    from browser_rooms import admin_scope
+    from database.multi_tenant_school_management.models import Parent, ParentStudent, SchoolMembership, User
+    from database.session import SessionLocal
+    from utils.auth.local_school import activate, digest
+
+    uid, email, invite = uuid4(), "second-parent@example.org", token_urlsafe(32)
+    with SessionLocal() as db:
+        assert admin_scope(db, "north")[1] == school
+        db.add(User(id=uid, username="second-parent", school_id=school, role="parent",
+                    channel="local_school", email=email))
+        db.flush()
+        db.add(SchoolMembership(school_id=school, user_id=uid, role="parent"))
+        db.add(Parent(id=uid))
+        db.flush()
+        db.add(ParentStudent(school_id=school, parent_id=uid, student_id=child))
+        db.execute(text("""INSERT INTO tutor_local_accounts
+            (user_id,email,invite_digest,invite_expires)
+            VALUES (:uid,:email,:digest,now()+interval '1 hour')"""),
+            dict(uid=uid, email=email, digest=digest(invite)))
+        db.commit()
+    with SessionLocal() as db:
+        activate(db, email, invite, os.environ["BROWSER_PASSWORD"])
+
+    def activity():
+        with SessionLocal() as db:
+            admin_scope(db, "north")
+            return db.execute(text("""SELECT guardian_id,published_at,confirmed_at,opened_at,downloaded_at
+                FROM tutor_report_activity WHERE school_id=:sid AND student_id=:student AND term_id=:term"""),
+                dict(sid=school, student=child, term=term)).all()
+
+    base = f"/api/academic/report-cards/{child}/{term}"
+    version = {"publication":stamp.isoformat()}
+    mine = {**scope,"X-Tutor-Expected-Actor":str(uid)}
+
+    def check(browser, headers, expected):
+        from datetime import datetime
+        response = browser.get(base+"/receipt", params=version, headers=headers)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["x-tutor-user-id"] == headers["X-Tutor-Expected-Actor"]
+        body = response.json()
+        assert datetime.fromisoformat(body.pop("publication")) == stamp
+        assert body == dict(confirmed=expected,school_id=str(school),student=str(child),term=str(term))
+
+    with httpx.Client(base_url=ORIGIN, headers={"Origin":ORIGIN}, trust_env=False,
+                      verify=trust, timeout=7) as other:
+        login = other.post("/api/auth/school/login", json={
+            "email":email, "password":os.environ["BROWSER_PASSWORD"]})
+        assert login.status_code == 200
+        check(client, scope, False)
+        check(other, mine, False)
+        for browser, wrong in ((client, mine), (other, scope), (other, {**mine,"X-School-ID":str(south)})):
+            denied = browser.get(base+"/receipt", params=version, headers=wrong)
+            assert denied.status_code == 403 and "confirmed" not in denied.json()
+            assert browser.post(base+"/confirm", json=version, headers=wrong).status_code == 403
+        assert other.get(f"/api/academic/report-cards/{former}/{term}/receipt",
+                         params=version, headers=mine).status_code == 403
+        assert other.get(base+"/receipt", params={"publication":(stamp-timedelta(microseconds=1)).isoformat()},
+                         headers=mine).status_code == 409
+        assert not activity()
+        try:
+            other.post(base+"/confirm", json=version, headers={**mine,"X-Fixture-Drop-Receipt":"once"})
+        except httpx.RemoteProtocolError:
+            pass
+        else:
+            raise AssertionError("The disposable proxy did not drop the successful reply")
+        [saved] = activity()
+        assert (saved.guardian_id, saved.published_at) == (uid, stamp)
+        assert saved.confirmed_at and not saved.opened_at and not saved.downloaded_at
+        check(other, mine, True)
+        check(client, scope, False)
+        check(other, mine, True)
+        assert other.post("/api/auth/logout").status_code == 200
+        assert other.get(base+"/receipt", params=version, headers=mine).status_code == 401
+        assert activity() == [saved]
+    print("PASS two guardians through TLS, dropped committed response, scoped reads only, unchanged timestamp and other guardian")
 
 
 def check_shared_session(client, trust):
@@ -558,7 +651,7 @@ def main():
             with httpx.Client(base_url=ORIGIN, headers={"Origin": ORIGIN}, trust_env=False,
                               verify=trust, timeout=8) as client:
                 check_school(client)
-                check_restored_family(client)
+                check_restored_family(client, trust)
                 check_renewal(client, issuer, settings)
                 check_shared_session(client, trust)
 

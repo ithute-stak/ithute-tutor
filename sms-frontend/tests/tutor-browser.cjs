@@ -1345,7 +1345,7 @@ async function wardenAccess(browser, width) {
   })
 }
 
-async function guardianReceipt(browser,width) {
+async function guardianReceipt(browser,width,recovery=false) {
   const child = id(83), term = id(84), stamp = "2027-01-12T14:05:06.123456+02:00"
   const profile = {student_id:child,name:"Sample Learner",year:"2027",admission_number:"R1",
     grade:"Grade-6",classroom:"A",start:"2027-01-01",attendance:{},attendance_days:[],
@@ -1369,18 +1369,39 @@ async function guardianReceipt(browser,width) {
       events.push("verify")
       return Response.json({school_id:north.id,active:linked?[child]:[],scheduled:[]},{headers})
     }
+    if(url.pathname===base+"/"+term+"/receipt"){
+      scoped(req)
+      assert.equal(req.method(),"GET")
+      assert.equal(url.searchParams.get("publication"),stamp)
+      events.push("read")
+      const reads = events.filter(e=>e==="read").length
+      const row = {confirmed:true,school_id:north.id,student:child,term,publication:stamp}
+      if(reads===1) return Response.json({detail:"Disconnected"},{status:503})
+      if(reads===2) return Response.json(row,{headers:{...headers,"X-Tutor-User-Id":id(77)}})
+      if(reads===3) return Response.json({...row,publication:"2027-01-12T14:05:06.123457+02:00"},{headers})
+      return Response.json({...row,confirmed:width===390},{headers})
+    }
     if(url.pathname===base+"/"+term+"/confirm"){
       scoped(req)
       assert.equal(req.method(),"POST")
       assert.deepEqual(req.postDataJSON(),{publication:stamp})
       events.push("confirm")
-      return {confirmed:true}
+      return Response.json({confirmed:true},{headers})
     }
   },async page=>{
     await page.goto(origin+"/dashboard?family=results")
     const button = name=>page.getByRole("button",{name,exact:true})
     const dialog = page.getByRole("dialog",{name:"Confirm receipt"})
-    if(width===390) {
+    if(recovery) {
+      await page.route(origin+base+"/"+term+"/confirm",async route=>{
+        const req=route.request()
+        scoped(req)
+        assert.equal(req.method(),"POST")
+        assert.deepEqual(req.postDataJSON(),{publication:stamp})
+        events.push("lost")
+        await route.abort("failed")
+      },{times:1})
+    } else if(width===390) {
       // Check inline and attachment parameters using an inert failed read,
       // then an isolated blob. Never render or open an external document.
       await page.route(origin+base+"/pdf?*",async route=>{
@@ -1411,6 +1432,35 @@ async function guardianReceipt(browser,width) {
     await keyboardOpen(button("Confirm receipt"))
     const confirm=dialog.getByRole("button",{name:"Confirm receipt",exact:true})
     await confirm.waitFor()
+    if(recovery) {
+      const expected=["verify","lost","read"]
+      const retry=button("Check receipt status")
+      const focused=async locator=>{
+        await locator.waitFor()
+        await page.waitForFunction(el=>document.activeElement===el,await locator.elementHandle(),{timeout:4000})
+      }
+      await keyboardOpen(confirm)
+      for(let i=0;i<3;i++){
+        await focused(retry)
+        assert.deepEqual(events,expected)
+        assert.equal(await button("Confirm receipt").count(),0)
+        assert.equal(await page.getByText("Receipt confirmed",{exact:true}).count(),0)
+        assert.match(await retry.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby")).textContent),
+          /without resending/)
+        if(i===0 && browser.browserType()===chromium) await scanScreen(page,"receipt-retry")
+        expected.push("verify","read")
+        await Promise.all([page.waitForResponse(r=>r.url().startsWith(origin+base+"/"+term+"/receipt?")),
+          retry.press("Enter")])
+      }
+      if(width===390) await focused(page.getByText("Receipt confirmed",{exact:true}))
+      else {
+        await focused(page.getByText(/^No receipt is recorded/))
+        assert.ok(await button("Confirm receipt").isEnabled())
+      }
+      assert.deepEqual(events,expected)
+      console.log("PASS receipt recovery",width,browser.browserType().name(),"one POST, failed read, wrong actor and publication concealed, focused outcome")
+      return
+    }
     if(width===1280) {
       linked=false
       await keyboardOpen(confirm)
@@ -1639,6 +1689,7 @@ async function main() {
       await visibleBookingSwitch(engine, 390)
       await teacherCorrection(engine, 390)
       await parentRestoration(engine, 390)
+      await guardianReceipt(engine,390,true)
       console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
     } finally {
       await engine.close()
@@ -1661,6 +1712,7 @@ async function main() {
       await teacherCorrection(browser, width)
       await parentRestoration(browser, width)
       await guardianReceipt(browser,width)
+      await guardianReceipt(browser,width,true)
     }
   } finally {
     await browser.close()

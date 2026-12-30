@@ -2,7 +2,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -22,9 +22,7 @@ class Receipt(rr.Fields):
     publication: datetime
 
 
-@router.post("/report-cards/{student}/{term}/confirm")
-def confirm(student: UUID,term: UUID,payload: Receipt,db: Session = Depends(get_db),
-            context: SchoolContext = Depends(verified_roles("parent","guardian"))):
+def _current_copy(db, context, student, term, publication):
     sid = context.school_id
     if context.role not in ("guardian","parent") or context.is_platform_admin:
         raise HTTPException(403,"Only linked guardians can confirm receipt.")
@@ -34,8 +32,35 @@ def confirm(student: UUID,term: UUID,payload: Receipt,db: Session = Depends(get_
     rr.ac.report_card(student,term,db,context)
     stamp = db.scalar(text(f"""SELECT published_at FROM tutor_report_review
         WHERE {rr.WHERE} AND published IS NOT NULL"""),rr.keys(sid,student,term))
-    if not stamp or stamp != payload.publication or not rr.enabled(db,sid):
+    if not stamp or stamp != publication or not rr.enabled(db,sid):
         raise HTTPException(409,"Report changed. Refresh before confirming.")
+    return stamp
+
+
+@router.get("/report-cards/{student}/{term}/receipt")
+def receipt_status(student: UUID, term: UUID, publication: datetime, response: Response,
+                   db: Session = Depends(get_db),
+                   context: SchoolContext = Depends(verified_roles("parent", "guardian"))):
+    """Read only this guardian's confirmation. Never mark a download or stop reminders."""
+    stamp = _current_copy(db, context, student, term, publication)
+    confirmed = db.scalar(text(f"""SELECT EXISTS (
+        SELECT 1 FROM tutor_report_activity WHERE {rr.WHERE}
+        AND guardian_id=:guardian AND published_at=:stamp AND confirmed_at IS NOT NULL
+    )"""), dict(**rr.keys(context.school_id, student, term), guardian=context.user_id, stamp=stamp))
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return dict(confirmed=confirmed, school_id=context.school_id, student=student,
+                term=term, publication=stamp)
+
+
+@router.post("/report-cards/{student}/{term}/confirm")
+def confirm(student: UUID,term: UUID,payload: Receipt,db: Session = Depends(get_db),
+            context: SchoolContext = Depends(verified_roles("parent","guardian")),
+            response: Response = None):
+    stamp = _current_copy(db, context, student, term, payload.publication)
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     mark(db,context,student,term,stamp,"confirm")
     return {"confirmed":True}
 
