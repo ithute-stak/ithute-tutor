@@ -148,8 +148,11 @@ async function attendance(browser, page, name, width, sid, other) {
     ])
     assert.equal(response.status(), 200)
     assert.equal(response.headers()["cache-control"], "private, no-store")
+    assert.equal(response.headers()["x-tutor-user-id"], actor)
+    assert.equal(response.request().headers()["x-tutor-expected-actor"], actor)
     return response.json()
   }
+  await request(page, "learner-leave/review", 403, sid, undefined, "GET", room)
   assert.deepEqual(await openQueue(), [])
   await dialog.getByText("No requests yet.").waitFor()
   await close()
@@ -179,13 +182,40 @@ async function attendance(browser, page, name, width, sid, other) {
     assert.equal(queue[0].status, action === "Approve" ? "pending" : "approved")
     const row = dialog.locator("article").filter({hasText: "Blake " + name})
     await row.getByText("Private note").waitFor()
+    const path = "learner-leave/" + action.toLowerCase()
+    const body = {id:queue[0].id, school_id:sid}
+    await request(page, path, 403, sid, body, "POST", room)
+    const target = origin + "/api/" + path
+    const drop = (name === "north") === (action === "Approve")
+    let accepted
+    if (drop) await page.route(target, async route => {
+      const res = await route.fetch({timeout:6500, maxRetries:0, maxRedirects:0})
+      accepted = [res.status(), (await res.json()).id]
+      await route.abort("failed")
+    }, {times:1})
+    const seen = []
+    const track = req => {
+      if (req.url() === target || req.url() === origin + "/api/learner-leave/review" || req.url().includes("/auth/refresh")) {
+        seen.push([req.method(), req.headers()["x-tutor-expected-actor"]])
+      }
+    }
+    page.on("request", track)
     page.once("dialog", prompt => prompt.accept())
     const [response] = await Promise.all([
-      page.waitForResponse(r => r.url() === origin + "/api/learner-leave/" + action.toLowerCase()),
+      page.waitForResponse(r => r.url() === origin + "/api/learner-leave/review"),
       row.getByRole("button", {name: action, exact: true}).click()
     ])
     assert.equal(response.status(), 200)
+    assert.equal(response.headers()["x-tutor-user-id"], actor)
+    if (drop) assert.deepEqual(accepted, [200, body.id])
     await row.getByText(status, {exact: true}).waitFor()
+    const feedback = dialog.getByText(drop ? /^Decision unconfirmed/ : /^Decision saved/)
+    await feedback.waitFor()
+    await page.waitForFunction(el => document.activeElement === el, await feedback.elementHandle(), {timeout:3500})
+    page.off("request", track)
+    assert.deepEqual(seen, [["POST",actor],["GET",actor]])
+    await request(page, path, 409, sid, body, "POST", actor)
+    console.log("PASS leave decision", name, action, drop ? "lost reply" : "acknowledged", "actor, focus, single write, stale retry denied")
     await close()
   }
   await decide("Approve", "approved")

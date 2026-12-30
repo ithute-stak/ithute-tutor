@@ -15,12 +15,14 @@ from database.multi_tenant_school_management.models import (
 )
 from database.multi_tenant_school_management.models.academic_core import AcademicTerm, AcademicYear
 from routes.workspace_access import lock_admins, record
+from routes.service.school_actions import check_membership_after_lock, verified_roles
 from utils.school_context import SchoolContext, require_school_roles
 from utils.school_date import school_today
 from utils.school_policy import rules_for
 
 router = APIRouter(prefix="/learner-leave", tags=["Learner leave"])
-manage = require_school_roles("school_admin","principal","vice_principal")
+REVIEWERS = ("school_admin","principal","vice_principal")
+manage = require_school_roles(*REVIEWERS)
 family = require_school_roles("parent","guardian","student","prefect")
 
 
@@ -213,9 +215,11 @@ def history(db,ctx,student=None):
 
 
 @router.get("/review")
-def review(db: Session=Depends(get_db), context: SchoolContext=Depends(manage), response: Response = None):
+def review(db: Session=Depends(get_db), context: SchoolContext=Depends(verified_roles(*REVIEWERS)),
+           response: Response = None):
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-ID"] = str(context.user_id)
     return history(db,context)
 
 
@@ -320,8 +324,9 @@ def undo(db,sid,row):
 
 @router.post("/{decision}")
 def decide(decision: Literal["approve","decline","cancel","withdraw"], p: Action, db: Session=Depends(get_db),
-           context: SchoolContext=Depends(require_school_roles("school_admin","principal","vice_principal","parent","guardian","student","prefect"))):
+           context: SchoolContext=Depends(verified_roles(*REVIEWERS,"parent","guardian","student","prefect"))):
     begin(db,context,p)
+    check_membership_after_lock(db,context)
     sid=context.school_id
     row=db.execute(text("SELECT * FROM learner_leave WHERE school_id=:school_id AND id=:id FOR UPDATE"),p.model_dump()).first()
     if not row or row.status!=("approved" if decision=="cancel" else "pending"):

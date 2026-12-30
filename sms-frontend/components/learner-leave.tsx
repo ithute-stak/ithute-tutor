@@ -1,7 +1,9 @@
 "use client"
 
 import {AttendanceSheet, type Sheet} from "./attendance-sheet"
-import {useEffect,useState} from "react"
+import {useEffect,useRef,useState} from "react"
+import {isAxiosError} from "axios"
+import {useAppSelector} from "@/store/hooks"
 import {toast} from "sonner"
 import api from "@/lib/axios-setup"
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
@@ -16,20 +18,58 @@ type Rules={attendance_detail:boolean,lessons:boolean,exceptions:WindowRule[],re
 type Entry={id:string,name?:string,category:string,reason:string,starts:string,ends:string,status:string,days:string[]}
 type Mine=Pick<Rules,"categories"|"maximum"|"reason_required">&{enabled:boolean,requests:Entry[]}
 
-function useLeave<T>(school:string,path:string){
+function useLeave<T>(school:string,path:string,onDecision?:()=>void){
   const [data,set]=useState<T>()
+  const actor=useAppSelector(state=>state.auth.user?.id)
+  const {verifySchoolSession}=useSchoolWorkspace()
+  const review=path==="/review"
+  const [notice,announce]=useState("")
   const [error,fail]=useState("")
   const [busy,wait]=useState(false)
   const [version,refresh]=useState(0)
   useEffect(()=>{
     const controller=new AbortController()
-    api.get<T>(base+path,{...config(school),signal:controller.signal}).then(res=>{
-      if(!controller.signal.aborted){set(res.data);fail("")}
-    }).catch(e=>{if(!controller.signal.aborted){set(undefined);fail(failure(e))}})
+    if(review){
+      set(undefined)
+      if(!actor)return
+    }
+    const scope=review?{headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true}:config(school)
+    api.get<T>(base+path,{...scope,signal:controller.signal}).then(res=>{
+      if(controller.signal.aborted)return
+      if(review&&res.headers["x-tutor-user-id"]!==actor){fail("Could not verify the reviewer. Reload the workspace.");return}
+      set(res.data);fail("")
+    }).catch(e=>{
+      if(controller.signal.aborted)return
+      if(review&&isAxiosError(e)&&[401,403].includes(e.response?.status??0)){window.location.reload();return}
+      set(undefined);fail(failure(e))
+    })
     return ()=>controller.abort()
-  },[school,path,version])
+  },[school,path,version,review,actor])
   function reload(){refresh(n=>n+1)}
-  async function save(action:string,body:object){
+  async function save(action:string,body:object,source?:HTMLButtonElement){
+    if(busy)return false
+    if(review){
+      if(!actor||!source||!(await verifySchoolSession(source))||!source.isConnected||document.hidden)return false
+      wait(true);announce("");fail("")
+      let confirmed=false
+      try{
+        await api.post(base+"/"+action,{...body,school_id:school},{
+          headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true
+        })
+        confirmed=true
+        announce("Decision saved. Review the updated requests.")
+      }catch(e){
+        const status=isAxiosError(e)?e.response?.status:undefined
+        if(status===401||status===403){window.location.reload();return false}
+        if(status&&status!==408&&status!==409&&status<500){fail(failure(e));return false}
+        announce(status===409?"The request changed. Review its current status.":
+          "Decision unconfirmed. Check the current status before taking further action.")
+      }finally{wait(false)}
+      // A lost reply can follow a committed decision. Invalidate both views
+      // and fetch current state without repeating the action.
+      set(undefined);reload();onDecision?.()
+      return confirmed
+    }
     wait(true)
     try{
       await api.request({...config(school),method:action==="rules"?"put":"post",url:base+"/"+action,data:{...body,school_id:school}})
@@ -39,7 +79,7 @@ function useLeave<T>(school:string,path:string){
     }catch(e){fail(failure(e));return false}
     finally{wait(false)}
   }
-  return {data,error,busy,reload,save}
+  return {data,error,busy,reload,save,notice}
 }
 
 export function LeaveSettings({school}:{school:string}){
@@ -118,7 +158,13 @@ export function FamilyLeave({student}:{student:string}){
 }
 
 export function LeaveBoard({school,student,changed}:{school:string,student?:string,changed?:()=>void}){
-  const {data,error,busy,reload,save}=useLeave<Mine|Entry[]>(school,student?"/mine?student="+student:"/review")
+  const {data,error,busy,reload,save,notice}=useLeave<Mine|Entry[]>(school,student?"/mine?student="+student:"/review",changed)
+  const feedback=useRef<HTMLParagraphElement>(null)
+  useEffect(()=>{
+    if(!data||!notice)return
+    const frame=requestAnimationFrame(()=>{if(!document.hidden)feedback.current?.focus()})
+    return ()=>cancelAnimationFrame(frame)
+  },[data,notice])
   const [open,show]=useState(false)
   if(!data)return <Load error={error} reload={reload}/>
   const mine=Array.isArray(data)?null:data
@@ -126,6 +172,7 @@ export function LeaveBoard({school,student,changed}:{school:string,student?:stri
   if(student&&!mine?.enabled&&!rows.length)return null
   return <section className="space-y-3 break-words">
     <h3 className="font-semibold">{student?"My leave requests":"All school leave requests"}</h3>
+    {notice&&<p ref={feedback} role="status" tabIndex={-1} className="rounded-lg bg-secondary p-3 focus-visible:ring-2">{notice}</p>}
     {mine?.enabled&&<Button onClick={()=>show(true)}>Request leave</Button>}
     {mine&&open&&<FormDialog title="Request leave" onDismiss={()=>show(false)} busy={busy} feedback={error}>
       <form className="space-y-4" onSubmit={async e=>{
@@ -148,8 +195,9 @@ export function LeaveBoard({school,student,changed}:{school:string,student?:stri
       <p>{r.starts} – {r.ends} · {r.days.length} school day(s)</p>
       <p>{r.reason}</p>
       <div className="flex flex-wrap gap-2">{(r.status==="pending"?(student?["Withdraw"]:["Approve","Decline"]):!student&&r.status==="approved"?["Cancel"]:[]).map(action=>
-        <Button key={action} variant={action==="Approve"?"default":"outline"} disabled={busy} onClick={async()=>{
-          if(window.confirm(action+" this leave request for "+r.starts+" – "+r.ends+"?")&&await save(action.toLowerCase(),{id:r.id}))changed?.()
+        <Button key={action} variant={action==="Approve"?"default":"outline"} disabled={busy} onClick={async e=>{
+          if(!window.confirm(action+" this leave request for "+r.starts+" – "+r.ends+"?"))return
+          if(await save(action.toLowerCase(),{id:r.id},e.currentTarget)&&student)changed?.()
         }}>{action}</Button>)}</div>
     </article>)}
   </section>
