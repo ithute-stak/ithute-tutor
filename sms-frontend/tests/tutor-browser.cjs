@@ -611,14 +611,22 @@ async function occupancy(browser, width) {
     await page.waitForFunction(el => document.activeElement === el, await retry.elementHandle(), {timeout: 3000})
     await page.getByRole("status").filter({hasText: "Checkout saved. Could not refresh the register."}).waitFor()
     assert.equal(await checkout.count(), 0)
-    if (readerMode) await page.waitForTimeout(1100)
+    if (readerMode) {
+      await page.waitForTimeout(1100)
+      // Locate the recovery interval without reading or publishing the speech trace.
+      console.log("ORCA_RELOAD_BEGIN", require("node:fs").statSync(process.env.ORCA_TRACE).size)
+    }
     await page.keyboard.press("Enter")
     const result = page.getByRole("heading", {name: "Private learner 0 · Checked out"})
     await result.waitFor()
     await page.waitForFunction(el => document.activeElement === el, await result.elementHandle(), {timeout: 3000})
     assert.equal(await checkout.count(), 0)
     assert.equal(attempts, 2)
-    if (readerMode) await page.waitForTimeout(1800)
+    await page.getByRole("status").filter({hasText: "Checked out. Stay register updated."}).waitFor()
+    if (readerMode) {
+      await page.waitForTimeout(2200)
+      console.log("ORCA_RELOAD_END", require("node:fs").statSync(process.env.ORCA_TRACE).size)
+    }
     console.log("PASS checkout recovery", width, "cancel, conflict, saved once, read-only reload and focus on checked-out stay")
   })
 }

@@ -51,13 +51,21 @@ export function Boarding({school}:{school:string}){
       reload.current?.focus()
       return
     }
-    const target=result.current??feedback.current
-    if(document.activeElement===document.body||document.activeElement===reload.current||document.activeElement===trigger.current){
-      target?.focus()
-    }
-    trigger.current=null
-    setCheckout(undefined)
-  },[checkout,busy,data])
+    // A successful retry mounts a new register. Give assistive technology
+    // the heading and live region before announcing the confirmed state.
+    const frame=requestAnimationFrame(()=>{
+      const target=result.current??feedback.current
+      if(document.activeElement===document.body||document.activeElement===reload.current||document.activeElement===trigger.current){
+        target?.focus()
+      }
+      if(!error&&data.stays.some(stay=>stay.id===checkout&&stay.status==="departed")){
+        show(current=>current==="Checkout saved."?"Checked out. Stay register updated.":current)
+      }
+      trigger.current=null
+      setCheckout(undefined)
+    })
+    return ()=>cancelAnimationFrame(frame)
+  },[checkout,busy,data,error])
   const save:Save=async(url,body,method="put")=>{
     if(busy)return
     start(true);fail("");show("")
@@ -118,7 +126,7 @@ export function Boarding({school}:{school:string}){
         {s.conflicts>0&&<p role="alert">{s.conflicts} reserved beds still have an occupant. Check departures before arrival.</p>}
       </>}
     </section>
-    <p role="status" ref={feedback} tabIndex={-1} className={error||notice?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{error||notice}</p>
+    <p role="status" aria-atomic="true" ref={feedback} tabIndex={-1} className={error||notice?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{error||notice}</p>
     {p.enabled&&<>
       {data.finance&&<RentReport data={data} busy={busy} save={save}/>}
       <section className={panel}>

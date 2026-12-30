@@ -44,14 +44,43 @@ orca --enable=speech --debug --debug-file="$work/reader.log" >"$work/console" 2>
 reader=$!
 sleep 4
 kill -0 "$reader"
-timeout -k 4s 100s node tests/tutor-browser.cjs --reader
+export ORCA_TRACE="$work/reader.log"
+timeout -k 4s 100s node tests/tutor-browser.cjs --reader | tee "$work/browser.log"
 kill -0 "$reader"
 # Only expose fixed labels and counts. Keep raw accessibility logs in this
 # temporary directory, never in the Actions log or an uploaded artifact.
-python - "$work/reader.log" <<'PY'
+python - "$work/reader.log" "$work/browser.log" <<'PY'
 from pathlib import Path
 import sys
-trace = Path(sys.argv[1]).read_text(errors="replace").splitlines()
+raw = Path(sys.argv[1]).read_bytes()
+trace = raw.decode(errors="replace").splitlines()
+marks = {line.split()[0]: int(line.split()[1]) for line in Path(sys.argv[2]).read_text().splitlines()
+         if line.startswith(("ORCA_RELOAD_BEGIN ", "ORCA_RELOAD_END "))}
+start, stop = marks["ORCA_RELOAD_BEGIN"], marks["ORCA_RELOAD_END"]
+assert 0 < start < stop <= len(raw)
+recovery = raw[start:stop].decode(errors="replace").splitlines()
+announcements = [line.split("SPEECH OUTPUT:", 1)[1].lower()
+                 for line in recovery if "SPEECH OUTPUT:" in line]
+print("Orca checkout recovery events", len(announcements))
+for phrase in ("checked out", "stay register updated", "heading", "checkout saved"):
+    print("Orca recovery match", phrase, sum(phrase in line for line in announcements))
+# These are trace keywords, not counts of uncaught application errors.
+categories = {
+    "defunct": ("defunct", "no longer exists", "invalid accessible"),
+    "object": ("accessible", "atspi", "axobject", "ax_object", "axutils", "ax_utilities"),
+    "bus": ("dbus", "g-dbus", "gdbus"),
+    "speech": ("speech", "voice", "synthesizer"),
+    "focus": ("focus", "caret", "selection"),
+    "window": ("window", "desktop"),
+    "script": ("script", "event manager"),
+}
+counts = dict.fromkeys([*categories, "other"], 0)
+for line in trace:
+    item = line.lower()
+    if "exception" in item or "failed" in item:
+        key = next((k for k, terms in categories.items() if any(t in item for t in terms)), "other")
+        counts[key] += 1
+print("Orca diagnostic line groups", counts)
 spoken = [line.split("SPEECH OUTPUT:", 1)[1].lower()
           for line in trace if "SPEECH OUTPUT:" in line]
 print("Orca speech events", len(spoken), "trace lines", len(trace))

@@ -431,6 +431,7 @@ async function boarding(page, name, width, sid, other) {
   const departed = page.getByRole("heading", {name: drew.name + " · Checked out"})
   await departed.waitFor()
   await page.waitForFunction(el => document.activeElement === el, await departed.elementHandle(), {timeout: 3000})
+  await page.getByRole("status").filter({hasText: "Checked out. Stay register updated."}).waitFor()
   console.log("PASS saved checkout focus", name, width)
   await report.getByText("0 of 3 beds occupied · 0.00%").waitFor()
   const reused = await reserve({}, 200)
@@ -647,7 +648,82 @@ async function backgroundRegister(page, name, errors) {
   return tab
 }
 
-async function changedAccount(page, tab, oldSchool) {
+// Use the same cookie jar as the sign-in tab. No cookies are injected and
+// no visibility events are simulated in this Back/Forward test.
+async function leaveBookingDraft(context, seed, errors) {
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(12000)
+  tab.on("pageerror", error => errors.push(error.message))
+  await tab.setViewportSize({width: 390, height: 820})
+  await tab.addInitScript(() => {
+    window.addEventListener("pageshow", event => {
+      if (!event.isTrusted || sessionStorage.getItem("returnProbe") !== "armed") return
+      if (location.pathname !== "/dashboard/timetable") return
+      if (!sessionStorage.getItem("firstReturn")) {
+        sessionStorage.setItem("firstReturn", event.persisted ? "cache" : "navigation")
+      }
+      function inspect() {
+        const stale = [...document.querySelectorAll("input,textarea")].some(field =>
+          field.value === "Unsaved south task" && field.getClientRects().length &&
+          getComputedStyle(field).visibility === "visible")
+        if (stale || /south lesson|Lab practical|Save booking/.test(document.body?.innerText || "")) {
+          sessionStorage.setItem("staleDraft", "visible")
+        }
+      }
+      inspect()
+      function sample() {
+        sessionStorage.setItem("sampledDraft", "yes")
+        inspect()
+        requestAnimationFrame(sample)
+      }
+      requestAnimationFrame(sample)
+    })
+  })
+  await tab.goto(origin + "/dashboard/timetable")
+  const button = name => tab.getByRole("button", {name, exact: true})
+  await button("Rooms and bookings").click()
+  await tab.getByLabel("School date").fill(seed.day)
+  await tab.getByText("south lesson · 10 attending").waitFor()
+  await button("Book room").click()
+  const form = tab.getByRole("dialog")
+  await form.locator('select[name="room"]').selectOption(seed.room)
+  const draft = {...seed, purpose: "Unsaved south task", starts: "14:00", ends: "15:00"}
+  await form.getByLabel("People attending").fill(String(draft.size))
+  await form.getByLabel("Start time").fill(draft.starts)
+  await form.getByLabel("End time").fill(draft.ends)
+  await form.getByLabel("Purpose").fill(draft.purpose)
+  assert.ok(await button("Save booking").isEnabled())
+  await tab.goto(origin + "/ready")
+  return {tab, draft}
+}
+
+async function verifyChangedAccountHistory({tab, draft}, current) {
+  await tab.evaluate(() => sessionStorage.setItem("returnProbe", "armed"))
+  await tab.bringToFront()
+  await tab.goBack({waitUntil: "commit"})
+  await tab.getByRole("heading", {name: "Blake north", exact: true}).waitFor()
+  const probe = await tab.evaluate(() => ({
+    source: sessionStorage.getItem("firstReturn"), sampled: sessionStorage.getItem("sampledDraft"),
+    stale: sessionStorage.getItem("staleDraft"),
+    input: [...document.querySelectorAll("input,textarea")].some(el => el.value === "Unsaved south task")
+  }))
+  assert.ok(["navigation", "cache"].includes(probe.source))
+  assert.equal(probe.sampled, "yes")
+  assert.equal(probe.stale, null)
+  assert.equal(probe.input, false)
+  assert.equal(await tab.getByRole("button", {name: "Save booking"}).count(), 0)
+  const me = await request(tab, "schools/workspace", 200)
+  assert.equal(me.school.id, current.school.id)
+  assert.equal(me.role, "student")
+  // Replay the exact old draft with its original school scope. Database
+  // verification also checks the saved bookings and audit counts afterwards.
+  await request(tab, "rooms/booking", 403, draft.school_id, draft, "PUT")
+  await request(tab, "rooms/booking", 403, current.school.id, draft, "PUT")
+  console.log("PASS shared-cookie Back", probe.source, "old form concealed, learner only, stale PUTs denied")
+  await tab.close()
+}
+
+async function changedAccount(page, tab, oldSchool, history) {
   // A fifth synthetic sign-in uses an existing learner from the other school.
   await request(page, "auth/school/login", 200, null,
     {email: "learner-north@example.org", password: process.env.BROWSER_PASSWORD}, "POST")
@@ -667,6 +743,7 @@ async function changedAccount(page, tab, oldSchool) {
   assert.equal(await tab.getByText("Stay register", {exact: true}).count(), 0)
   assert.ok(!(await tab.locator("body").innerText()).includes("Drew south"))
   await request(tab, "operations/boarding", 403, current.school.id)
+  await verifyChangedAccountHistory(history, current)
   await request(page, "auth/logout", 200, null, {}, "POST")
   await tab.close()
   console.log("PASS changed account", "south admin register discarded, north learner denied boarding access")
@@ -1005,6 +1082,7 @@ async function exercise(browser, name, width, other) {
     if (name === "north") await visiblePermissionChange(page, seed)
     await offlineReturn(page, name)
     const background = await backgroundRegister(page, name, errors)
+    const draftHistory = other ? await leaveBookingDraft(context, seed, errors) : null
     const switched = other ? await backgroundRegister(page, name, errors) : null
     await page.bringToFront()
     // Both browsers leave the private view before the same single expiry/logout.
@@ -1015,7 +1093,7 @@ async function exercise(browser, name, width, other) {
     assert.equal(await background.getByText("Stay register", {exact: true}).count(), 0)
     await background.close()
     console.log("PASS background return", name, "sign-in required without pressing Refresh")
-    if (switched) await changedAccount(page, switched, sid)
+    if (switched) await changedAccount(page, switched, sid, draftHistory)
     await request(page, calendar, 401, sid)
     await onlineApplication(page, name, width, application, other?.application)
     assert.deepEqual(errors, [])
@@ -1031,7 +1109,8 @@ async function exercise(browser, name, width, other) {
 }
 
 async function main() {
-  const browser = await chromium.launch({channel: "chrome", headless: true})
+  const browser = await chromium.launch({channel: "chrome", headless: true,
+    ignoreDefaultArgs: ["--disable-back-forward-cache"]})
   try {
     const first = await exercise(browser, "north", 390)
     await exercise(browser, "south", 1280, first)
