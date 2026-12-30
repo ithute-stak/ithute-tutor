@@ -1,0 +1,110 @@
+"use client"
+
+import { useLayoutEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
+import { AUTH_ENDPOINTS } from "@/api/auth/endpoint"
+import { useAppSelector } from "@/store/hooks"
+import type { SchoolWorkspace } from "@/types/school-workspace"
+import styles from "./session_guard.module.css"
+
+function permissions(workspace: SchoolWorkspace) {
+  return JSON.stringify([workspace.school.id, workspace.role, workspace.is_platform_admin,
+    [...(workspace.capabilities ?? [])].sort()])
+}
+
+// Mounted only after the client has established a school workspace.
+export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }) {
+  const userId = useAppSelector(state => state.auth.user?.id)
+  const scope = permissions(workspace)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const retry = useRef<() => void>(() => {})
+  const [failed, setFailed] = useState(false)
+
+  useLayoutEffect(() => {
+    const cover = dialog.current
+    if (!cover || !userId) return
+    let active: AbortController | undefined
+    let title: string | undefined
+
+    function mask() {
+      // Hide synchronously, before the page can be restored from the history cache.
+      active?.abort()
+      active = undefined
+      document.body.classList.add(styles.locked)
+      title ??= document.title
+      document.title = "Ithute Tutor"
+      if (!cover!.open) cover!.showModal()
+    }
+
+    function reveal() {
+      cover!.close()
+      document.body.classList.remove(styles.locked)
+      if (title !== undefined && document.title === "Ithute Tutor") document.title = title
+      title = undefined
+    }
+
+    async function check() {
+      mask()
+      if (document.hidden) return
+      setFailed(false)
+      const attempt = new AbortController()
+      active = attempt
+      const timer = window.setTimeout(() => attempt.abort(), 10000)
+      const options = { cache: "no-store", credentials: "include", signal: attempt.signal } as const
+      try {
+        // Read cookies afresh, without attaching a previous account's in-memory token.
+        const me = await fetch(AUTH_ENDPOINTS.ME, options)
+        if (active !== attempt || document.hidden) return
+        if (me.status === 401 || me.status === 403) return window.location.reload()
+        if (!me.ok) throw new Error()
+        const identity = await me.json()
+        if (active !== attempt || document.hidden) return
+        if (identity.id !== userId) return window.location.reload()
+
+        const response = await fetch("/api/schools/workspace", options)
+        if (active !== attempt || document.hidden) return
+        if ([401, 403, 409].includes(response.status)) return window.location.reload()
+        if (!response.ok) throw new Error()
+        const current: SchoolWorkspace = await response.json()
+        if (active !== attempt || document.hidden) return
+        // Re-bootstrap Redux and every school-specific component on a scope change.
+        if (permissions(current) !== scope) return window.location.reload()
+        reveal()
+      } catch {
+        // A transient error keeps the draft mounted and concealed, without logging out.
+        if (active === attempt && !document.hidden) setFailed(true)
+      } finally {
+        window.clearTimeout(timer)
+        if (active === attempt) active = undefined
+      }
+    }
+
+    function restored(event: PageTransitionEvent) {
+      if (event.persisted) void check()
+    }
+
+    retry.current = check
+    document.addEventListener("visibilitychange", check)
+    window.addEventListener("pagehide", mask)
+    window.addEventListener("pageshow", restored)
+    if (document.hidden) mask()
+    return () => {
+      document.removeEventListener("visibilitychange", check)
+      window.removeEventListener("pagehide", mask)
+      window.removeEventListener("pageshow", restored)
+      active?.abort()
+      active = undefined
+      reveal()
+    }
+  }, [scope, userId])
+
+  return createPortal(
+    <dialog ref={dialog} className={styles.cover} aria-label="School session"
+      onCancel={event => event.preventDefault()}>
+      <p role="status">{failed ? "Could not verify your school session. Check your connection and try again."
+        : "Checking your school session…"}</p>
+      {failed && <button type="button" className="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground"
+        onClick={() => retry.current()}>Try again</button>}
+    </dialog>, document.body
+  )
+}

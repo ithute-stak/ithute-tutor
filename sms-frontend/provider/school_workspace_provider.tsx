@@ -7,6 +7,7 @@ import {
   getCurrentSchoolWorkspace,
   getSchoolWorkspaces,
 } from "@/api/schools/workspace"
+import { SchoolSessionGuard } from "./session_guard"
 import type { SchoolMembership, SchoolWorkspace } from "@/types/school-workspace"
 
 type SchoolWorkspaceContextValue = {
@@ -98,7 +99,10 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
     [workspace, memberships, loading, switchSchool, refreshWorkspace],
   )
 
-  return <SchoolWorkspaceContext.Provider value={value}>{children}</SchoolWorkspaceContext.Provider>
+  return <SchoolWorkspaceContext.Provider value={value}>
+    {workspace && <SchoolSessionGuard workspace={workspace}/>}
+    {children}
+  </SchoolWorkspaceContext.Provider>
 }
 
 export function useSchoolWorkspace() {

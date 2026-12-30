@@ -514,6 +514,79 @@ async function schoolSignIn(page, email) {
   return (await workspace.json()).school.id
 }
 
+// Headless Chrome does not consistently background a tab. Drive the same
+// document events explicitly, keeping the API, shared cookies and database real.
+async function visibility(page, hidden) {
+  await page.evaluate(value => {
+    Object.defineProperty(document, "hidden", {configurable: true, value})
+    document.dispatchEvent(new Event("visibilitychange"))
+  }, hidden)
+}
+
+async function offlineReturn(page, name) {
+  const panel = page.locator("details").filter({hasText: "Boarding settings"})
+  await panel.locator("summary").click()
+  const rent = panel.getByLabel(/Default term rent/)
+  await rent.fill("226")
+  const checkedOut = page.getByText("Drew " + name + " · Checked out")
+  await visibility(page, true)
+  assert.equal(await checkedOut.isVisible(), false)
+  assert.equal(await page.title(), "Ithute Tutor")
+  await page.route(origin + "/api/schools/workspace", route => route.abort("internetdisconnected"), {times: 1})
+  await visibility(page, false)
+  const cover = page.getByRole("dialog", {name: "School session"})
+  const retry = cover.getByRole("button", {name: "Try again"})
+  await retry.waitFor()
+  await page.keyboard.press("Escape")
+  assert.ok(await cover.isVisible())
+  assert.equal(await rent.isVisible(), false)
+  const [identity, workspace] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + "/api/auth/me"),
+    page.waitForResponse(r => r.url() === origin + "/api/schools/workspace"),
+    retry.click()
+  ])
+  assert.equal(identity.status(), 200)
+  assert.equal(workspace.status(), 200)
+  await checkedOut.waitFor()
+  assert.equal(await rent.inputValue(), "226")
+  await panel.locator("summary").click()
+  console.log("PASS disconnected return", name, "concealed records, working retry and unsaved input retained")
+}
+
+async function backgroundRegister(page, name, errors) {
+  const tab = await page.context().newPage()
+  tab.setDefaultTimeout(12000)
+  tab.on("pageerror", e => errors.push(e.message))
+  await tab.goto(origin + "/dashboard/operations")
+  await tab.getByRole("button", {name: "Hostels and rent", exact: true}).click()
+  const person = tab.getByText("Drew " + name + " · Checked out")
+  await person.waitFor()
+  await visibility(tab, true)
+  assert.equal(await person.isVisible(), false)
+  return tab
+}
+
+async function changedAccount(page, tab, oldSchool) {
+  // A fifth synthetic sign-in uses an existing learner from the other school.
+  await request(page, "auth/school/login", 200, null,
+    {email: "learner-north@example.org", password: process.env.BROWSER_PASSWORD}, "POST")
+  const [workspace] = await Promise.all([
+    tab.waitForResponse(r => r.url() === origin + "/api/schools/workspace" && r.ok()),
+    visibility(tab, false)
+  ])
+  const current = await workspace.json()
+  assert.notEqual(current.school.id, oldSchool)
+  assert.equal(current.school.name, "Fixture north")
+  assert.equal(current.role, "student")
+  await tab.waitForFunction(() => document.title === "Fixture north | Ithute Tutor")
+  assert.equal(await tab.getByText("Stay register", {exact: true}).count(), 0)
+  assert.ok(!(await tab.locator("body").innerText()).includes("Drew south"))
+  await request(tab, "operations/boarding", 403, current.school.id)
+  await request(page, "auth/logout", 200, null, {}, "POST")
+  await tab.close()
+  console.log("PASS changed account", "south admin register discarded, north learner denied boarding access")
+}
+
 async function endSchoolSession(page, name, width, seed) {
   const sid = seed.school_id
   const localCookie = async () => (await page.context().cookies()).some(c => c.name === "__Host-tutor-school-session")
@@ -679,7 +752,17 @@ async function exercise(browser, name, width, other) {
     const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
     const application = await admissions(page, name, width, sid, other?.application)
     const stay = await boarding(page, name, width, sid, other?.stay)
+    await offlineReturn(page, name)
+    const background = await backgroundRegister(page, name, errors)
+    const switched = other ? await backgroundRegister(page, name, errors) : null
+    await page.bringToFront()
     await endSchoolSession(page, name, width, seed)
+    await visibility(background, false)
+    await requireSignIn(background, "/dashboard/operations")
+    assert.equal(await background.getByText("Stay register", {exact: true}).count(), 0)
+    await background.close()
+    console.log("PASS background return", name, "sign-in required without pressing Refresh")
+    if (switched) await changedAccount(page, switched, sid)
     await request(page, calendar, 401, sid)
     await onlineApplication(page, name, width, application, other?.application)
     assert.deepEqual(errors, [])
