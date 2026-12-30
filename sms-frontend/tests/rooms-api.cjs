@@ -443,19 +443,28 @@ async function boarding(page, name, width, sid, other) {
       await focused(retry)
       assert.deepEqual(observed, [check])
       await page.keyboard.press("Enter")
-      await focused(control)
+      await page.getByRole("dialog", {name: "School session"}).waitFor({state: "hidden"})
+      try {
+        await focused(control)
+      } catch (error) {
+        console.error("Stay retry focus", action, await control.evaluate(el => ({
+          focused: document.activeElement?.tagName, label: document.activeElement?.textContent?.slice(0, 45),
+          disabled: el.disabled, visibility: getComputedStyle(el).visibility
+        })))
+        throw error
+      }
       assert.deepEqual(observed, [check, check])
       observed.length = 0
 
       let committed
       await page.route(url, async route => {
         const response = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
-        committed = [response.status(), (await response.json()).id, route.request().postDataJSON().action]
+        committed = [response.status(), (await response.json()).id, route.request().postDataJSON()]
         await route.abort("failed")
       }, {times: 1})
       await click()
       await status("The register shows this stay is " + result.toLowerCase() + ".").waitFor()
-      assert.deepEqual(committed, [200, id, action])
+      assert.deepEqual(committed, [200, id, {school_id: sid, action, policy_revision: policy.revision}])
     } else {
       // Permission changed between preflight and write. A scoped read must
       // precede any fresh user decision, with no automatic token refresh.
@@ -499,6 +508,11 @@ async function boarding(page, name, width, sid, other) {
     '"' + data.today + '","Hill","West","Suite","3","1","0","1","1","0","33.33"'
   ])
   const endpoint = registerUrl + "/stays/" + stay.id
+  const stale = await request(page, path + "/stays/" + stay.id, 409, sid,
+    {school_id: sid, action: "check_out", policy_revision: policy.revision - 1}, "POST")
+  assert.match(stale.detail, /Boarding settings changed/)
+  assert.equal((await read()).summary.occupied, 1)
+  console.log("PASS stale checkout policy", name, "rejected, bed retained")
   const checkout = button("Check out")
   const traffic = []
   const capture = req => {

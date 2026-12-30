@@ -45,6 +45,46 @@ def setup_stays(db, ctx, today):
     return cmd,ids,room,saved
 
 
+def test_checkout_rejects_changed_billing_before_releasing_bed(workspace, monkeypatch):
+    db, user, (_, school), _ = workspace
+    ctx = select_school(db, user, school)
+    sid = ctx.school_id
+    today = date(2027, 1, 1)
+    monkeypatch.setattr(board, "school_today", lambda *_: today)
+    cmd, _, _, original = setup_stays(db, ctx, today)
+    key = board.reserve(cmd, db, ctx)["id"]
+    board.change(key, board.Action(school_id=sid, action="check_in"), db, ctx)
+    today += timedelta(days=1)
+    changed = board.configure(original.model_copy(update={"billing": "checkout"}), db, ctx)
+    monkeypatch.setattr(board, "issue_rent", lambda *_: pytest.fail("Unexpected billing attempt"))
+
+    def depart(revision):
+        action = board.Action(school_id=sid, action="check_out", policy_revision=revision)
+        board.change(key, action, db, ctx)
+
+    def rejected(revision):
+        with pytest.raises(HTTPException, match="Boarding settings changed") as refusal:
+            depart(revision)
+        assert refusal.value.status_code == 409
+        db.rollback()
+        data = board.dashboard(Response(), db, ctx)
+        assert data["stays"][0]["status"] == "in_house" and data["summary"]["occupied"] == 1
+        assert db.scalar(text("SELECT count(*) FROM boarding_nights WHERE school_id=:sid AND stay=:key"),
+                         {"sid": sid, "key": key}) == 7
+        assert not db.scalar(text("""SELECT count(*) FROM tutor_access_log
+            WHERE school_id=:sid AND action='boarding.check_out'"""), {"sid": sid})
+        assert not db.query(FeeInvoice).filter_by(school_id=sid).count()
+
+    rejected(original.revision)
+    rejected(None)  # A pre-update tab never confirmed automatic invoicing.
+    current = board.configure(changed.model_copy(update={"billing": "estimate"}), db, ctx)
+    rejected(original.revision)  # Restoring an old value does not restore its revision.
+    depart(current.revision)
+    assert board.dashboard(Response(), db, ctx)["stays"][0]["status"] == "departed"
+    assert db.scalar(text("""SELECT count(*) FROM tutor_access_log
+        WHERE school_id=:sid AND action='boarding.check_out'"""), {"sid": sid}) == 1
+
+
 def test_boarding_lifecycle(workspace,monkeypatch):
     db,user,(a,b),_ = workspace
     ctx = select_school(db,user,b)
@@ -103,7 +143,7 @@ def test_rent(workspace, monkeypatch, mode, nights):
     key = board.reserve(cmd, db, ctx)["id"]
     board.change(key, board.Action(school_id=b.id, action="check_in"), db, ctx)
     today += timedelta(days=nights)
-    board.change(key, board.Action(school_id=b.id, action="check_out"), db, ctx)
+    board.change(key, board.Action(school_id=b.id, action="check_out", policy_revision=rules.revision), db, ctx)
     def report():
         return board.dashboard(Response(), db, ctx)["stays"][0]["rent"]
     rows = db.query(FeeInvoice).filter_by(school_id=b.id)
@@ -152,7 +192,7 @@ def test_rent_retry_and_term_limit(workspace, monkeypatch):
         key = board.reserve(cmd, db, ctx)["id"]
         board.change(key, board.Action(school_id=b.id, action="check_in"), db, ctx)
         today += timedelta(days=1)
-        board.change(key, board.Action(school_id=b.id, action="check_out"), db, ctx)
+        board.change(key, board.Action(school_id=b.id, action="check_out", policy_revision=rules.revision), db, ctx)
         return key
     with monkeypatch.context() as m:
         def fail(*args, **kwargs):

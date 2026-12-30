@@ -100,6 +100,12 @@ export function Boarding({school}:{school:string}){
     })
     return ()=>cancelAnimationFrame(frame)
   },[pending,busy,data,outcome])
+  function changeStay(button:HTMLButtonElement,id:string,action:StayAction){
+    // Pointer activation does not always focus a button. Give the session
+    // dialog a concrete return target if its access check needs a retry.
+    button.focus({preventScroll:true})
+    void save("/stays/"+id,{action},"post")
+  }
   const save:Save=async(url,body,method="put")=>{
     if(busy)return
     const action="action" in body?body.action:undefined
@@ -117,7 +123,8 @@ export function Boarding({school}:{school:string}){
     start(true);fail("");show("")
     try{
       // Never replay a stay transition under a refreshed session.
-      const r=await api[method](path+url,{...body,school_id:school},{
+      const payload=change?{...body,policy_revision:data?.policy.revision}:body
+      const r=await api[method](path+url,{...payload,school_id:school},{
         ...config(school),skipAuthRefresh:!!change
       })
       if(change)setPending({...change,acknowledged:r.data?.id===change.id&&!r.data?.error})
@@ -215,10 +222,10 @@ export function Boarding({school}:{school:string}){
           <p className={muted}>{r.rent?.posted?"Rent invoiced · "+r.currency+" "+r.rent.amount:r.estimate===null?"Overstay · rent review required":"Estimated rent · "+r.currency+" "+r.estimate}</p>
           {data.operate&&<div className="flex flex-wrap gap-2">
             {r.status==="reserved"&&<>
-              <Button disabled={busy||data.today<r.arrival||data.today>=r.departure} onClick={()=>save("/stays/"+r.id,{action:"check_in"},"post")}>Check in</Button>
-              <Button variant="outline" disabled={busy} onClick={()=>{if(window.confirm("Cancel this reservation for "+r.name+"?"))void save("/stays/"+r.id,{action:"cancel"},"post")}}>Cancel reservation</Button>
+              <Button disabled={busy||data.today<r.arrival||data.today>=r.departure} onClick={e=>changeStay(e.currentTarget,r.id,"check_in")}>Check in</Button>
+              <Button variant="outline" disabled={busy} onClick={e=>{if(window.confirm("Cancel this reservation for "+r.name+"?"))changeStay(e.currentTarget,r.id,"cancel")}}>Cancel reservation</Button>
             </>}
-            {r.status==="in_house"&&<Button disabled={busy} onClick={()=>{if(window.confirm("Check out "+r.name+" today and release the bed?"+(p.billing==="checkout"?" Eligible rent will be invoiced automatically.":"")))void save("/stays/"+r.id,{action:"check_out"},"post")}}>Check out</Button>}
+            {r.status==="in_house"&&<Button disabled={busy} onClick={e=>{if(window.confirm("Check out "+r.name+" today and release the bed?"+(p.billing==="checkout"?" Eligible rent will be invoiced automatically.":"")))changeStay(e.currentTarget,r.id,"check_out")}}>Check out</Button>}
           </div>}
         </article>)}
       </section>

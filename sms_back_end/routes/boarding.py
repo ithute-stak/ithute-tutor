@@ -77,6 +77,7 @@ class Reservation(Change):
 
 class Action(Change):
     action: Literal["check_in", "check_out", "cancel"]
+    policy_revision: int | None = Field(default=None, ge=0, strict=True)
 
 
 def check(ok, detail, status=409):
@@ -349,6 +350,11 @@ def change(key: UUID, cmd: Action, db: Session=Depends(get_db), ctx: SchoolConte
     args = dict(sid=sid,key=key,today=today)
     row = db.execute(text("""SELECT * FROM boarding_stays WHERE school_id=:sid AND id=:key FOR UPDATE"""),args).first()
     check(row and allowed_room(ctx,inventory(db,sid)[row.room]),"Stay unavailable.",404)
+    # Read the policy under the same school lock as configure(). A checkout
+    # confirmed in estimate mode must never silently start issuing invoices.
+    # Older clients without a revision can still perform non-billing actions.
+    if cmd.policy_revision is not None or (cmd.action == "check_out" and rules.billing == "checkout"):
+        check(cmd.policy_revision == rules.revision, "Boarding settings changed. Refresh and review the stay.")
     if cmd.action=="check_in":
         check(row.status=="reserved" and row.arrival<=today<row.departure,"Check in during the reservation.")
         term = terms(db, sid).filter(AcademicTerm.id == row.term).with_for_update(of=AcademicTerm).first()

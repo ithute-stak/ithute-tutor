@@ -73,8 +73,16 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       // Make the original control visible before close() tries to focus it.
       document.body.classList.remove(styles.locked)
       cover.close()
-      if (restoreFocus && previousFocus?.isConnected && document.activeElement !== previousFocus) {
-        previousFocus.focus({ preventScroll: true })
+      const target = previousFocus
+      if (restoreFocus && target?.isConnected) {
+        if (document.activeElement !== target) target.focus({ preventScroll: true })
+        // Closing a dialog and removing its retry button can leave focus on
+        // the body after layout. Never override a newer user focus or mask.
+        requestAnimationFrame(() => {
+          if (!cover.open && !document.hidden && target.isConnected && document.activeElement === document.body) {
+            target.focus({ preventScroll: true })
+          }
+        })
       }
       previousFocus = undefined
       if (title !== undefined && document.title === "Ithute Tutor") document.title = title
