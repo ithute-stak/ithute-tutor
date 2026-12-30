@@ -19,6 +19,13 @@ type Data={occupancy?:OccupancyRow[],finance:boolean,can_bill:boolean,manage:boo
   students:{id:string,name:string,year:string,number:string}[],terms:{id:string,name:string,start:string,end:string,year:string}[],
   summary:{capacity:number,occupied:number,reserved:number,available:number,held:number,conflicts:number},stays:Stay[]}
 type Save=(url:string,body:object,method?:"post"|"put")=>Promise<void>
+const transitions={
+  check_in:{name:"Check-in",target:"in_house",confirmed:"Checked in.",observed:"checked in"},
+  check_out:{name:"Checkout",target:"departed",confirmed:"Checked out.",observed:"checked out"},
+  cancel:{name:"Cancellation",target:"cancelled",confirmed:"Reservation cancelled.",observed:"cancelled"}
+} as const
+type StayAction=keyof typeof transitions
+type PendingStay={id:string,action:StayAction,acknowledged:boolean}
 const path="/api/operations/boarding"
 const labels:Record<string,string>={reserved:"Reserved",in_house:"Checked in",departed:"Checked out",cancelled:"Cancelled"}
 const grid="mt-4 grid min-w-0 gap-4 text-sm sm:grid-cols-2"
@@ -47,7 +54,7 @@ export function Boarding({school}:{school:string}){
   const [error,fail]=useState("")
   const [tick,bump]=useState(0)
   const [notice,show]=useState("")
-  const [checkout,setCheckout]=useState<{id:string,acknowledged:boolean}>()
+  const [pending,setPending]=useState<PendingStay>()
   const result=useRef<HTMLHeadingElement>(null)
   const reload=useRef<HTMLButtonElement>(null)
   const feedback=useRef<HTMLParagraphElement>(null)
@@ -63,19 +70,21 @@ export function Boarding({school}:{school:string}){
     }).catch(e=>{if(!controller.signal.aborted){set(undefined);fail(failure(e));start(false)}})
     return ()=>controller.abort()
   },[school,tick])
-  // A lost response cannot establish who checked out this stay. Report only
-  // what the fresh, school-scoped register actually says.
-  const current=checkout&&!busy&&!error?data?.stays?.find(stay=>stay.id===checkout.id):undefined
-  const outcome=!checkout||busy||error||!data?""
-    : current?.status==="departed"
-      ? checkout.acknowledged?"Checked out. Stay register updated.":"The register shows this stay is checked out."
-      : checkout.acknowledged?"Checkout saved. Review the updated register."
+  // A lost confirmation does not tell us who changed the stay.
+  // Only describe the state returned by a fresh school-scoped read.
+  const current=pending&&!busy&&!error?data?.stays?.find(stay=>stay.id===pending.id):undefined
+  const transition=pending&&transitions[pending.action]
+  const outcome=!pending||!transition||busy||error||!data?""
+    : current?.status===transition.target
+      ? pending.acknowledged?transition.confirmed+" Stay register updated.":"The register shows this stay is "+transition.observed+"."
+      : pending.acknowledged?transition.name+" saved. Review the updated register."
       : current?.status==="in_house"?"The register still shows this stay is checked in. Review it before trying again."
+      : current?.status==="reserved"?"The register still shows a reservation. Review it before trying again."
       : "Could not verify this stay. Review the updated register."
   useEffect(()=>{
-    if(!checkout||busy)return
+    if(!pending||busy)return
     if(!data){
-      // A read retry must never repeat the checkout.
+      // A read retry must never repeat a write.
       reload.current?.focus()
       return
     }
@@ -87,26 +96,36 @@ export function Boarding({school}:{school:string}){
       }
       if(outcome)show(outcome)
       trigger.current=null
-      setCheckout(undefined)
+      setPending(undefined)
     })
     return ()=>cancelAnimationFrame(frame)
-  },[checkout,busy,data,outcome])
+  },[pending,busy,data,outcome])
   const save:Save=async(url,body,method="put")=>{
     if(busy)return
+    const action="action" in body?body.action:undefined
+    const change:Omit<PendingStay,"acknowledged">|undefined=
+      action==="check_in"||action==="check_out"||action==="cancel"
+        ? {id:url.slice("/stays/".length),action}:undefined
+    if(change){
+      // The original button may now belong to another account or room scope.
+      // A failed check must never queue the write for a later session retry.
+      const shown=boardingAccess.current
+      const button=document.activeElement
+      if(!shown||!(await verifySchoolSession())||shown!==boardingAccess.current||document.hidden)return
+      trigger.current=button
+    }
     start(true);fail("");show("")
-    const departure="action" in body&&body.action==="check_out" ? url.slice("/stays/".length) : undefined
-    if(departure)trigger.current=document.activeElement
     try{
-      // Never replay checkout under a refreshed session. A GET can recover it.
+      // Never replay a stay transition under a refreshed session.
       const r=await api[method](path+url,{...body,school_id:school},{
-        ...config(school),skipAuthRefresh:!!departure
+        ...config(school),skipAuthRefresh:!!change
       })
-      if(departure)setCheckout({id:departure,acknowledged:r.data.id===departure&&!r.data.error})
-      show(r.data.error|| (departure?"Checkout saved.":r.data.invoice?"Rent invoice linked.":r.data.estimate?"Bed reserved · estimated rent "+r.data.currency+" "+r.data.estimate:"Boarding record saved."))
+      if(change)setPending({...change,acknowledged:r.data?.id===change.id&&!r.data?.error})
+      else show(r.data.error|| (r.data.invoice?"Rent invoice linked.":r.data.estimate?"Bed reserved · estimated rent "+r.data.currency+" "+r.data.estimate:"Boarding record saved."))
       refresh()
     }catch(e){
-      if(departure){
-        setCheckout({id:departure,acknowledged:false})
+      if(change){
+        setPending({...change,acknowledged:false})
         const status=isAxiosError(e)?e.response?.status:undefined
         if(!status||status>=500||[401,403,404,408].includes(status)){
           if(status===401||status===403||status===404)set(undefined)
@@ -120,9 +139,9 @@ export function Boarding({school}:{school:string}){
   }
   // Keep one status node across a failed read, its retry and the refreshed
   // register. Replacing it loses updates in desktop screen readers.
-  const message=busy&&checkout?"Refreshing stay register…"
+  const message=busy&&pending?"Refreshing stay register…"
     : data?error||outcome||notice
-    : error&&checkout?(checkout.acknowledged?"Checkout saved. ":"Checkout unconfirmed. ")+"Could not refresh the register. "+error
+    : error&&pending&&transition?transition.name+(pending.acknowledged?" saved. ":" unconfirmed. ")+"Could not refresh the register. "+error
     : error||"Loading boarding…"
   const status=<p role="status" id="boarding-load" aria-atomic="true" ref={feedback} tabIndex={-1}
     className={!data?"":message?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{message}</p>

@@ -412,8 +412,70 @@ async function boarding(page, name, width, sid, other) {
   const reserved = await read()
   assert.deepEqual(reserved.stays.map(s => s.id), [stay.id])
   assert.equal(reserved.summary.reserved, 1)
-  await submit("Check in", "/stays/" + stay.id)
-  await page.getByText(drew.name + " · Checked in").waitFor()
+  const registerUrl = origin + "/api/" + path
+  const status = text => page.getByRole("status").filter({hasText: text})
+  const focused = async target => {
+    await target.waitFor()
+    await page.waitForFunction(el => document.activeElement === el, await target.elementHandle(), {timeout: 4000})
+  }
+  async function transition(id, learner, action, label, result, message) {
+    const url = registerUrl + "/stays/" + id
+    const scope = registerUrl + "/access"
+    const control = button(label)
+    const observed = []
+    const track = req => {
+      if ([url, registerUrl, scope].includes(req.url()) || req.url().includes("/auth/refresh")) {
+        observed.push([req.method(), req.url(), req.headers()["x-school-id"]])
+      }
+    }
+    const check = ["GET", scope, undefined]
+    const expected = [check, ["POST", url, sid], ["GET", registerUrl, sid]]
+    const click = async () => {
+      if (action === "cancel") page.once("dialog", d => d.accept())
+      await control.click()
+    }
+    page.on("request", track)
+    if (name === "north") {
+      // Retry after an interrupted permission check must not replay the action.
+      await page.route(scope, route => route.abort("internetdisconnected"), {times: 1})
+      await click()
+      const retry = button("Try again")
+      await focused(retry)
+      assert.deepEqual(observed, [check])
+      await page.keyboard.press("Enter")
+      await focused(control)
+      assert.deepEqual(observed, [check, check])
+      observed.length = 0
+
+      let committed
+      await page.route(url, async route => {
+        const response = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+        committed = [response.status(), (await response.json()).id, route.request().postDataJSON().action]
+        await route.abort("failed")
+      }, {times: 1})
+      await click()
+      await status("The register shows this stay is " + result.toLowerCase() + ".").waitFor()
+      assert.deepEqual(committed, [200, id, action])
+    } else {
+      // Permission changed between preflight and write. A scoped read must
+      // precede any fresh user decision, with no automatic token refresh.
+      await page.route(url, route => route.fulfill({status: action === "cancel" ? 404 : 401,
+        json: {detail: "Stay unavailable."}}), {times: 1})
+      await click()
+      await status("The register still shows a reservation.").waitFor()
+      await focused(page.getByRole("heading", {name: learner + " · Reserved"}))
+      assert.deepEqual(observed, expected)
+      observed.length = 0
+      await click()
+      await status(message + " Stay register updated.").waitFor()
+    }
+    await focused(page.getByRole("heading", {name: learner + " · " + result}))
+    assert.deepEqual(observed, expected)
+    page.off("request", track)
+    assert.equal(await control.count(), 0)
+    console.log("PASS guarded stay", action, name, "permission check, one explicit write, register read and focus")
+  }
+  await transition(stay.id, drew.name, "check_in", "Check in", "Checked in", "Checked in.")
   const report = page.locator("details").filter({hasText: "Occupancy by room"})
   await report.locator("summary").click()
   await report.getByText("1 of 5 beds occupied · 20.00%").waitFor()
@@ -436,10 +498,8 @@ async function boarding(page, name, width, sid, other) {
     '"Date","Campus","Hostel","Room","Beds","Occupied","Reserved only","Available","Maintenance","Handovers","Occupancy (%)"',
     '"' + data.today + '","Hill","West","Suite","3","1","0","1","1","0","33.33"'
   ])
-  const registerUrl = origin + "/api/" + path
   const endpoint = registerUrl + "/stays/" + stay.id
   const checkout = button("Check out")
-  const status = text => page.getByRole("status").filter({hasText: text})
   const traffic = []
   const capture = req => {
     if (req.url() === endpoint || req.url() === registerUrl || req.url().includes("/auth/refresh")) {
@@ -447,10 +507,6 @@ async function boarding(page, name, width, sid, other) {
     }
   }
   const write = ["POST", endpoint, sid], get = ["GET", registerUrl, sid]
-  const focused = async target => {
-    await target.waitFor()
-    await page.waitForFunction(el => document.activeElement === el, await target.elementHandle(), {timeout: 4000})
-  }
   async function filteredOccupancy(total) {
     if (!await report.evaluate(node => node.open)) {
       await report.locator("summary").click()
@@ -519,9 +575,7 @@ async function boarding(page, name, width, sid, other) {
   const reused = await reserve({}, 200)
   await button("Refresh").click()
   await page.getByText(ellis.name + " · Reserved").waitFor()
-  page.once("dialog", d => d.accept())
-  await submit("Cancel reservation", "/stays/" + reused.id)
-  await page.getByText(ellis.name + " · Cancelled").waitFor()
+  await transition(reused.id, ellis.name, "cancel", "Cancel reservation", "Cancelled", "Reservation cancelled.")
   const final = await read()
   assert.deepEqual(final.stays.map(s => s.status).sort(), ["cancelled", "departed"])
   assert.deepEqual(final.summary, {capacity: 4, held: 1, available: 4, occupied: 0, reserved: 0, conflicts: 0})
