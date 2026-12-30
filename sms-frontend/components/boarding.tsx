@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState} from "react"
 import {RoomOccupancy, type OccupancyRow} from "./boarding-occupancy"
 import {BedDouble, Wrench} from "lucide-react"
+import {isAxiosError} from "axios"
 import api from "@/lib/axios-setup"
 import {Button} from "./ui/button"
 import {config,field,panel,muted} from "./portal-controls"
@@ -28,7 +29,7 @@ export function Boarding({school}:{school:string}){
   const [error,fail]=useState("")
   const [tick,bump]=useState(0)
   const [notice,show]=useState("")
-  const [checkout,setCheckout]=useState<string>()
+  const [checkout,setCheckout]=useState<{id:string,acknowledged:boolean}>()
   const result=useRef<HTMLHeadingElement>(null)
   const reload=useRef<HTMLButtonElement>(null)
   const feedback=useRef<HTMLParagraphElement>(null)
@@ -39,17 +40,24 @@ export function Boarding({school}:{school:string}){
   }
   useEffect(()=>{
     const controller=new AbortController()
-    api.get<Data>(path,{...config(school),signal:controller.signal}).then(r=>{
+    api.get<Data>(path,{headers:{...config(school).headers,"Cache-Control":"no-cache"},signal:controller.signal}).then(r=>{
       if(!controller.signal.aborted){set(r.data);fail("");start(false)}
     }).catch(e=>{if(!controller.signal.aborted){set(undefined);fail(failure(e));start(false)}})
     return ()=>controller.abort()
   },[school,tick])
-  const confirmed=!!checkout&&!busy&&!error&&notice==="Checkout saved."&&
-    data?.stays?.some(stay=>stay.id===checkout&&stay.status==="departed")
+  // A lost response cannot establish who checked out this stay. Report only
+  // what the fresh, school-scoped register actually says.
+  const current=checkout&&!busy&&!error?data?.stays?.find(stay=>stay.id===checkout.id):undefined
+  const outcome=!checkout||busy||error||!data?""
+    : current?.status==="departed"
+      ? checkout.acknowledged?"Checked out. Stay register updated.":"The register shows this stay is checked out."
+      : checkout.acknowledged?"Checkout saved. Review the updated register."
+      : current?.status==="in_house"?"The register still shows this stay is checked in. Review it before trying again."
+      : "Could not verify this stay. Review the updated register."
   useEffect(()=>{
     if(!checkout||busy)return
     if(!data){
-      // Reload the register, never replay an acknowledged checkout.
+      // A read retry must never repeat the checkout.
       reload.current?.focus()
       return
     }
@@ -59,34 +67,44 @@ export function Boarding({school}:{school:string}){
       if(document.activeElement===document.body||document.activeElement===reload.current||document.activeElement===trigger.current){
         target?.focus()
       }
-      if(confirmed)show("Checked out. Stay register updated.")
+      if(outcome)show(outcome)
       trigger.current=null
       setCheckout(undefined)
     })
     return ()=>cancelAnimationFrame(frame)
-  },[checkout,busy,data,confirmed])
+  },[checkout,busy,data,outcome])
   const save:Save=async(url,body,method="put")=>{
     if(busy)return
     start(true);fail("");show("")
     const departure="action" in body&&body.action==="check_out" ? url.slice("/stays/".length) : undefined
     if(departure)trigger.current=document.activeElement
     try{
-      const r=await api[method](path+url,{...body,school_id:school},config(school))
-      if(departure)setCheckout(departure)
+      // Never replay checkout under a refreshed session. A GET can recover it.
+      const r=await api[method](path+url,{...body,school_id:school},{
+        ...config(school),skipAuthRefresh:!!departure
+      })
+      if(departure)setCheckout({id:departure,acknowledged:r.data.id===departure&&!r.data.error})
       show(r.data.error|| (departure?"Checkout saved.":r.data.invoice?"Rent invoice linked.":r.data.estimate?"Bed reserved · estimated rent "+r.data.currency+" "+r.data.estimate:"Boarding record saved."))
       refresh()
     }catch(e){
+      if(departure){
+        setCheckout({id:departure,acknowledged:false})
+        const status=isAxiosError(e)?e.response?.status:undefined
+        if(!status||status>=500||[401,403,404,408].includes(status)){
+          if(status===401||status===403||status===404)set(undefined)
+          refresh()
+          return
+        }
+      }
       fail(failure(e))
-      if(departure)setCheckout(departure)
       start(false)
     }
   }
   // Keep one status node across a failed read, its retry and the refreshed
   // register. Replacing it loses updates in desktop screen readers.
-  const message=data
-    ? error||(confirmed?"Checked out. Stay register updated.":notice)
-    : busy&&checkout?"Refreshing stay register…"
-    : error&&checkout?"Checkout saved. Could not refresh the register. "+error
+  const message=busy&&checkout?"Refreshing stay register…"
+    : data?error||outcome||notice
+    : error&&checkout?(checkout.acknowledged?"Checkout saved. ":"Checkout unconfirmed. ")+"Could not refresh the register. "+error
     : error||"Loading boarding…"
   const status=<p role="status" id="boarding-load" aria-atomic="true" ref={feedback} tabIndex={-1}
     className={!data?"":message?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{message}</p>
@@ -154,7 +172,7 @@ export function Boarding({school}:{school:string}){
         <h3 className="font-semibold">Stay register</h3>
         {!data.stays.length&&<p className={muted}>No reservations yet.</p>}
         {data.stays.map(r=><article key={r.id} className="space-y-2 border-t pt-4 text-sm">
-          <h4 ref={checkout===r.id&&!error?result:undefined} tabIndex={-1} className="scroll-mt-32 font-bold">{r.name} · {labels[r.status]}</h4>
+          <h4 ref={current?.id===r.id?result:undefined} tabIndex={-1} className="scroll-mt-32 font-bold">{r.name} · {labels[r.status]}</h4>
           <p>{r.hostel} · {r.room} · Bed {r.bed} · {r.term}</p>
           <p>{r.checked_in||r.arrival} → {r.checked_out||r.departure}</p>
           <p className={muted}>{r.rent?.posted?"Rent invoiced · "+r.currency+" "+r.rent.amount:r.estimate===null?"Overstay · rent review required":"Estimated rent · "+r.currency+" "+r.estimate}</p>

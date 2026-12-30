@@ -426,14 +426,86 @@ async function boarding(page, name, width, sid, other) {
     '"Date","Campus","Hostel","Room","Beds","Occupied","Reserved only","Available","Maintenance","Handovers","Occupancy (%)"',
     '"' + data.today + '","Hill","West","Suite","3","1","0","1","1","0","33.33"'
   ])
+  const registerUrl = origin + "/api/" + path
+  const endpoint = registerUrl + "/stays/" + stay.id
+  const checkout = button("Check out")
+  const status = text => page.getByRole("status").filter({hasText: text})
+  const traffic = []
+  const capture = req => {
+    if (req.url() === endpoint || req.url() === registerUrl || req.url().includes("/auth/refresh")) {
+      traffic.push([req.method(), req.url(), req.headers()["x-school-id"]])
+    }
+  }
+  const write = ["POST", endpoint, sid], get = ["GET", registerUrl, sid]
+  const focused = async target => {
+    await target.waitFor()
+    await page.waitForFunction(el => document.activeElement === el, await target.elementHandle(), {timeout: 4000})
+  }
+  async function filteredOccupancy(total) {
+    if (!await report.evaluate(node => node.open)) {
+      await report.locator("summary").click()
+      await report.getByRole("combobox", {name: /^Campus/}).selectOption({label: "Hill"})
+      await report.getByRole("combobox", {name: /^Hostel/}).selectOption({label: "West"})
+    }
+    await report.getByText(total + " of 3 beds occupied · " + (total ? "33.33%" : "0.00%")).waitFor()
+  }
+  page.on("request", capture)
+  // Neither interruption reaches the database. A 401 must not cause Axios
+  // to resend a previously confirmed action under a different session.
+  await page.route(endpoint, route => name === "north" ? route.abort("internetdisconnected")
+    : route.fulfill({status: 401, json: {detail: "Session changed"}}), {times: 1})
   page.once("dialog", d => d.accept())
-  await submit("Check out", "/stays/" + stay.id)
-  const departed = page.getByRole("heading", {name: drew.name + " · Checked out"})
-  await departed.waitFor()
-  await page.waitForFunction(el => document.activeElement === el, await departed.elementHandle(), {timeout: 3000})
-  await page.getByRole("status").filter({hasText: "Checked out. Stay register updated."}).waitFor()
+  const [unchanged] = await Promise.all([
+    page.waitForResponse(r => r.url() === registerUrl && r.ok()), checkout.click()
+  ])
+  assert.equal(unchanged.request().headers()["cache-control"], "no-cache")
+  assert.equal((await unchanged.json()).stays.find(s => s.id === stay.id).status, "in_house")
+  await status("The register still shows this stay is checked in.").waitFor()
+  await focused(page.getByRole("heading", {name: drew.name + " · Checked in"}))
+  await filteredOccupancy(1)
+  assert.deepEqual(traffic, [write, get])
+  traffic.length = 0
+  console.log("PASS interrupted checkout before commit", name, "one register read, no replay, bed retained")
+
+  page.once("dialog", d => d.accept())
+  if (name === "north") {
+    // Lose only the acknowledgement after a real estimate-only departure.
+    let committed
+    await page.route(endpoint, async route => {
+      const result = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+      committed = [result.status(), (await result.json()).id]
+      await route.abort("failed")
+    }, {times: 1})
+    await page.route(registerUrl, route => route.abort("internetdisconnected"), {times: 2})
+    await checkout.click()
+    const reload = button("Reload")
+    await focused(reload)
+    assert.deepEqual(committed, [200, stay.id])
+    await status("Checkout unconfirmed. Could not refresh the register.").waitFor()
+    assert.equal(await checkout.count(), 0)
+    assert.equal(await status("Checkout saved.").count(), 0)
+    assert.equal(await page.getByText(drew.name + " · Checked in").count(), 0)
+    await Promise.all([
+      page.waitForEvent("requestfailed", req => req.url() === registerUrl),
+      page.keyboard.press("Enter")
+    ])
+    await focused(reload)
+    await status("Checkout unconfirmed. Could not refresh the register.").waitFor()
+    assert.deepEqual(traffic, [write, get, get])
+    await page.keyboard.press("Enter")
+    await status("The register shows this stay is checked out.").waitFor()
+    assert.deepEqual(traffic, [write, get, get, get])
+    console.log("PASS interrupted checkout after commit", name, "two failed reads, keyboard recovery, no second POST")
+  } else {
+    await submit("Check out", "/stays/" + stay.id)
+    await status("Checked out. Stay register updated.").waitFor()
+    assert.deepEqual(traffic, [write, get])
+  }
+  page.off("request", capture)
+  await focused(page.getByRole("heading", {name: drew.name + " · Checked out"}))
+  assert.equal(await checkout.count(), 0)
+  await filteredOccupancy(0)
   console.log("PASS saved checkout focus", name, width)
-  await report.getByText("0 of 3 beds occupied · 0.00%").waitFor()
   const reused = await reserve({}, 200)
   await button("Refresh").click()
   await page.getByText(ellis.name + " · Reserved").waitFor()
