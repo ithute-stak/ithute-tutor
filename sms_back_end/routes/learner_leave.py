@@ -213,7 +213,9 @@ def history(db,ctx,student=None):
 
 
 @router.get("/review")
-def review(db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
+def review(db: Session=Depends(get_db), context: SchoolContext=Depends(manage), response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     return history(db,context)
 
 
@@ -341,7 +343,10 @@ def decide(decision: Literal["approve","decline","cancel","withdraw"], p: Action
 
 
 @router.get("/report")
-def monthly(room: UUID, month: date, db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
+def monthly(room: UUID, month: date, db: Session=Depends(get_db), context: SchoolContext=Depends(manage),
+            response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     sid=context.school_id
     if not db.query(SchoolClass).filter_by(school_id=sid,class_id=room).first():
         raise HTTPException(404,"Class unavailable.")

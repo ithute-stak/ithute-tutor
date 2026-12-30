@@ -80,6 +80,20 @@ async function attendance(browser, page, name, width, sid, other) {
     await request(page, "learner-leave/rules", 403, sid, {...enabled, school_id: other.sid}, "PUT")
   }
 
+  // The manager checks the queue before a learner submits from a separate session.
+  // Reopening it later must fetch the new request without reloading the page.
+  async function openQueue() {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + "/api/learner-leave/review"),
+      button("Leave requests").click()
+    ])
+    assert.equal(response.status(), 200)
+    assert.equal(response.headers()["cache-control"], "private, no-store")
+    return response.json()
+  }
+  assert.deepEqual(await openQueue(), [])
+  await dialog.getByText("No requests yet.").waitFor()
+  await close()
   const learner = await browser.newContext({ignoreHTTPSErrors: true, serviceWorkers: "block"})
   try {
     await learner.route("**/*", route => new URL(route.request().url()).origin === origin
@@ -90,6 +104,7 @@ async function attendance(browser, page, name, width, sid, other) {
       {email: "learner-" + name + "@example.org", password: process.env.BROWSER_PASSWORD}, "POST")
     const me = await request(child, "auth/me", 200)
     await request(child, path, 403, sid)
+    await request(child, "learner-leave/review", 403, sid)
     await request(child, "learner-leave/request", 200, sid, {
       school_id: sid, student: me.id, category: "Trip", reason: "Private note", starts: date, ends: date
     }, "POST")
@@ -99,7 +114,9 @@ async function attendance(browser, page, name, width, sid, other) {
   }
 
   async function decide(action, status) {
-    await button("Leave requests").click()
+    const queue = await openQueue()
+    assert.equal(queue.length, 1)
+    assert.equal(queue[0].status, action === "Approve" ? "pending" : "approved")
     const row = dialog.locator("article").filter({hasText: "Blake " + name})
     await row.getByText("Private note").waitFor()
     page.once("dialog", prompt => prompt.accept())
@@ -136,6 +153,13 @@ async function attendance(browser, page, name, width, sid, other) {
   await request(page, "learner-leave/rules", 200, sid, {...rules, revision: enabled.revision}, "PUT")
   assert.deepEqual(await report(), totals)
   await close()
+  const legacy = await page.evaluate(async ({path, sid}) => {
+    const res = await fetch("/api/" + path.replace("/sheet?", "/report?"), {headers: {"X-School-ID": sid}})
+    return {cache: res.headers.get("cache-control"), rows: await res.json()}
+  }, {path, sid})
+  assert.equal(legacy.cache, "private, no-store")
+  assert.deepEqual(legacy.rows, totals.rows)
+  console.log("PASS leave queue", width, name, "fresh submission, manager access and private totals")
   console.log("PASS authenticated attendance", width, name, "opt-in, absences, leave, unmarked, cancellation and opt-out")
   if (other) console.log("PASS attendance school isolation, foreign class and settings denial")
   return {path, sid}
