@@ -625,6 +625,7 @@ async function review(browser, width) {
       return
     }
     writes.push(request.method() + " " + path)
+    if (path.startsWith(files + "/")) assert.equal(request.headers()["x-tutor-expected-reviewer"], id(99))
     if (path === files + "/" + id(8)) {
       assert.equal(request.method(), "POST")
       const form = await new Response(request.postDataBuffer(), {
@@ -638,6 +639,7 @@ async function review(browser, width) {
     if (path === files + "/" + id(9)) {
       assert.equal(letter.status, "pending")
       assert.equal(request.postDataJSON().status, "verified")
+      assert.equal(request.postDataJSON().expected_status, "pending")
       letter.status = "verified"
       return {status: letter.status}
     }

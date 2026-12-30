@@ -2,10 +2,10 @@
 import json
 import secrets
 from datetime import date, datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationError, model_validator
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -75,6 +75,7 @@ class ApplicationForm(Fields):
 
 
 class Review(Fields):
+    expected_status: Literal["pending", "verified", "rejected"] | None = None
     status: Literal["verified","rejected"]
     reason: str = Field(default="",max_length=300)
 
@@ -324,13 +325,25 @@ def verified(db, app, reviewed_document_ids=None):
         raise HTTPException(409,"Verify every document before approval.")
 
 
+ExpectedReviewer = Annotated[UUID | None, Header(alias="X-Tutor-Expected-Reviewer")]
+
+
+def check_reviewer(context, expected):
+    if expected is not None and expected != context.user_id:
+        raise HTTPException(403, "Reviewer account changed. Reload admissions.")
+
+
 @router.get("/file/{aid}", dependencies=[Depends(private_applications)])
-def evidence(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def evidence(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
+             expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     return _files(db,_app(db,context.school_id,aid))
 
 
 @router.get("/file/{aid}/{fid}")
-def download(aid:UUID,fid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def download(aid:UUID,fid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
+             expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     row=db.execute(text("""SELECT kind,content FROM application_evidence
         WHERE school_id=:s AND application_id=:a AND id=:f"""),dict(s=context.school_id,a=aid,f=fid)).first()
     if not row:
@@ -341,14 +354,25 @@ def download(aid:UUID,fid:UUID,db:Session=Depends(get_db),context:SchoolContext=
 
 
 @router.put("/file/{aid}/{fid}")
-def review(aid:UUID,fid:UUID,payload:Review,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def review(aid:UUID,fid:UUID,payload:Review,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
+           expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     app=_app(db,context.school_id,aid)
     if app.status not in ("submitted","under_review","waitlisted") or (
         payload.status=="rejected" and not payload.reason):
         raise HTTPException(409,"Reopen the review or supply a reason for rejection.")
+    # Check the exact document under lock, including a change by another reviewer.
+    if payload.expected_status is not None:
+        current = db.scalar(text("""SELECT status FROM application_evidence
+            WHERE id=:id AND school_id=:sid AND application_id=:aid FOR UPDATE"""),
+            dict(id=fid, sid=context.school_id, aid=aid))
+        if current is None:
+            raise HTTPException(404, "Document unavailable.")
+        if current != payload.expected_status:
+            raise HTTPException(409, "Document review changed. Reload documents before deciding.")
     result=db.execute(text("""UPDATE application_evidence SET status=:status,reason=:reason,reviewer=:actor,
         reviewed_at=now() WHERE id=:id AND school_id=:s AND application_id=:a"""),
-        dict(id=fid,s=context.school_id,a=aid,actor=context.user_id,**payload.model_dump()))
+        dict(id=fid,s=context.school_id,a=aid,actor=context.user_id,status=payload.status,reason=payload.reason))
     if not result.rowcount:
         raise HTTPException(404,"Document unavailable.")
     if app.status=="submitted":
@@ -360,7 +384,8 @@ def review(aid:UUID,fid:UUID,payload:Review,db:Session=Depends(get_db),context:S
 
 @router.post("/file/{aid}/{fid}")
 def replace(aid:UUID,fid:UUID,document:UploadFile=File(...),db:Session=Depends(get_db),
-            context:SchoolContext=Depends(manager)):
+            context:SchoolContext=Depends(manager), expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     kind,data=_read(document)
     app=_app(db,context.school_id,aid)
     if app.status not in ("submitted","under_review","waitlisted"):

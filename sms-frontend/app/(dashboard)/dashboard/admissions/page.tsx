@@ -215,7 +215,8 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
     if(!app.intake)return
     const c=new AbortController()
     const opts={headers:headers(school),signal:c.signal}
-    Promise.all([api.get<Evidence[]>(file,opts),api.get<Placement>(allocation,opts)]).then(([d,p])=>{
+    Promise.all([api.get<Evidence[]>(file,{...opts,headers:{...opts.headers,"X-Tutor-Expected-Reviewer":reviewer}}),
+      api.get<Placement>(allocation,opts)]).then(([d,p])=>{
       if(c.signal.aborted)return
       setDocs(d.data)
       setPlace(p.data)
@@ -235,8 +236,8 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
       setError(failure(e))
     })
     return ()=>c.abort()
-  },[school,app.intake,file,allocation,tick])
-  async function run(fn:()=>Promise<string>){
+  },[school,app.intake,file,allocation,tick,reviewer])
+  async function run(fn:()=>Promise<string>,documentWrite=false){
     // A different reviewer can share the school, role and browser cookies.
     // Verification retry never resumes a pending decision or document action.
     const original=panelRef.current
@@ -245,16 +246,19 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
     setBusy(true);setError("");setDocumentStatus("")
     try{const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setEligibilityReviewed(false);setRoom("")}}
     catch(e){
-      if(app.intake && isAxiosError(e) && [404,409].includes(e.response?.status ?? 0)){
+      const code=isAxiosError(e)?e.response?.status:undefined
+      const lost=documentWrite&&(!code||code===408||code>=500)
+      if(app.intake && (lost||[401,403,404,409].includes(code??0))){
         staleDecision.current=true
         setDocs([])
         confirm(false)
         setEligibilityReviewed(false)
       }
-      setError(failure(e))
+      setError(lost?"Document change unconfirmed. Reload documents to check what was saved.":failure(e))
     }finally{setBusy(false)}
   }
   const config={headers:headers(school),skipAuthRefresh:true}
+  const evidenceConfig={...config,headers:{...config.headers,"X-Tutor-Expected-Reviewer":reviewer}}
   async function readDecision(){
     // Consult the current record without claiming who submitted the decision.
     // Keep all writes unavailable if the status read also fails.
@@ -275,7 +279,7 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
     }
   }
   async function download(d:Evidence){
-    const {data}=await api.get<Blob>(file+"/"+d.id,{...config,responseType:"blob"})
+    const {data}=await api.get<Blob>(file+"/"+d.id,{...evidenceConfig,responseType:"blob"})
     const a=document.createElement("a")
     a.href=URL.createObjectURL(data);a.download="document-"+d.id+"."+d.kind;a.click()
     setTimeout(()=>URL.revokeObjectURL(a.href),30000)
@@ -351,12 +355,12 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
           <p className="break-words">{d.label} · {d.status} {d.reason}</p>
           <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={()=>run(()=>download(d))}>Download</Button>
             {reviewing&&["verified","rejected"].map(status=><Button key={status} size="sm" variant="outline" disabled={status==="rejected"&&!reason.trim()}
-              onClick={()=>run(async()=>{await api.put(file+"/"+d.id,{status,reason},config);return "Document "+status+"."})}>{status==="verified"?"Verify":"Reject document"}</Button>)}</div>
+              onClick={()=>run(async()=>{await api.put(file+"/"+d.id,{status,reason,expected_status:d.status},evidenceConfig);return "Document "+status+"."},true)}>{status==="verified"?"Verify":"Reject document"}</Button>)}</div>
           {reviewing&&d.status==="rejected"&&<label className="block">Upload replacement
             <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e=>{
               const f=e.target.files?.[0];if(!f)return
               const body=new FormData();body.append("document",f)
-              run(async()=>{await api.post(file+"/"+d.id,body,config);return "Replacement ready for review."})
+              run(async()=>{await api.post(file+"/"+d.id,body,evidenceConfig);return "Replacement ready for review."},true)
             }}/></label>}
         </div>)}
       </> },

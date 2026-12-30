@@ -279,12 +279,65 @@ async function admissions(page, name, width, sid, other) {
   // A second review replaces and verifies the letter while the original tab stays open.
   const old = files + "/" + original[1].id
   await write(old, {status: "rejected", reason: "Illegible"})
-  const replaced = await page.evaluate(async ({url, sid}) => {
+  const reviewer = (await request(page, "auth/me", 200)).id
+  const wrongReviewer = await page.evaluate(async ({url, sid, wrong}) => {
+    const headers = {"X-School-ID":sid,"X-Tutor-Expected-Reviewer":wrong}
     const form = new FormData()
-    form.append("document", new File(["%PDF-1.4 new letter"], "new.pdf", {type: "application/pdf"}))
-    const response = await fetch(url, {method: "POST", headers: {"X-School-ID": sid}, body: form})
-    return {status: response.status, body: await response.json()}
-  }, {url: "/api/" + path + old, sid})
+    form.append("document", new File(["%PDF-1.4 synthetic"], "wrong.pdf", {type:"application/pdf"}))
+    const list = await fetch(url.slice(0,url.lastIndexOf("/")), {headers})
+    const download = await fetch(url, {headers})
+    const review = await fetch(url, {method:"PUT",headers:{...headers,"Content-Type":"application/json"},
+      body:JSON.stringify({status:"verified",expected_status:"rejected"})})
+    const upload = await fetch(url, {method:"POST",headers,body:form})
+    return [list.status, download.status, review.status, upload.status]
+  }, {url:"/api/" + path + old, sid, wrong:grade.id})
+  assert.deepEqual(wrongReviewer, [403,403,403,403])
+  await write(old, {status:"verified", expected_status:"pending"}, 409)
+  assert.equal((await read(files))[1].status,"rejected")
+  const replacementTab = await page.context().newPage()
+  replacementTab.setDefaultTimeout(12000)
+  let replaced
+  const errors = [], mutations = []
+  replacementTab.on("pageerror", e => errors.push(e.message))
+  const uploadUrl = origin + "/api/" + path + old
+  const listingUrl = origin + "/api/" + path + files
+  const actionButton = label => replacementTab.getByRole("button",{name:label,exact:true})
+  try {
+    await replacementTab.goto(origin + "/dashboard/admissions")
+    await replacementTab.getByRole("button",{name:/Synthetic Applicant/}).click()
+    await actionButton("Documents").click()
+    const input = replacementTab.getByLabel("Upload replacement")
+    await input.waitFor()
+    replacementTab.on("request", r => {
+      if (r.method() !== "GET" && r.url().startsWith(listingUrl)) {
+        mutations.push([r.method(),r.url(),r.headers()["x-tutor-expected-reviewer"]])
+      }
+    })
+    await replacementTab.route(uploadUrl, async route => {
+      const response = await route.fetch({timeout:7000,maxRetries:0,maxRedirects:0})
+      replaced = {status:response.status(),body:await response.json()}
+      await route.abort("failed")
+    }, {times:1})
+    await input.setInputFiles({name:"new.pdf", mimeType:"application/pdf", buffer:Buffer.from("%PDF-1.4 new letter")})
+    await replacementTab.getByRole("alert").filter({hasText:/Document change unconfirmed/}).waitFor()
+    const reload = actionButton("Reload documents")
+    await replacementTab.waitForFunction(el => document.activeElement === el, await reload.elementHandle(), {timeout:3500})
+    assert.equal(await input.count(), 0)
+    const [loaded] = await Promise.all([
+      replacementTab.waitForResponse(r => r.url() === listingUrl && r.ok()),
+      replacementTab.keyboard.press("Enter")
+    ])
+    assert.equal(loaded.request().headers()["x-tutor-expected-reviewer"], reviewer)
+    assert.equal((await loaded.json())[1].id, replaced.body.id)
+    await replacementTab.getByText("Transfer letter · pending",{exact:true}).waitFor()
+    assert.equal(await input.count(), 0)
+    assert.deepEqual(mutations, [["POST",uploadUrl,reviewer]])
+    assert.deepEqual(errors, [])
+    console.log("PASS interrupted document replacement", name, "four changed-account denials, stale review blocked, one upload and keyboard read")
+  } finally {
+    await replacementTab.close()
+    await page.bringToFront()
+  }
   assert.equal(replaced.status, 200)
   assert.notEqual(replaced.body.id, original[1].id)
   assert.equal(replaced.body.status, "pending")
@@ -330,7 +383,6 @@ async function admissions(page, name, width, sid, other) {
   await button("Decision").click()
   assert.ok(await button("Approve").isDisabled())
   await eligibility.check()
-  const reviewer = (await request(page, "auth/me", 200)).id
   const previous = await read("applications/" + aid)
   const expected = {...accept, expected_reviewer:reviewer, expected_status:previous.status,
     reviewed_document_ids:current.map(d => d.id), verified_guardian:false}
