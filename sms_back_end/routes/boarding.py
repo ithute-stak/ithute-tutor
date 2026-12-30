@@ -30,6 +30,9 @@ operators = require_school_roles("school_admin", "hostel_master", "hostel_matron
 
 class Change(Fields):
     school_id: UUID
+    # Compare the original tab with the authenticated caller. The supplied ID
+    # never grants privileges or becomes part of saved policy or room data.
+    expected_actor: UUID | None = Field(default=None, exclude=True)
 
 
 class Policy(Change):
@@ -63,12 +66,7 @@ class Room(Change):
         return self
 
 
-class StayChange(Change):
-    # A consistency check for a tab with shared cookies, never an authority.
-    expected_actor: UUID | None = None
-
-
-class Reservation(StayChange):
+class Reservation(Change):
     reservation_ref: UUID | None = None
     room: UUID
     bed: Label
@@ -81,7 +79,7 @@ class Reservation(StayChange):
     currency: Label
 
 
-class Action(StayChange):
+class Action(Change):
     action: Literal["check_in", "check_out", "cancel"]
     policy_revision: int | None = Field(default=None, ge=0, strict=True)
 
@@ -100,7 +98,7 @@ def access(db, ctx, cmd=None):
     sid = ctx.school_id
     if cmd:
         check(cmd.school_id==sid, "School changed. Reload boarding.",403)
-        if isinstance(cmd, StayChange) and cmd.expected_actor is not None:
+        if cmd.expected_actor is not None:
             check(cmd.expected_actor == ctx.user_id, "Account changed. Reload boarding.", 403)
         lock_admins(db,sid)
     rules = policy(db,sid)

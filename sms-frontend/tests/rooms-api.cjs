@@ -370,12 +370,55 @@ async function boarding(page, name, width, sid, other) {
     assert.equal(res.status(), 200, label)
     return res.json()
   }
-  const policy = await submit("Save settings", "/policy", "PUT")
+  const actor = (await request(page, "auth/me", 200)).id
+  const [policy, checked, settings] = await Promise.all([
+    submit("Save settings", "/policy", "PUT"),
+    page.waitForResponse(r => r.url() === origin + "/api/" + path + "/access"),
+    page.waitForRequest(r => r.url() === origin + "/api/" + path + "/policy" && r.method() === "PUT")
+  ])
+  assert.equal(checked.headers()["x-tutor-user-id"], actor)
+  assert.equal(settings.postDataJSON().expected_actor, actor)
+  assert.equal(Object.hasOwn(policy, "expected_actor"), false)
   assert.equal(policy.billing, "estimate")
   assert.equal(policy.enabled, true)
   await page.getByText("No rooms available to this account.").waitFor()
   const suite = await saveRoom(room)
-  await saveRoom({...room, hostel: "East", beds: ["D"], holds: []})
+  // Simulate a lost reply to an administrator creating a room. Recovery
+  // must fetch the register, never create a second room under a new session.
+  await page.getByText("Add room", {exact:true}).click()
+  const editor = page.locator("form").filter({has:button("Save room")})
+  await editor.getByLabel("Campus", {exact:true}).fill("Hill")
+  await editor.getByLabel("Hostel", {exact:true}).fill("East")
+  await editor.getByLabel("Room name or number").fill("Suite")
+  await editor.getByLabel("Bed labels, one per line").fill("D")
+  const roomPath = origin + "/api/" + path + "/rooms"
+  const roomRequests = []
+  const watchRooms = req => {
+    if (req.url() === roomPath || req.url().includes("/auth/refresh")) roomRequests.push(req)
+  }
+  page.on("request", watchRooms)
+  let roomStatus
+  await page.route(roomPath, async route => {
+    const response = await route.fetch({timeout:6000, maxRetries:0, maxRedirects:0})
+    roomStatus = response.status()
+    await route.abort("failed")
+  }, {times:1})
+  const [fresh] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + "/api/" + path && r.ok()),
+    button("Save room").click()
+  ])
+  await page.getByRole("status").filter({hasText:"Save unconfirmed. Review the refreshed register"}).waitFor()
+  await focused(page.locator("#boarding-load"))
+  page.off("request", watchRooms)
+  assert.equal(roomStatus, 200)
+  assert.equal(roomRequests.length, 1)
+  assert.equal(roomRequests[0].method(), "PUT")
+  assert.equal(roomRequests[0].postDataJSON().expected_actor, actor)
+  const east = (await fresh.json()).rooms.filter(r => r.hostel === "East")
+  assert.equal(east.length, 1)
+  assert.deepEqual(east[0].beds, ["D"])
+  assert.equal(Object.hasOwn(east[0],"expected_actor"), false)
+  console.log("PASS interrupted room creation", name, "single PUT, register refreshed, actor excluded from configuration")
   await saveRoom({...room, campus: "Valley", room: "Annex", beds: ["E"], holds: []})
   await button("Refresh").click()
   await page.getByText("Reserve a bed", {exact: true}).waitFor()
@@ -394,7 +437,6 @@ async function boarding(page, name, width, sid, other) {
     await form.getByLabel("Bed").selectOption("A")
     await form.getByLabel("Departure").fill(departure)
   }
-  const actor = (await request(page, "auth/me", 200)).id
   const register = origin + "/api/" + path
   const endpointReserve = register + "/stays"
   const reserveButton = button("Reserve bed")

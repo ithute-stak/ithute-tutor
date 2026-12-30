@@ -27,7 +27,7 @@ const transitions={
   cancel:{name:"Cancellation",target:"cancelled",confirmed:"Reservation cancelled.",observed:"cancelled"}
 } as const
 type StayAction=keyof typeof transitions
-type PendingStay={id?:string,action:StayAction,acknowledged:boolean,estimate?:string}
+type PendingSave={id?:string,action:StayAction|"update",acknowledged:boolean,estimate?:string}
 const path="/api/operations/boarding"
 const labels:Record<string,string>={reserved:"Reserved",in_house:"Checked in",departed:"Checked out",cancelled:"Cancelled"}
 const grid="mt-4 grid min-w-0 gap-4 text-sm sm:grid-cols-2"
@@ -58,7 +58,7 @@ export function Boarding({school}:{school:string}){
   const [error,fail]=useState("")
   const [tick,bump]=useState(0)
   const [notice,show]=useState("")
-  const [pending,setPending]=useState<PendingStay>()
+  const [pending,setPending]=useState<PendingSave>()
   const result=useRef<HTMLHeadingElement>(null)
   const reload=useRef<HTMLButtonElement>(null)
   const feedback=useRef<HTMLParagraphElement>(null)
@@ -88,8 +88,9 @@ export function Boarding({school}:{school:string}){
   // Only describe the state returned by a fresh school-scoped read.
   const stayId=pending?.action==="reserve"?pending.id??data?.confirmed_stay:pending?.id
   const current=stayId&&!busy&&!error?data?.stays?.find(stay=>stay.id===stayId):undefined
-  const transition=pending&&transitions[pending.action]
-  const outcome=!pending||!transition||busy||error||!data?""
+  const transition=pending&&pending.action!=="update"?transitions[pending.action]:undefined
+  const outcome=!pending||busy||error||!data?""
+    : !transition?"Save unconfirmed. Review the refreshed register before trying again."
     : pending.action==="reserve"
       ? current?.status==="reserved"
         ? (pending.acknowledged?"Bed reserved.":"Reservation confirmed in the register.")+
@@ -131,26 +132,24 @@ export function Boarding({school}:{school:string}){
     if(busy)return
     const action="action" in body?body.action:undefined
     const reserving=url==="/stays"&&method==="post"
-    const change:Omit<PendingStay,"acknowledged">|undefined=
+    const change:Omit<PendingSave,"acknowledged">|undefined=
       reserving?{action:"reserve"}:action==="check_in"||action==="check_out"||action==="cancel"
         ? {id:url.slice("/stays/".length),action}:undefined
-    if(change){
-      // The original button may now belong to another account or room scope.
-      // A failed check must never queue the write for a later session retry.
-      const shown=boardingAccess.current
-      const button=returnTo??document.activeElement
-      if(!actor||!shown||!(await verifySchoolSession(returnTo))||shown!==boardingAccess.current||document.hidden)return
-      trigger.current=button
-    }
+    // A stale open tab must not submit a draft under a new identity, even
+    // when the replacement account is an administrator of the same school.
+    const shown=boardingAccess.current
+    const button=returnTo??document.activeElement
+    if(!actor||!shown||!(await verifySchoolSession(returnTo))||shown!==boardingAccess.current||document.hidden)return
+    trigger.current=button
     start(true);fail("");show("")
     let reference:string|undefined
     try{
       // The reference identifies the audit entry, not the learner or the bed.
       // A retry reads the register and never replays the mutation.
       if(reserving)reference=crypto.randomUUID()
-      const payload=change?{...body,policy_revision:data?.policy.revision,expected_actor:actor,reservation_ref:reference}:body
-      const r=await api[method](path+url,{...payload,school_id:school},{
-        ...config(school),skipAuthRefresh:!!change
+      const payload=change?{...body,policy_revision:data?.policy.revision,reservation_ref:reference}:body
+      const r=await api[method](path+url,{...payload,school_id:school,expected_actor:actor},{
+        ...config(school),skipAuthRefresh:true
       })
       if(reserving){
         const saved=typeof r.data?.id==="string"&&!!r.data.id&&!r.data.error
@@ -161,15 +160,13 @@ export function Boarding({school}:{school:string}){
       else show(r.data.error||(r.data.invoice?"Rent invoice linked.":"Boarding record saved."))
       refresh()
     }catch(e){
-      if(change){
-        setPending({...change,acknowledged:false})
-        const status=isAxiosError(e)?e.response?.status:undefined
-        if(!status||status>=500||[401,403,404,408].includes(status)){
-          receipt.current=reference
-          if(status===401||status===403||status===404)set(undefined)
-          refresh()
-          return
-        }
+      setPending(change?{...change,acknowledged:false}:{action:"update",acknowledged:false})
+      const status=isAxiosError(e)?e.response?.status:undefined
+      if(!status||status>=500||[401,403,404,408].includes(status)){
+        receipt.current=reference
+        if(status===401||status===403||status===404)set(undefined)
+        refresh()
+        return
       }
       fail(failure(e))
       start(false)
@@ -179,7 +176,7 @@ export function Boarding({school}:{school:string}){
   // register. Replacing it loses updates in desktop screen readers.
   const message=busy&&pending?"Refreshing stay register…"
     : data?error||outcome||notice
-    : error&&pending&&transition?transition.name+(pending.acknowledged?" saved. ":" unconfirmed. ")+"Could not refresh the register. "+error
+    : error&&pending?(transition?.name??"Save")+(pending.acknowledged?" saved. ":" unconfirmed. ")+"Could not refresh the register. "+error
     : error||"Loading boarding…"
   const status=<p role="status" id="boarding-load" aria-atomic="true" ref={feedback} tabIndex={-1}
     className={!data?"":message?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{message}</p>
@@ -201,7 +198,8 @@ export function Boarding({school}:{school:string}){
           const f=new FormData(e.currentTarget)
           void save("/policy",{revision:p.revision,enabled:f.has("enabled"),allow_wardens:f.has("wardens"),
             billing:f.get("billing"),due_days:Number(f.get("days")),allow_bursar_post:f.has("post"),
-            allow_bursar:f.has("bursar"),rent:f.get("rent"),proration:f.get("proration")})
+            allow_bursar:f.has("bursar"),rent:f.get("rent"),proration:f.get("proration")},"put",
+            e.currentTarget.querySelector<HTMLButtonElement>("button")??undefined)
         }}><fieldset className={grid} disabled={busy}>
           <label className="sm:col-span-2"><input type="checkbox" name="enabled" defaultChecked={p.enabled}/> Enable boarding for this school</label>
           <label>Default term rent ({data.currency})<input className={field} name="rent" type="number" min="0" step="0.01" defaultValue={p.rent} required/></label>
@@ -216,7 +214,7 @@ export function Boarding({school}:{school:string}){
           <label><input type="checkbox" name="post" defaultChecked={p.allow_bursar_post}/> Allow bursars with access to issue rent invoices</label>
           <label><input type="checkbox" name="wardens" defaultChecked={p.allow_wardens}/> Wardens manage stays in assigned rooms</label>
           <label><input type="checkbox" name="bursar" defaultChecked={p.allow_bursar}/> Bursar can view occupancy and rent reports</label>
-          <Button>Save settings</Button>
+          <Button id="boarding-save-settings" type="submit">Save settings</Button>
         </fieldset></form>
       </details>}
       {p.enabled&&<>
@@ -272,7 +270,8 @@ function RoomEditor({data,room:r,save,busy}:{data:Data,room?:Room,save:Save,busy
       const beds=String(f.get("beds")).split("\n").map(v=>v.trim()).filter(Boolean)
       void save("/rooms",{id:r?.id,revision:r?.revision??0,campus:f.get("campus"),hostel:f.get("hostel"),
         room:f.get("room"),warden:f.get("warden")||null,rent:f.get("rent")||null,beds,
-        holds:f.getAll("hold").filter(b=>beds.includes(String(b))),active:f.has("active")})
+        holds:f.getAll("hold").filter(b=>beds.includes(String(b))),active:f.has("active")},"put",
+        e.currentTarget.querySelector<HTMLButtonElement>("button")??undefined)
     }}><fieldset className={grid} disabled={busy}>
       <label>Campus<input name="campus" className={field} defaultValue={r?.campus} maxLength={120}/></label>
       <label>Hostel<input name="hostel" className={field} required maxLength={120} defaultValue={r?.hostel}/></label>
@@ -285,7 +284,7 @@ function RoomEditor({data,room:r,save,busy}:{data:Data,room?:Room,save:Save,busy
       {r&&<div className="sm:col-span-2"><p>Hold beds for maintenance</p><div className="flex flex-wrap gap-4">{r.beds.map(b=>
         <label key={b}><input type="checkbox" name="hold" value={b} defaultChecked={r.holds.includes(b)}/> {b}</label>)}</div></div>}
       <label><input type="checkbox" name="active" defaultChecked={r?.active??true}/> Active room</label>
-      <Button>Save room</Button>
+      <Button id={r?"boarding-room-"+r.id:"boarding-add-room"} type="submit">Save room</Button>
     </fieldset></form>
   </details>
 }
@@ -381,9 +380,9 @@ function RentReport({data,busy,save,exportReport}:{data:Data,busy:boolean,save:S
         <p>{s.hostel} · {s.room} · {s.bed} · {s.checked_in} → {s.checked_out}</p>
         {r.invoice&&<p>{r.invoice} · Due {r.due} · Allocated {r.paid} · Balance {r.balance}</p>}
         {r.issue&&<p className="text-destructive">{r.issue}</p>}
-        {data.can_bill&&!r.posted&&Number(r.amount)>0&&<Button disabled={busy} onClick={()=>{
+        {data.can_bill&&!r.posted&&Number(r.amount)>0&&<Button disabled={busy} onClick={e=>{
           if(window.confirm((overstay?"Approve overstay past "+s.departure+" and issue":"Issue")+" an invoice for "+s.name+" of "+s.currency+" "+r.amount+" due in "+data.policy.due_days+" days?"))
-            void save("/stays/"+s.id+"/invoice",{revision:data.policy.revision,amount:r.amount,currency:s.currency,approve_overstay:overstay},"post")
+            void save("/stays/"+s.id+"/invoice",{revision:data.policy.revision,amount:r.amount,currency:s.currency,approve_overstay:overstay},"post",e.currentTarget)
         }}>{overstay?"Approve overstay":r.issue?"Retry invoice":"Issue invoice"}</Button>}
       </article>
     })}

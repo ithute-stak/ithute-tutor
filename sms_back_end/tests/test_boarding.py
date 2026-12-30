@@ -85,6 +85,36 @@ def test_checkout_rejects_changed_billing_before_releasing_bed(workspace, monkey
         WHERE school_id=:sid AND action='boarding.check_out'"""), {"sid": sid}) == 1
 
 
+def test_boarding_configuration_checks_current_actor_without_saving_identity(workspace, monkeypatch):
+    db, user, (_, school), _ = workspace
+    ctx = select_school(db, user, school)
+    today = date(2027, 1, 1)
+    monkeypatch.setattr(board, "school_today", lambda *_: today)
+    _, _, room, policy = setup_stays(db, ctx, today)
+    sid = ctx.school_id
+    stale = uuid4()
+    for command, save in ((policy, board.configure), (room, board.save_room)):
+        command.expected_actor = stale
+        with pytest.raises(HTTPException, match="Account changed") as denied:
+            save(command, db, ctx)
+        assert denied.value.status_code == 403
+        command.expected_actor = ctx.user_id
+        updated = save(command, db, ctx)
+        assert updated.revision == command.revision + 1
+        assert "expected_actor" not in updated.model_dump()
+    for table in ("boarding_rooms", "boarding_policy"):
+        data = db.scalar(text(f"SELECT data FROM {table} WHERE school_id=:sid"), {"sid": sid})
+        assert "expected_actor" not in data
+    entries = db.execute(text("""SELECT actor_id, details FROM tutor_access_log
+        WHERE school_id=:sid AND action IN ('boarding.room','boarding.policy')"""), {"sid": sid}).all()
+    assert len(entries) == 4
+    assert all(event.actor_id == ctx.user_id and "expected_actor" not in event.details for event in entries)
+    with pytest.raises(HTTPException, match="Account changed"):
+        board.post_rent(uuid4(), board.Approval(school_id=sid, revision=policy.revision,
+            expected_actor=stale, amount=1, currency="LSL"), db, ctx)
+    assert db.query(FeeInvoice).filter_by(school_id=sid).count() == 0
+
+
 def test_reservation_receipt_is_actor_and_school_scoped(workspace, monkeypatch):
     db, user, (other, school), _ = workspace
     ctx = select_school(db, user, school)

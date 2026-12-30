@@ -159,6 +159,7 @@ def check_boarding(db, actor, sid, reviewer):
     assert not db.scalar(text("SELECT count(*) FROM boarding_nights WHERE school_id=:sid"), {"sid": sid})
     entries = db.execute(text("""SELECT actor_id, action, details->>'id' AS target, details FROM tutor_access_log
         WHERE school_id=:sid AND action LIKE 'boarding.%' ORDER BY created_at, id"""), {"sid": sid}).all()
+    assert all("expected_actor" not in row.details for row in entries)
     events = [row for row in entries if row.actor_id == actor]
     changes = [row for row in entries if row.actor_id != actor]
     if reviewer:
