@@ -380,6 +380,65 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
     print("PASS report through TLS, stale account, school, link, publication and disabled review refused, one receipt")
 
 
+def check_invoice_access(client, scope, other, mine, school, child, former, south):
+    """Render one synthetic invoice on the disposable restore. No checkout or payments."""
+    from sqlalchemy import text
+    from browser_rooms import admin_scope
+    from database.multi_tenant_school_management.models import FeeInvoice
+    from database.session import SessionLocal
+    from routes.finance_management import family_invoices as invoices
+    from utils.school_context import SchoolContext
+
+    invoice = uuid4()
+    path = f"/api/portal/family/{child}/invoices/{invoice}.pdf"
+    with SessionLocal() as db:
+        admin, sid = admin_scope(db, "north")
+        assert sid == school
+        ctx = SchoolContext(school_id=school, role="school_admin", user_id=admin)
+        original = invoices.policy(db, school)
+        assert not original.enabled
+        db.add(FeeInvoice(id=invoice, school_id=school, student_id=child,
+                          invoice_number="synthetic-"+invoice.hex, academic_year="2027",
+                          amount_due=10, amount_paid=0, balance=10, status="unpaid"))
+        db.commit()
+
+    def unavailable():
+        for browser, headers in ((client, scope), (other, mine)):
+            denied = browser.get(path, headers=headers)
+            assert denied.status_code == 404 and not denied.content.startswith(b"%PDF-")
+
+    unavailable()
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        enabled = invoices.configure(original.model_copy(update={"enabled":True}), db, ctx)
+    for browser, headers in ((client, scope), (other, mine)):
+        doc = browser.get(path, headers=headers)
+        assert doc.status_code == 200 and doc.content.startswith(b"%PDF-")
+        assert doc.headers["content-type"] == "application/pdf"
+        assert doc.headers["cache-control"] == "private, no-store"
+        assert doc.headers["x-tutor-user-id"] == headers["X-Tutor-Expected-Actor"]
+        assert doc.headers["content-disposition"] == f'attachment; filename="fee-invoice-{invoice}.pdf"'
+        assert browser.get(path.replace(str(child), str(former)), headers=headers).status_code == 403
+    for headers in (scope, {**mine,"X-School-ID":str(south)}):
+        assert other.get(path, headers=headers).status_code == 403
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        disabled = invoices.configure(original.model_copy(update={"version":enabled.version}), db, ctx)
+    unavailable()
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        assert not invoices.policy(db, school).enabled
+        row = db.get(FeeInvoice, invoice)
+        assert (row.status, row.amount_due, row.amount_paid, row.balance) == ("unpaid", 10, 0, 10)
+        changes = db.execute(text("""SELECT actor_id, details->>'id' FROM tutor_access_log
+            WHERE school_id=:sid AND action='fees.family_pdf'
+              AND details->>'id' IN (:on_id,:off_id)"""),
+            dict(sid=school, on_id=str(enabled.version), off_id=str(disabled.version))).all()
+        assert len(changes) == 2
+        assert set(changes) == {(admin,str(enabled.version)), (admin,str(disabled.version))}
+    print("PASS synthetic invoice through TLS, opt-in and withdrawal audited, both guardians, unchanged amounts")
+
+
 def check_other_guardian(client, trust, scope, school, child, former, term, stamp, south):
     """Two real local sessions for one learner, only one missing receipt reply."""
     from datetime import timedelta
@@ -459,6 +518,7 @@ def check_other_guardian(client, trust, scope, school, child, former, term, stam
                          params=version, headers=mine).status_code == 403
         assert other.get(base+"/receipt", params={"publication":(stamp-timedelta(microseconds=1)).isoformat()},
                          headers=mine).status_code == 409
+        check_invoice_access(client, scope, other, mine, school, child, former, south)
         assert not activity()
         try:
             other.post(base+"/confirm", json=version, headers={**mine,"X-Fixture-Drop-Receipt":"once"})

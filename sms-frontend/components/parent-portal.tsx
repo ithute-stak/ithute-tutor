@@ -287,23 +287,28 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
         setUrl(URL.createObjectURL(data))
         return
       }
+      let recorded=false
       if(action==="confirm"&&!checking){
         try{
           const result=await api.post(version+"/confirm",{publication:stamp},options)
-          if(result.headers["x-tutor-user-id"]===actor&&result.data?.confirmed===true){
-            explain("");ack(true)
-            return
-          }
+          recorded=result.headers["x-tutor-user-id"]===actor&&result.data?.confirmed===true
         }catch(e){
           if(isAxiosError(e)&&[401,403,404,409].includes(e.response?.status??0))throw e
         }
       }
-      // A missing response can follow a committed change. Never replay the POST.
-      const {data,headers:reply}=await api.get(version+"/receipt",{...options,params:{publication:stamp}})
-      if(reply["x-tutor-user-id"]!==actor||data.school_id!==workspace.school.id||
-        data.student!==student||data.term!==term||data.publication!==stamp||typeof data.confirmed!=="boolean")throw Error()
+      if(!recorded){
+        // A missing response can follow a committed change. Never replay the POST.
+        const {data,headers:reply}=await api.get(version+"/receipt",{...options,params:{publication:stamp}})
+        if(reply["x-tutor-user-id"]!==actor||data.school_id!==workspace.school.id||
+          data.student!==student||data.term!==term||data.publication!==stamp||typeof data.confirmed!=="boolean")throw Error()
+        recorded=data.confirmed
+      }
+      // Two guardians can have identical roles and links. A valid response
+      // for the previous account cannot establish the current user's status.
+      if(!source.isConnected||document.hidden||!(await verifySchoolSession(source))||
+        !source.isConnected||document.hidden)throw Error()
       checkOnly(false)
-      if(data.confirmed){explain("");ack(true)}
+      if(recorded){explain("");ack(true)}
       else{
         resetDialog(n=>n+1)
         explain("No receipt is recorded for this report. You can confirm it now.")

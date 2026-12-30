@@ -1420,7 +1420,7 @@ async function guardianDocuments(browser,width) {
   })
 }
 
-async function guardianReceipt(browser,width,recovery=false) {
+async function guardianReceipt(browser,width,recovery=false,switchAccount=false) {
   const child = id(83), term = id(84), stamp = "2027-01-12T14:05:06.123456+02:00"
   const profile = {student_id:child,name:"Sample Learner",year:"2027",admission_number:"R1",
     grade:"Grade-6",classroom:"A",start:"2027-01-01",attendance:{},attendance_days:[],
@@ -1467,6 +1467,56 @@ async function guardianReceipt(browser,width,recovery=false) {
     await page.goto(origin+"/dashboard?family=results")
     const button = name=>page.getByRole("button",{name,exact:true})
     const dialog = page.getByRole("dialog",{name:"Confirm receipt"})
+    if(switchAccount) {
+      // The initial request was accepted for guardian A. Guardian B takes
+      // over the shared session before A's valid response is delivered.
+      let switched=false
+      await page.route(origin+"/api/auth/me",route=>switched?route.fulfill({json:{
+        id:id(98),name:"Second guardian",username:"second",email:"second@example.invalid",
+        is_active:true,role:"parent",school_id:north.id
+      }}):route.fallback())
+      await page.route(origin+"/api/portal/me",route=>{
+        assert.equal(route.request().headers()["x-tutor-expected-actor"],id(98))
+        events.push("new family")
+        return route.fulfill({headers:{...headers,"X-Tutor-User-Id":id(98)},
+          json:{portal:"parent",children:[profile],scheduled:[]}})
+      })
+      const endpoint=origin+base+"/"+term
+      await page.route(endpoint+"/confirm",route=>{
+        scoped(route.request())
+        assert.equal(route.request().method(),"POST")
+        assert.deepEqual(route.request().postDataJSON(),{publication:stamp})
+        events.push("confirm")
+        if(recovery)return route.abort("failed")
+        switched=true
+        return route.fulfill({headers,json:{confirmed:true}})
+      })
+      if(recovery)await page.route(endpoint+"/receipt?*",route=>{
+        scoped(route.request())
+        assert.equal(route.request().method(),"GET")
+        assert.equal(new URL(route.request().url()).searchParams.get("publication"),stamp)
+        events.push("read")
+        switched=true
+        return route.fulfill({headers,json:{school_id:north.id,student:child,term,publication:stamp,confirmed:true}})
+      })
+      await page.evaluate(()=>{
+        const check=()=>{
+          if([...document.querySelectorAll('[role="status"]')].some(node=>node.textContent==="Receipt confirmed")){
+            sessionStorage.setItem("oldReceipt","seen")
+          }
+        }
+        new MutationObserver(check).observe(document.body,{childList:true,subtree:true,characterData:true})
+      })
+      await Promise.all([page.waitForEvent("framenavigated",{
+        predicate:frame=>frame===page.mainFrame(),timeout:8000
+      }),keyboardOpen(confirm)])
+      await button("Confirm receipt").waitFor()
+      assert.equal(await page.evaluate(()=>sessionStorage.getItem("oldReceipt")),null)
+      assert.equal(await page.getByText("Receipt confirmed",{exact:true}).count(),0)
+      assert.deepEqual(events,["verify","confirm",...(recovery?["read"]:[]),"new family"])
+      console.log("PASS guardian switch simulation",width,recovery?"late status":"late confirmation","new guardian unconfirmed")
+      return
+    }
     if(recovery) {
       await page.route(origin+base+"/"+term+"/confirm",async route=>{
         const req=route.request()
@@ -1541,6 +1591,7 @@ async function guardianReceipt(browser,width,recovery=false) {
         await Promise.all([page.waitForResponse(r=>r.url().startsWith(origin+base+"/"+term+"/receipt?")),
           retry.press("Enter")])
       }
+      expected.push("verify")
       if(width===390) {
         await focused(page.getByText("Receipt confirmed",{exact:true}))
         await resultSpeech("guardian receipt recovered","receipt confirmed")
@@ -1564,7 +1615,7 @@ async function guardianReceipt(browser,width,recovery=false) {
       const done=page.getByText("Receipt confirmed",{exact:true})
       await done.waitFor()
       await page.waitForFunction(el=>document.activeElement===el,await done.elementHandle(),{timeout:3500})
-      assert.deepEqual(events,["verify","confirm"])
+      assert.deepEqual(events,["verify","confirm","verify"])
     }
     console.log("PASS guardian report simulation",width,linked?"versioned PDF reads and focused receipt":"revoked before confirmation")
   })
@@ -1806,6 +1857,7 @@ async function main() {
       await parentRestoration(browser, width)
       await guardianReceipt(browser,width)
       await guardianReceipt(browser,width,true)
+      await guardianReceipt(browser,width,width===1280,true)
       await guardianDocuments(browser,width)
     }
   } finally {
