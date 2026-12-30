@@ -234,6 +234,25 @@ def check_shared_session(client, trust):
         assert current.headers["x-tutor-user-id"] == str(uid)
         assert current.headers["cache-control"] == "private, no-store"
 
+    def booking_state():
+        # Counts alone cannot detect a stale edit of an existing reservation.
+        # Compare whole synthetic records without logging their contents.
+        snapshots = []
+        for name in ("north", "south"):
+            with SessionLocal() as db:
+                _, sid = admin_scope(db, name)
+                rows = db.scalars(text("""
+                    SELECT to_jsonb(b) FROM room_bookings b
+                    WHERE school_id=:sid ORDER BY id
+                """), {"sid": sid}).all()
+                events = db.scalars(text("""
+                    SELECT to_jsonb(e) FROM tutor_access_log e
+                    WHERE school_id=:sid AND action='booking.save' ORDER BY details->>'id'
+                """), {"sid": sid}).all()
+                assert len(rows) == len(events) == 5
+                snapshots.append((rows, events))
+        return snapshots
+
     login(client, email)
     check_denied_workspace(client, 409)
     memberships = client.get("/api/schools/mine")
@@ -250,6 +269,8 @@ def check_shared_session(client, trust):
     assert len(bookings) == 3 and bookings[0]["purpose"] == "north lesson"
     saved = dict(school_id=str(north), room=bookings[0]["room"], purpose="Stale principal",
                  revision=0, size=1, day="2027-01-18", starts="14:00", ends="15:00")
+    edit = dict(saved, id=bookings[0]["id"], revision=bookings[0]["revision"])
+    before = booking_state()
     with httpx.Client(base_url=ORIGIN, headers={"Origin": ORIGIN}, trust_env=False,
                       verify=trust, timeout=8) as manager:
         login(manager, "north@example.org")
@@ -263,9 +284,12 @@ def check_shared_session(client, trust):
     assert client.get(calendar).status_code == 403
     stale = {"X-School-ID": str(north)}
     assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 403
+    assert client.put("/api/rooms/booking", json=edit, headers=stale).status_code == 403
     assert client.post(f"/api/schools/{north}/activate").status_code == 403
     select(south, "registrar")
     assert client.get(calendar, headers=stale).status_code == 403
+    assert client.put("/api/rooms/booking", json=edit, headers=stale).status_code == 403
+    assert booking_state() == before
     assert [m["school_id"] for m in client.get("/api/schools/mine").json()] == [str(south)]
     with SessionLocal() as db:
         admin_scope(db, "north")
@@ -290,6 +314,9 @@ def check_shared_session(client, trust):
     check_denied_workspace(client, 401)
     assert client.post(f"/api/schools/{south}/activate").status_code == 401
     assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 401
+    assert client.put("/api/rooms/booking", json=edit, headers=stale).status_code == 401
+    assert booking_state() == before
+    print("PASS stale reschedules after revocation, switch and expiry left ten bookings and ten audit events intact")
     print("PASS workspace identity through TLS for both school roles, absent on 401/403/409")
     print("PASS two-school proxy selection, role isolation, scoped revocation, denied stale save, audit and expiry")
 

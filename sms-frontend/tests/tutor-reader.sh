@@ -9,10 +9,28 @@ export HOME="$work" XDG_RUNTIME_DIR="$work/runtime" ACCESSIBILITY_ENABLED=1
 unset NO_AT_BRIDGE
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 cleanup() {
-  for pid in "${reader:-}" "${pulse:-}" "${windows:-}" "${web:-}"; do
-    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+  # The reader and desktop write state as they exit. Wait for this shell's
+  # own children before deleting their private home, even on test failure.
+  local pid status=$?
+  local -a children=()
+  for pid in "${reader:-}" "${windows:-}" "${pulse:-}" "${web:-}"; do
+    if [[ -n "$pid" ]] && kill "$pid" 2>/dev/null; then children+=("$pid"); fi
   done
-  rm -rf -- "$work"
+  for _ in {1..40}; do
+    [[ -z "$(jobs -pr)" ]] && break
+    sleep .1
+  done
+  for pid in "${children[@]}"; do
+    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
+    wait "$pid" 2>/dev/null || true
+  done
+  # A D-Bus helper may flush preferences just after the reader exits.
+  for _ in {1..3}; do
+    if rm -rf -- "$work"; then return "$status"; fi
+    sleep .2
+  done
+  echo "Could not remove the disposable reader home" >&2
+  exit 1
 }
 trap cleanup EXIT
 node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
