@@ -236,11 +236,6 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
   const [url,setUrl]=useState("")
   const [received,ack]=useState(confirmed)
   const receipt=useRef<HTMLSpanElement>(null)
-  useEffect(()=>{
-    if(!received||confirmed)return
-    const frame=requestAnimationFrame(()=>{if(!document.hidden)receipt.current?.focus()})
-    return ()=>cancelAnimationFrame(frame)
-  },[received,confirmed])
   const [busy,block]=useState(false)
   const [error,notify]=useState("")
   const [checking,checkOnly]=useState(false)
@@ -251,24 +246,29 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
   const retry=useRef<HTMLButtonElement>(null)
   const feedback=useRef<HTMLParagraphElement>(null)
   useEffect(()=>{
-    if(busy||!message)return
-    // The native session dialog can still be returning focus when a
-    // fast read finishes. Only reclaim it while the page body owns it.
-    const target=(checking?retry:feedback).current
-    const deadline=performance.now()+400
+    if(!outcome||busy)return
+    const target=received&&!confirmed?receipt.current:message?(checking?retry:feedback).current:null
+    if(!target)return
+    // Both dialogs can finish restoring focus after the first successful
+    // frame. Repair a stranded body focus only until the user takes over.
+    const deadline=performance.now()+450
     let frame=0
-    function focusResult(){
-      if(!target?.isConnected||document.hidden||document.querySelector("dialog[open]"))return
-      if(document.activeElement===target)return
-      if(document.activeElement!==document.body&&document.activeElement!==retry.current)return
-      target.focus()
-      if(document.activeElement===document.body&&performance.now()<deadline){
-        frame=requestAnimationFrame(focusResult)
-      }
+    function stop(){
+      cancelAnimationFrame(frame)
+      document.removeEventListener("keydown",stop,true)
+      document.removeEventListener("pointerdown",stop,true)
     }
+    function focusResult(){
+      if(!target?.isConnected||document.hidden||document.querySelector("dialog[open]"))return stop()
+      if(document.activeElement===document.body)target.focus()
+      if(performance.now()<deadline)frame=requestAnimationFrame(focusResult)
+      else stop()
+    }
+    document.addEventListener("keydown",stop,true)
+    document.addEventListener("pointerdown",stop,true)
     frame=requestAnimationFrame(focusResult)
-    return ()=>cancelAnimationFrame(frame)
-  },[checking,busy,message,outcome])
+    return stop
+  },[checking,busy,message,outcome,received,confirmed])
   useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url])
   async function act(action:"open"|"confirm"|"check",source:HTMLButtonElement){
     if(!workspace||!actor||busy||!(await verifySchoolSession(source))||!source.isConnected||document.hidden)return
