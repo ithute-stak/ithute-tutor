@@ -2,7 +2,7 @@
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from database.session import get_db
+from database.session import SessionLocal, bind_actor, get_db
 from routes import rooms
 from test_school_postgres import workspace
 from utils.auth.tokens import get_current_user
@@ -14,7 +14,16 @@ def test_room_booking_http_membership_capacity_and_revision(workspace):
     app.include_router(rooms.router)
     # Only the identity and test database are substituted. School membership,
     # authorization, request validation, locks and persistence run normally.
-    app.dependency_overrides[get_db] = lambda: db
+    connection = db.get_bind()
+
+    def request_db():
+        # School scope belongs to one request. Keep commits inside the fixture's
+        # rollback transaction without reusing a school-bound session.
+        with SessionLocal(bind=connection, join_transaction_mode="create_savepoint") as session:
+            bind_actor(session, user.id)
+            yield session
+
+    app.dependency_overrides[get_db] = request_db
     app.dependency_overrides[get_current_user] = lambda: user
     sid = str(school.id)
     teacher = {"X-School-ID": str(other.id)}
