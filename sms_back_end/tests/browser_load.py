@@ -234,6 +234,111 @@ async def exercise_last_seat(clients, ids):
         print("PASS restored last seat", name, "one placement, one waitlist, one guardian and number, audit matched")
 
 
+async def exercise_move_races(first, reviewer, ids):
+    """Two distinct authorized sessions on the restored copy, with both lock orders."""
+    from database.session import SessionLocal
+    from routes.workspace_access import lock_admins
+    from utils.school_date import school_today
+
+    with SessionLocal() as db:
+        actor, sid = admin_scope(db, "north")
+        day = str(school_today(db, sid))
+    with SessionLocal() as db:
+        other, school = admin_scope(db, "north-reviewer")
+        assert sid == school and actor != other and str(sid) == ids["north"]
+    login = await reviewer.post("/api/auth/school/login", json={
+        "email":"north-reviewer@example.org", "password":os.environ["BROWSER_PASSWORD"]})
+    assert login.status_code == 200
+    def headers(user):
+        return {"X-School-ID":str(sid),"X-Tutor-Expected-Actor":str(user)}
+
+    path = "/api/workspace/register"
+    options = await first.get(path, headers=headers(actor))
+    assert options.status_code == 200
+    source, target = options.json()["rooms"]
+    assert target["capacity"] == 2
+
+    async def roster(room, when=day):
+        result = await first.get(path + "/" + room["id"], params={"day":when}, headers=headers(actor))
+        assert result.status_code == 200
+        return result.json()
+
+    before = await roster(source, "2025-02-03")
+    assert len(before) == 3
+    rows = await roster(source)
+    assert len(rows) == 2 and len(await roster(target)) == 1
+    url = path + "/" + source["id"]
+
+    async def wait_for_blocked(db, count, task):
+        # Observe the actual waiter chain in this disposable database. Timing
+        # alone cannot prove that a competing request reached the lock.
+        async with asyncio.timeout(4):
+            while True:
+                if task.done():
+                    raise AssertionError(f"writer returned before release: {task.result().status_code}")
+                waiting = db.scalar(text("""
+                    SELECT count(DISTINCT pid) FROM pg_locks
+                    WHERE NOT granted AND pid<>pg_backend_pid()
+                    AND locktype IN ('transactionid','tuple')
+                """))
+                if waiting >= count:
+                    return
+                await asyncio.sleep(.02)
+
+    for move_first, name in ((False,"Avery north"), (True,"Blake north")):
+        [row] = [r for r in rows if r["name"] == name]
+        payload = dict(destination=target["id"], enrollment=row["enrollment"], expected_day=day)
+
+        async def move():
+            return await reviewer.post(url+"/move", headers=headers(other), json=payload)
+
+        async def mark():
+            return await first.post(url+"/attendance", headers=headers(actor),
+                                    json={"day":day, "marks":{row["id"]:"present"}})
+
+        winner, loser = (move,mark) if move_first else (mark,move)
+        async with asyncio.TaskGroup() as tasks:
+            with SessionLocal() as db:
+                admin_scope(db, "north")
+                db.execute(text("SET LOCAL statement_timeout='6s'"))
+                lock_admins(db,sid)
+                one = tasks.create_task(winner())
+                await wait_for_blocked(db,1,one)
+                two = tasks.create_task(loser())
+                await wait_for_blocked(db,2,two)
+                assert not one.done()
+                db.rollback()
+        assert one.result().status_code == 200, one.result().status_code
+        assert two.result().status_code == 409, two.result().status_code
+        detail = two.result().json()["detail"]
+        assert ("Class list changed" if move_first else "attendance was recorded") in detail
+        assert (await move()).status_code == 409
+        assert (await mark()).status_code == 409
+
+    [left] = await roster(source)
+    assert (left["name"],left["status"]) == ("Avery north","present")
+    moved = await roster(target)
+    assert sorted(r["name"] for r in moved) == ["Blake north","Casey north"]
+    assert all(r["current"] and r["status"] is None for r in moved)
+    after = await roster(source, "2025-02-03")
+    history = lambda items: sorted((r["id"],r["enrollment"],r["status"]) for r in items)
+    assert history(after) == history(before)
+    with SessionLocal() as db:
+        admin_scope(db,"north")
+        changes = db.execute(text("""SELECT actor_id, subject_id, details FROM tutor_access_log
+            WHERE school_id=:sid AND action='student.move'"""),dict(sid=sid)).all()
+        assert len(changes) == 2 and {str(c.subject_id) for c in changes} == {r["id"] for r in moved}
+        assert all(c.actor_id == other and c.details == {"from":source["id"],"to":target["id"]} for c in changes)
+        [event] = db.execute(text("""SELECT actor_id, details FROM tutor_access_log
+            WHERE school_id=:sid AND action='attendance.record' AND details->>'day'=:day"""),
+            dict(sid=sid,day=day)).all()
+        assert event.actor_id == actor and event.details == dict(day=day,room=source["id"],count=1)
+    with SessionLocal() as db:
+        admin_scope(db,"south")
+        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='student.move'")) == 0
+    print("PASS move and attendance contention, both lock orders, stale replays denied, seats, history and actors matched")
+
+
 async def exercise(stack):
     from routes import admissions, auth, boarding, rooms, register, school_intake
 
@@ -301,7 +406,8 @@ async def exercise(stack):
             assert response.status_code == 403 and "bookings" not in data
         elif kind == "register":
             assert response.status_code == 200
-            assert [r["name"] for r in data["rooms"]] == [f"Grade {name} · A"]
+            expected = ["Grade north · A", "Grade north · B"] if name == "north" else ["Grade south · A"]
+            assert [r["name"] for r in data["rooms"]] == expected
         else:
             assert response.status_code == 200
             bookings = data["bookings"]
@@ -340,6 +446,8 @@ async def exercise(stack):
             assert [t.isoformat(timespec="minutes") for t in (row.starts, row.ends)] == [
                 sent["starts"], sent["ends"]]
     print(f"PASS mixed {8 * ROUNDS} requests in {elapsed:.1f}s, {2 * ROUNDS} races, records and audit matched")
+    async with asyncio.timeout(18):
+        await exercise_move_races(clients[0], await client(), ids)
     await exercise_receipts(clients, ids)
     async with asyncio.timeout(20):
         await exercise_last_seat(clients, ids)

@@ -23,6 +23,7 @@ type Item = {id:string;name:string}
 type Room = Item & {grade:string;link:string;capacity:number}
 type Options = {lessons?:boolean;rooms:Room[];year:string|null;teachers:Item[];subjects:(Item & {grade:string})[]}
 type Row = Item & {correctable?:boolean;on_leave?:boolean;current:boolean;enrollment:string;number:string;status:string|null}
+type Transfer = {learner:Row;destination:Room}
 const base = "/api/workspace/register"
 const selectStyle = "max-w-full rounded-md border bg-background px-3 py-2 text-sm"
 
@@ -48,6 +49,17 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
   const [notice,setNotice] = useState("")
   const retry = useRef<HTMLButtonElement>(null)
   const result = useRef<HTMLParagraphElement>(null)
+  const [transfer,setTransfer]=useState<Transfer>()
+  const [moveNotice,setMoveNotice]=useState("")
+  const moveFeedback=useRef<HTMLParagraphElement>(null)
+  const retryMove=useRef<HTMLButtonElement>(null)
+  useEffect(()=>{
+    if(busy)return
+    const target=transfer?retryMove.current:moveNotice?moveFeedback.current:null
+    if(!target)return
+    const frame=requestAnimationFrame(()=>{if(target.isConnected&&!document.hidden)target.focus()})
+    return ()=>cancelAnimationFrame(frame)
+  },[transfer,busy,moveNotice])
   useEffect(()=>{
     if(busy)return
     const target=uncertain?retry.current:notice?result.current:null
@@ -79,6 +91,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
 
   function clear() {
     setList(undefined);setError("");setMarks({});setUncertain(false);setNotice("")
+    setTransfer(undefined);setMoveNotice("")
   }
   const headers = {"X-School-ID":id,"X-Tutor-Expected-Actor":actor}
   const roll = base+"/"+roomId+"/attendance"
@@ -123,6 +136,56 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
       else setError(failure(e))
     } finally {setBusy(false)}
   }
+  // A missing reply is ambiguous. Reconcile both lists without sending
+  // another placement request or inferring who made the change.
+  async function reconcileMove(change:Transfer,reason=""){
+    const {learner,destination}=change
+    async function roster(classId:string){
+      const response=await api.get<Row[]>(base+"/"+classId,{
+        params:{day},headers:{...headers,"Cache-Control":"no-cache"},skipAuthRefresh:true
+      })
+      if(response.headers["x-tutor-user-id"]!==actor)throw new Error("Register identity changed")
+      return response.data
+    }
+    try{
+      const source=await roster(roomId)
+      const target=await roster(destination.id)
+      const original=source.find(r=>r.id===learner.id&&r.current)
+      const placed=target.some(r=>r.id===learner.id&&r.current)
+      setList(source)
+      setTransfer(undefined)
+      setMoveNotice(placed&&!original?learner.name+" is now in "+destination.name+".":
+        !placed&&original?.enrollment===learner.enrollment?
+          (reason||"The learner is still in the original class. Review the register before trying again."):
+          "Placement changed. Review the current class lists before continuing.")
+    }catch(e){
+      if(isAxiosError(e)&&[401,403].includes(e.response?.status??0)){window.location.reload();return}
+      setTransfer(change)
+    }
+  }
+  async function move(change:Transfer,source:HTMLElement,readOnly=false){
+    if(busy||!actor||day!==today||!(await verifySchoolSession(source))||
+      !source.isConnected||document.hidden)return
+    setBusy(true);setMoveNotice("");setError("")
+    try{
+      let reason=""
+      if(!readOnly){
+        try{
+          await api.post(base+"/"+roomId+"/move",{
+            destination:change.destination.id,enrollment:change.learner.enrollment,expected_day:day
+          },{headers,skipAuthRefresh:true})
+        }catch(e){
+          const status=isAxiosError(e)?e.response?.status:undefined
+          if(status===401||status===403){window.location.reload();return}
+          if(status&&status!==408&&status<500)reason=failure(e)
+        }
+      }
+      setTransfer(change)
+      setList(undefined)
+      await reconcileMove(change,reason)
+    }finally{setBusy(false)}
+  }
+
   function assign(e:FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
@@ -136,7 +199,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
       <div className="flex flex-wrap items-end gap-4 rounded-xl border p-4">
         <label>Class<select className={selectStyle+" block"} value={roomId} onChange={e=>{clear();choose(e.target.value)}}>{options(data.rooms)}</select></label>
         <label>Register date<Input type="date" value={day} max={today} onChange={e=>{clear();setDay(e.target.value)}}/></label>
-        <p className="py-2 text-sm">{list?.length ?? "…"} learners · {room.capacity} seats</p>
+        <p className="py-2 text-sm">{list?.length ?? "…"} {list?.length===1?"learner":"learners"} · {room.capacity} {room.capacity===1?"seat":"seats"}</p>
         {/* Reopen with fresh requests and marks even when another user made the change. */}
         {review && <Dialog>
           <DialogTrigger asChild>
@@ -162,7 +225,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
           {uncertain?<div>
             <p role="alert" id="attendance-unconfirmed">Attendance unconfirmed. Check the register before saving again.</p>
             <Button ref={retry} aria-describedby="attendance-unconfirmed" onClick={retryRead}>Check register</Button>
-          </div>:!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No learners enrolled on this date.</p> :
+          </div>:transfer?<p role="alert">Use Move learners to check the class lists before recording attendance.</p>:!list ? <p>{day?"Loading register…":"Choose a date"}</p> : !list.length ? <p>No learners enrolled on this date.</p> :
             <div className="divide-y rounded-xl border">
               {list.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
                 <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
@@ -178,22 +241,28 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
             <Button disabled={pending.some(r=>!r.on_leave&&!marks[r.id])} onClick={()=>save(roll,{day,marks:Object.fromEntries(pending.map(r=>[r.id,r.on_leave?"excused":marks[r.id]]))})}>Save attendance</Button>
           </div>}
         </> },
-        { label: "Move learners", icon: "people", dialog: true, busy, feedback: error, available: Boolean(manager && day===today && data.rooms.length>1 && pending.length), content: <>
-          <div className="divide-y rounded-xl border">
+        { label: "Move learners", icon: "people", dialog: true, busy, feedback: error, available: Boolean(manager && day===today && data.rooms.length>1 && (pending.length||transfer||moveNotice)), content: <>
+          {moveNotice&&<p ref={moveFeedback} tabIndex={-1} role="status" className="rounded-lg bg-secondary p-3 focus-visible:ring-2">{moveNotice}</p>}
+          {transfer?<div>{busy?<p role="status">Checking both class lists…</p>:<>
+            <p role="alert" id="move-unconfirmed">Move unconfirmed. Check both class lists before continuing.</p>
+            <Button type="button" ref={retryMove} aria-describedby="move-unconfirmed"
+              onClick={e=>move(transfer,e.currentTarget,true)}>Check class lists</Button>
+          </>}</div>:<div className="divide-y rounded-xl border">
           {pending.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
           <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
           {manager && row.current && day===today && !row.status && data.rooms.length>1 && <form className="flex flex-wrap gap-2" onSubmit={e=>{
             e.preventDefault()
-            const destination=new FormData(e.currentTarget).get("destination")
-            if(window.confirm("Move "+row.name+" to "+data.rooms.find(r=>r.id===destination)?.name+" today?"))
-              void save(base+"/"+roomId+"/move",{destination,enrollment:row.enrollment})
+            const value=new FormData(e.currentTarget).get("destination")
+            const destination=data.rooms.find(r=>r.id===value)
+            if(destination&&window.confirm("Move "+row.name+" to "+destination.name+" today?"))
+              void move({learner:row,destination},e.currentTarget.querySelector("button")??e.currentTarget)
           }}>
             <select aria-label={"Destination for "+row.name} name="destination" required className={selectStyle}>
               <option value="">Move to…</option>{options(data.rooms.filter(r=>r.id!==roomId))}</select>
-            <Button variant="outline">Move</Button>
+            <Button variant="outline">Move<span className="sr-only"> {row.name}</span></Button>
           </form>}
           </div>)}
-          </div>
+          </div>}
         </> },
         { label: "Capacity", icon: "settings", dialog: true, busy, feedback: error, available: Boolean(manager), content: <>
           <form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault()

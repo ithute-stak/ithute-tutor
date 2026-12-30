@@ -98,6 +98,7 @@ def roster(room: UUID, day: date, db: Session = Depends(get_db), context: School
 class Move(BaseModel):
     destination: UUID
     enrollment: UUID
+    expected_day: date | None = None
 
 
 @router.post("/{room}/move")
@@ -112,6 +113,8 @@ def move(room: UUID, payload: Move, db: Session = Depends(get_db),
         school_id=sid, class_id=room, id=payload.enrollment, is_current=True
     ).with_for_update().first()
     today = school_today(db, context.school_id)
+    if payload.expected_day is not None and payload.expected_day != today:
+        raise HTTPException(409, "The school date changed. Reload the register before moving learners.")
     if not old or payload.destination == room or old.start_date > today:
         raise HTTPException(409, "Choose a current placement and a different class")
     if db.query(StudentAttendance).filter_by(school_id=sid, student_id=old.student_id,

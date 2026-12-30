@@ -371,6 +371,30 @@ def check_records():
                              {"sid": sid}) == 4
             print("PASS online admissions audit", name, "one submission, one review flag, two unreviewed files")
 
+            from database.multi_tenant_school_management.models import Class, SchoolClass, Student, StudentEnrollment
+            from routes.service.capacity import occupancy
+            moves = db.execute(text("""SELECT actor_id, subject_id, details FROM tutor_access_log
+                WHERE school_id=:sid AND action='student.move'"""), {"sid":sid}).all()
+            if name == "north":
+                rooms = dict(db.query(Class.name, Class.id).join(SchoolClass, SchoolClass.class_id == Class.id)
+                             .filter(SchoolClass.school_id == sid).all())
+                assert set(rooms) == {"A", "B"}
+                [move] = moves
+                assert move.actor_id == reviewer and move.details == {"from":str(rooms["A"]), "to":str(rooms["B"])}
+                casey = next(m.student_id for m in marks if m.status == "late")
+                assert move.subject_id == casey and db.get(Student, casey).class_id == rooms["B"]
+                placements = db.query(StudentEnrollment).filter_by(school_id=sid, student_id=casey).all()
+                assert len(placements) == 2
+                [past] = [e for e in placements if not e.is_current]
+                [active] = [e for e in placements if e.is_current]
+                assert past.class_id == rooms["A"] and past.status == "completed"
+                assert active.class_id == rooms["B"] and active.status == "active"
+                assert (active.start_date - past.end_date).days == 1
+                assert all(m.classroom_id == rooms["A"] for m in marks)
+                assert [occupancy(db, sid, rooms[k]) for k in ("A","B")] == [2,1]
+            else:
+                assert not moves
+            print("PASS transfer audit", name, len(moves), "moves, historical marks intact")
             check_boarding(db, actor, sid, reviewer if name == "north" else None)
             print("PASS boarding audit", name, "two stays retained, nine original events, no remaining nights, invoices or payments")
 
@@ -433,6 +457,19 @@ def main():
                 assert not rules.allow_wardens
                 boarding.configure(rules.model_copy(update={"allow_wardens": True}), db, context)
                 boarding.save_room(room.model_copy(update={"warden": target}), db, context)
+        return
+    if sys.argv[1:] == ["--move-class"]:
+        # Add a destination only after the original single-class flows.
+        from database.multi_tenant_school_management.models import Class, SchoolClass
+        with SessionLocal() as db:
+            _, sid = admin_scope(db, "north")
+            source = db.query(Class).join(SchoolClass, SchoolClass.class_id == Class.id).filter(
+                SchoolClass.school_id == sid).one()
+            destination = Class(grade_id=source.grade_id, name="B")
+            db.add(destination)
+            db.flush()
+            db.add(SchoolClass(school_id=sid, class_id=destination.id, capacity=2))
+            db.commit()
         return
     if sys.argv[1:] == ["--expire-north"]:
         # Age just the synthetic admin session without exposing an HTTP test endpoint.

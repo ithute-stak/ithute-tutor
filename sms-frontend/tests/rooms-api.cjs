@@ -1743,7 +1743,7 @@ async function teacherWindow(admin, north, reviewer) {
   }
 }
 
-async function changedAdministrator(page, history, firstLogin, north) {
+async function changedAdministrator(page, history, firstLogin, north, south) {
   // This is the sixth sign-in from loopback. Wait for the first login to
   // leave the five-per-minute window without changing the application's limit.
   const remaining = 61000 - (performance.now() - firstLogin)
@@ -1776,6 +1776,14 @@ async function changedAdministrator(page, history, firstLogin, north) {
     await verifyOtherAppearance(page, current)
     await verifyChangedAccountHistory(history, current, true)
     await teacherWindow(page, north, actor)
+    northFixture("--move-class")
+    const transfer = await page.context().newPage()
+    try {
+      transfer.setDefaultTimeout(12000)
+      await require("./register-moves.cjs")(transfer, origin, request, sid, actor, north.actor, south)
+    } finally {
+      await transfer.close()
+    }
   } finally {
     await request(page, "auth/logout", 200, null, {}, "POST")
   }
@@ -2462,7 +2470,7 @@ async function exercise(browser, name, width, other) {
     console.log("PASS background return", name, "sign-in required without pressing Refresh")
     if (switched) {
       await changedAccount(page, switched, sid, draftHistory, checkReservation)
-      await changedAdministrator(page, adminHistory, firstLogin, other)
+      await changedAdministrator(page, adminHistory, firstLogin, other, reportScope)
     }
     await request(page, calendar, 401, sid)
     await onlineApplication(page, name, width, application, other?.application)
