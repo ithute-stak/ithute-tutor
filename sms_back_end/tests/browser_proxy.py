@@ -169,6 +169,8 @@ def check_school(client):
     assert all(flag in local for flag in ("httponly", "secure", "samesite=strict", "path=/"))
     workspace = client.get("/api/schools/workspace")
     assert workspace.status_code == 200 and workspace.json()["school"]["name"] == "Fixture north"
+    assert workspace.headers["cache-control"] == "private, no-store"
+    assert workspace.headers["x-tutor-user-id"] == client.get("/api/auth/me").json()["id"]
     assert client.get("/api/rooms", headers={"X-School-ID": str(south)}).status_code == 403
     assert client.post("/api/auth/logout", headers=other).status_code == 403
     assert client.get("/api/auth/me").status_code == 200
@@ -221,6 +223,8 @@ def check_shared_session(client, trust):
         current = client.get("/api/schools/workspace")
         assert current.status_code == 200 and current.json()["school"]["id"] == str(sid)
         assert current.json()["role"] == role
+        assert current.headers["x-tutor-user-id"] == str(uid)
+        assert current.headers["cache-control"] == "private, no-store"
 
     login(client, email)
     assert client.get("/api/schools/workspace").status_code == 409
@@ -278,6 +282,7 @@ def check_shared_session(client, trust):
     assert client.get("/api/schools/workspace").status_code == 401
     assert client.post(f"/api/schools/{south}/activate").status_code == 401
     assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 401
+    print("PASS workspace identity through TLS for both school roles")
     print("PASS two-school proxy selection, role isolation, scoped revocation, denied stale save, audit and expiry")
 
 

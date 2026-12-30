@@ -644,6 +644,59 @@ async function occupancy(browser, width) {
   })
 }
 
+// Exercise an account change after /auth/me, before /schools/workspace.
+// Both synthetic accounts have identical permissions in the same school.
+async function sameRoleReturn(page, width, withActor) {
+  const button = name => page.getByRole("button", {name, exact: true})
+  await button("Book room").click()
+  const draft = page.getByRole("dialog").getByLabel("Purpose")
+  await draft.fill("First account draft")
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
+  assert.equal(await draft.isVisible(), false)
+  let switched = false
+  let oldReads = 0
+  let freshReads = 0
+  await page.route(origin + "/api/auth/me", async route => {
+    if (!switched) {
+      oldReads++
+      return route.fallback()
+    }
+    freshReads++
+    await route.fulfill({json: {id: id(98), name: "Second staff fixture", username: "second",
+      email: "second@example.invalid", is_active: true, role: "school_admin", school_id: north.id}})
+  })
+  await page.route(origin + "/api/schools/workspace", async route => {
+    switched = true
+    await route.fulfill({
+      headers: withActor ? {"X-Tutor-User-Id": id(98)} : {},
+      json: {id: id(11), school: north, school_id: north.id, role: "school_admin",
+        is_default: true, is_platform_admin: false, capabilities: []}
+    })
+  })
+  await Promise.all([
+    page.waitForEvent("framenavigated", frame => frame === page.mainFrame()),
+    page.evaluate(() => {
+      function sample() {
+        const leaked = [...document.querySelectorAll("input,textarea")].some(el =>
+          el.value === "First account draft" && el.getClientRects().length &&
+          getComputedStyle(el).visibility === "visible")
+        if (leaked) sessionStorage.setItem("oldDraft", "visible")
+        requestAnimationFrame(sample)
+      }
+      sample()
+      window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}))
+    })
+  ])
+  await button("Rooms and bookings").waitFor()
+  assert.ok(oldReads > 0 && switched && freshReads > 0)
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("oldDraft")), null)
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll("input,textarea")]
+    .some(el => el.value === "First account draft")), false)
+  assert.equal(await button("Save booking").count(), 0)
+  console.log("PASS same-role account switch", width, withActor ? "workspace actor" : "legacy recheck",
+    "old draft remained masked and was removed")
+}
+
 async function booking(browser, width) {
   const day = "2027-01-18"
   const room = {id: id(60), name: "Science lab", capacity: 12, facilities: [], revision: 1}
@@ -701,6 +754,10 @@ async function booking(browser, width) {
     assert.ok(await book.isVisible())
     console.log("PASS booking focus", width, "Escape and successful save returned focus, conflict exposed as status")
     console.log("PASS room booking", width, "weekly conflict feedback, retry, adjacent booking and reload")
+    if (!readerMode) {
+      await sameRoleReturn(page, width, width === 390)
+      assert.deepEqual(attempts, ["08:59", "09:00"])
+    }
   })
 }
 

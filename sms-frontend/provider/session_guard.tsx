@@ -79,13 +79,15 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
       const options = { cache: "no-store", credentials: "include", signal: attempt.signal } as const
       try {
         // Read cookies afresh, without attaching a previous account's in-memory token.
-        const me = await fetch(AUTH_ENDPOINTS.ME, options)
+        async function sameAccount() {
+          const me = await fetch(AUTH_ENDPOINTS.ME, options)
+          if (me.status === 401 || me.status === 403) return false
+          if (!me.ok) throw new Error()
+          return (await me.json()).id === userId
+        }
+        const matches = await sameAccount()
         if (active !== attempt || document.hidden) return
-        if (me.status === 401 || me.status === 403) return resetWorkspace()
-        if (!me.ok) throw new Error()
-        const identity = await me.json()
-        if (active !== attempt || document.hidden) return
-        if (identity.id !== userId) return resetWorkspace()
+        if (!matches) return resetWorkspace()
 
         const response = await fetch("/api/schools/workspace", options)
         if (active !== attempt || document.hidden) return
@@ -95,6 +97,12 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
         if (active !== attempt || document.hidden) return
         // Re-bootstrap Redux and every school-specific component on a scope change.
         if (permissions(current) !== scope) return resetWorkspace()
+        // An account switch can leave school, role and capabilities identical.
+        // Older APIs and proxies without the header need a second identity read.
+        const actor = response.headers.get("X-Tutor-User-Id")
+        const verified = actor === null ? await sameAccount() : actor === userId
+        if (active !== attempt || document.hidden) return
+        if (!verified) return resetWorkspace()
         if (!background) reveal(true)
       } catch {
         // A transient error keeps the draft mounted and concealed, without logging out.

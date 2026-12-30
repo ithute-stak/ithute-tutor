@@ -98,6 +98,7 @@ def my_school_workspaces(
 
 @router.get("/workspace", response_model=SchoolWorkspaceResponse)
 def current_school_workspace(
+    response: Response,
     context: SchoolContext = Depends(get_school_context),
     db: Session = Depends(get_db),
 ):
@@ -105,6 +106,10 @@ def current_school_workspace(
     if school is None:
         raise HTTPException(status_code=404, detail="School not found")
     capabilities = ["*"] if context.is_platform_admin else ROLE_CAPABILITIES.get(context.role, [])
+    # The browser can change accounts between identity and workspace reads.
+    # Bind this response to the actor whose permissions were actually resolved.
+    response.headers["X-Tutor-User-Id"] = str(context.user_id)
+    response.headers["Cache-Control"] = "private, no-store"
     return SchoolWorkspaceResponse(
         school=school,
         role=context.role,

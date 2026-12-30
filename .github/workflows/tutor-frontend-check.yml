@@ -14,6 +14,7 @@ on:
       - "sms_back_end/utils/central_auth.py"
       - "sms_back_end/utils/school_context.py"
       - "sms_back_end/routes/workspace_access.py"
+      - "sms_back_end/routes/school.py"
       - "sms_back_end/routes/academic_core.py"
       - "sms_back_end/routes/auth.py"
       - "sms_back_end/utils/auth/local_school.py"
