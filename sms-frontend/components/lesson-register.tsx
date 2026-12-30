@@ -25,36 +25,28 @@ export function LessonRegister(props:Props){
   </>
 }
 
-function Editor({actor,school,room,day,assignment,dismiss}:Props&{actor:string,dismiss:()=>void}){
-  const query=new URLSearchParams({room,day})
-  if(assignment)query.set("assignment",assignment)
-  const url=path+"?"+query
+// Both editors mount under a key containing actor, school and register scope.
+export function useRegisterRead<T>(school:string,actor:string,url:string){
   const {verifySchoolSession}=useSchoolWorkspace()
-  const [rows,setRows]=useState<Lesson[]|null>()
+  const [rows,setRows]=useState<T>()
   const [revision,reload]=useState(0)
   const [error,fail]=useState("")
-  const [selection,select]=useState("")
-  const [marks,edit]=useState<Record<string,string>>({})
-  const [message,notify]=useState("")
   const [busy,wait]=useState(false)
   const retry=useRef<HTMLButtonElement>(null)
   const feedback=useRef<HTMLParagraphElement>(null)
-  // The order can change while the dialog is open. Never attach edits to
-  // a different period just because it now occupies the same position.
-  const key=(r:Lesson)=>[r.period,r.original,r.assignment].join("/")
-  const item=selection?rows?.find(r=>key(r)===selection):rows?.[0]
-  const changes=item?.rows.filter(r=>!r.on_leave&&marks[r.id]&&marks[r.id]!==r.status)??[]
-
   useEffect(()=>{
     const controller=new AbortController()
     const headers={"X-School-ID":school,"X-Tutor-Expected-Actor":actor,"Cache-Control":"no-cache"}
-    api.get<Lesson[]|null>(url,{headers,signal:controller.signal,skipAuthRefresh:true}).then(res=>{
+    api.get<T>(url,{headers,signal:controller.signal,skipAuthRefresh:true}).then(res=>{
       if(controller.signal.aborted)return
-      if(res.headers["x-tutor-user-id"]!==actor){fail("Could not verify the lesson register.");return}
+      if(res.headers["x-tutor-user-id"]!==actor){fail("Could not verify the register.");return}
       setRows(res.data)
     }).catch(e=>{
       if(controller.signal.aborted)return
-      if(isAxiosError(e)&&[401,403].includes(e.response?.status??0)){window.location.reload();return}
+      if(isAxiosError(e)&&[401,403].includes(e.response?.status??0)){
+        fail("Register access changed. Verify your school session before retrying.")
+        return
+      }
       fail(failure(e))
     })
     return ()=>controller.abort()
@@ -72,6 +64,25 @@ function Editor({actor,school,room,day,assignment,dismiss}:Props&{actor:string,d
     fail("");reload(n=>n+1)
   }
 
+  function refresh(){setRows(undefined);fail("");reload(n=>n+1)}
+  return {rows,revision,error,busy,wait,retry,feedback,retryRead,refresh,verifySchoolSession}
+}
+
+function Editor({actor,school,room,day,assignment,dismiss}:Props&{actor:string,dismiss:()=>void}){
+  const query=new URLSearchParams({room,day})
+  if(assignment)query.set("assignment",assignment)
+  const url=path+"?"+query
+  const {rows,revision,error,busy,wait,retry,feedback,retryRead,refresh,verifySchoolSession}=
+    useRegisterRead<Lesson[]|null>(school,actor,url)
+  const [selection,select]=useState("")
+  const [marks,edit]=useState<Record<string,string>>({})
+  const [message,notify]=useState("")
+  // The order can change while the dialog is open. Never attach edits to
+  // a different period just because it now occupies the same position.
+  const key=(r:Lesson)=>[r.period,r.original,r.assignment].join("/")
+  const item=selection?rows?.find(r=>key(r)===selection):rows?.[0]
+  const changes=item?.rows.filter(r=>!r.on_leave&&marks[r.id]&&marks[r.id]!==r.status)??[]
+
   async function save(source:HTMLButtonElement){
     if(!item||busy||!changes.length||!(await verifySchoolSession(source))||document.hidden||!source.isConnected)return
     wait(true);notify("")
@@ -86,7 +97,7 @@ function Editor({actor,school,room,day,assignment,dismiss}:Props&{actor:string,d
       if(status===401||status===403){window.location.reload();return}
       if(status&&status!==408&&status!==409&&status<500){notify(failure(e));return}
       // The server may already have committed. Only reload, never resubmit.
-      select(key(item));edit({});setRows(undefined);reload(n=>n+1)
+      select(key(item));edit({});refresh()
     }finally{wait(false)}
   }
   return <FormDialog title="Lesson attendance" busy={busy} feedback={message} onDismiss={dismiss}>
