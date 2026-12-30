@@ -27,6 +27,12 @@ async function exercise(browser, name, width, other) {
   const page = await context.newPage()
   page.setDefaultTimeout(12000)
   page.on("pageerror", e => errors.push(e.message))
+  page.on("response", response => {
+    const path = new URL(response.url()).pathname
+    if (response.status() >= 500 || (path.startsWith("/api/schools/") && !response.ok())) {
+      errors.push(path + " returned " + response.status())
+    }
+  })
   await context.routeWebSocket("**/*", socket => socket.close())
   await context.route("**/*", async route => {
     const req = route.request()
@@ -63,6 +69,8 @@ async function exercise(browser, name, width, other) {
     const sid = workspace.school.id
     assert.equal(workspace.role, "school_admin")
     assert.equal(workspace.school.name, "Fixture " + name)
+    const schools = await request(page, "schools/", 200)
+    assert.deepEqual(schools.map(s => s.id), [sid])
     const calendar = "rooms?day=" + day
     const empty = await request(page, calendar, 200, sid)
     assert.deepEqual(empty.rooms, [])
@@ -117,6 +125,24 @@ async function exercise(browser, name, width, other) {
     const saved = await request(page, calendar, 200, sid)
     assert.deepEqual(saved.bookings.map(b => [b.purpose, b.room, b.size, b.revision]),
       [[seed.purpose, room.id, 10, 1], ["Lab practical", room.id, 12, 1]])
+    // Two simultaneous submissions share the same session and free time slot.
+    // Either can win. The other must see a conflict and leave no extra row.
+    const attempts = await page.evaluate(async seed => {
+      return Promise.all(["Race A", "Race B"].map(async purpose => {
+        const response = await fetch("/api/rooms/booking", {
+          method: "PUT", headers: {"content-type": "application/json", "X-School-ID": seed.school_id},
+          body: JSON.stringify({...seed, purpose, starts: "10:00", ends: "11:00"})
+        })
+        return {purpose, status: response.status, data: await response.json()}
+      }))
+    }, seed)
+    assert.deepEqual(attempts.map(a => a.status).sort(), [200, 409])
+    const winner = attempts.find(a => a.status === 200)
+    const after = await request(page, calendar, 200, sid)
+    assert.equal(after.bookings.length, 3)
+    assert.equal(after.bookings[2].id, winner.data.id)
+    assert.equal(after.bookings[2].purpose, winner.purpose)
+    console.log("PASS concurrent requests", width, name, "one 200, one 409, one saved reservation")
     await request(page, "auth/logout", 200, null, {}, "POST")
     await request(page, calendar, 401, sid)
     assert.deepEqual(errors, [])

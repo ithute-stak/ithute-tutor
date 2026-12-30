@@ -75,9 +75,10 @@ jobs:
           export BROWSER_PASSWORD="$(openssl rand -hex 20)"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
             -addext subjectAltName=IP:127.0.0.1 -keyout "$RUNNER_TEMP/room.key" -out "$RUNNER_TEMP/room.crt"
+          runtime=postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/tutor_browser_test
           (
             cd ../sms_back_end
-            export DATABASE_URL=postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/tutor_browser_test
+            export DATABASE_URL="$runtime"
             export TUTOR_FRONTEND_URL=https://127.0.0.1:3218
             PYTHONPATH=. exec python tests/browser_rooms.py
           ) &
@@ -88,3 +89,5 @@ jobs:
           curl -fsS --cacert "$RUNNER_TEMP/room.crt" --retry 15 --retry-connrefused --retry-delay 1 --max-time 4 https://127.0.0.1:3218/ready
           curl -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 4 http://127.0.0.1:3217/apply >/dev/null
           timeout 100 node tests/rooms-api.cjs
+          cd ../sms_back_end
+          DATABASE_URL="$runtime" PYTHONPATH=. timeout 20 python tests/browser_rooms.py --verify
