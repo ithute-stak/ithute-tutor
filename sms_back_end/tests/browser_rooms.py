@@ -34,7 +34,7 @@ def seed_timetable(db, sid, name, room, term):
 
     uid = uuid4()
     db.add(User(id=uid, username=f"science-{name}", school_id=sid, role="teacher",
-                channel="local_school", email=f"{uid}@example.org"))
+                channel="local_school", email=f"science-{name}@example.org"))
     db.flush()
     db.add(SchoolMembership(school_id=sid, user_id=uid, role="teacher"))
     db.flush()
@@ -56,6 +56,7 @@ def seed_timetable(db, sid, name, room, term):
                           start_time=time(11), end_time=time(12), room="SCIENCE   LAB"))
     db.add(Assessment(**course, title="Science practical", max_score=50, assessment_date=day))
     db.flush()
+    return uid
 
 
 def seed_register(name):
@@ -100,8 +101,13 @@ def seed_register(name):
         db.flush()
         db.add(SchoolClass(school_id=sid, class_id=room.id, capacity=25))
         db.flush()
-        seed_timetable(db, sid, name, room, term)
+        teacher_id = seed_timetable(db, sid, name, room, term)
         if name == "north":
+            teacher_invite = token_urlsafe(32)
+            db.execute(text("""INSERT INTO tutor_local_accounts
+                (user_id,email,invite_digest,invite_expires)
+                VALUES (:uid,'science-north@example.org',:digest,now()+interval '1 hour')"""),
+                dict(uid=teacher_id,digest=digest(teacher_invite)))
             # An independent administrator can change access without demoting the last admin.
             reviewer = uuid4()
             db.add(User(id=reviewer, username="north-reviewer", school_id=sid, role="school_admin",
@@ -142,6 +148,8 @@ def seed_register(name):
     if name == "north":
         with SessionLocal() as db:
             activate(db, "north-reviewer@example.org", reviewer_invite, os.environ["BROWSER_PASSWORD"])
+        with SessionLocal() as db:
+            activate(db, "science-north@example.org", teacher_invite, os.environ["BROWSER_PASSWORD"])
 
 
 def check_boarding(db, actor, sid, reviewer):
@@ -306,9 +314,15 @@ def check_records():
             corrections = db.execute(text("""SELECT actor_id, subject_id, details FROM tutor_access_log
                 WHERE school_id=:sid AND action='attendance.correction' ORDER BY created_at, id"""),
                 dict(sid=sid)).all()
+            expected = [(actor, learner, "2025-02-03", "absent", "present"),
+                        (actor, learner, "2025-02-03", "present", "absent")]
+            if name == "north":
+                teacher = db.execute(text("""SELECT user_id FROM tutor_local_accounts
+                    WHERE email='science-north@example.org' AND session_digest IS NULL AND expires_at IS NULL""")).scalar_one()
+                expected.extend([(teacher, learner, "2025-02-03", "absent", "late"),
+                                 (reviewer, learner, "2025-02-03", "late", "absent")])
             assert [(c.actor_id, c.subject_id, c.details["day"], c.details["previous"], c.details["status"])
-                    for c in corrections] == [(actor, learner, "2025-02-03", "absent", "present"),
-                                              (actor, learner, "2025-02-03", "present", "absent")]
+                    for c in corrections] == expected
             lesson = db.execute(text("""SELECT actor,student,day,status,revision,period FROM lesson_attendance
                 WHERE school_id=:sid"""), dict(sid=sid)).one()
             assert (lesson.actor, lesson.student, str(lesson.day), lesson.status, lesson.revision) == (
@@ -317,7 +331,7 @@ def check_records():
                 WHERE school_id=:sid AND action='attendance.lesson'"""), dict(sid=sid)).one()
             assert event.actor_id == actor and event.details == dict(
                 day=str(lesson.day), period=str(lesson.period), changes={str(learner): [None, "late"]})
-            print("PASS correction audit", name, "two daily changes restored, one distinct lesson event, correct actors")
+            print("PASS correction audit", name, len(expected), "daily changes restored, one distinct lesson event, correct actors")
             actions = db.execute(text("""SELECT action, actor_id, subject_id, details FROM tutor_access_log
                 WHERE school_id=:sid AND action LIKE 'admissions.%'"""), {"sid": sid}).all()
             assert all(row.actor_id == actor for row in actions)

@@ -30,7 +30,7 @@ Use a hardware keyboard and then VoiceOver on iPhone and TalkBack on Android. Re
 | Workflow | Actions and observations |
 | --- | --- |
 | Rooms | Open and close the dialog, trigger invalid time and an overlap, then correct to an adjacent interval. Hear the problem, reach the field and confirm a single booking. |
-| Attendance | Open the absence list, toggle the filter, inspect monthly detail and repeat after a failed session check. Confirm filter state, row labels and focus on return. |
+| Attendance | Open the absence list, toggle the filter, inspect monthly detail and repeat after a failed session check. Confirm filter state, row labels and focus on return. In a teacher correction window, check that the status control and Correct button announce the learner. Interrupt a save reply and its first recovery read. Verify focus on Check register, one save, the correct mark and one matching audit entry. Repeat with a lesson mark and verify unchanged daily totals. Withdraw permission in a separate administrator session while the teacher is editing. Check that the stale change is refused and the saved mark remains visible. |
 | Admissions | Review missing evidence and eligibility feedback. Resolve it with synthetic inputs, then verify the decision is announced and stale approval cannot apply twice. Interrupt a placement reply and its first status read. Check keyboard focus on Reload application, the announced result, the class and start date, and exactly one saved seat. Check stale invitation feedback in a second tab without copying or sharing the setup link. |
 | Hostel | Navigate occupancy by room, attempt a conflicting allocation, then check out a test stay. Verify feedback, refreshed counts and return focus. |
 

@@ -156,6 +156,7 @@ async function attendance(browser, page, name, width, sid, other) {
   assert.deepEqual(await openQueue(), [])
   await dialog.getByText("No requests yet.").waitFor()
   await close()
+  let learnerLoginAt
   const learner = await browser.newContext({ignoreHTTPSErrors: true, serviceWorkers: "block"})
   try {
     await learner.route("**/*", route => new URL(route.request().url()).origin === origin
@@ -164,6 +165,7 @@ async function attendance(browser, page, name, width, sid, other) {
     await child.goto(origin + "/ready")
     await request(child, "auth/school/login", 200, null,
       {email: "learner-" + name + "@example.org", password: process.env.BROWSER_PASSWORD}, "POST")
+    learnerLoginAt = performance.now()
     const me = await request(child, "auth/me", 200)
     await request(child, path, 403, sid)
     await request(child, "operations/boarding", 403, sid)
@@ -255,7 +257,7 @@ async function attendance(browser, page, name, width, sid, other) {
   const changes = await correctionChecks(page, name, sid, actor, room, initial, date, other)
   assert.deepEqual(await report(), totals)
   await close()
-  return {path, sid, ...changes}
+  return {path, sid, learnerLoginAt, ...changes}
 }
 
 async function correctionChecks(page, name, sid, actor, room, initial, date, other) {
@@ -1678,6 +1680,69 @@ async function changedAccount(page, tab, oldSchool, history, checkReservation) {
   console.log("PASS changed account", "south admin register discarded, north learner denied boarding access")
 }
 
+async function teacherWindow(admin, north, reviewer) {
+  // Keep the per-IP limit intact for this seventh sign-in as well.
+  const {learnerLoginAt,sid,correct,correction,roll} = north.reportScope
+  const remaining = 61000 - (performance.now() - learnerLoginAt)
+  if (remaining > 0) await admin.waitForTimeout(remaining)
+  const ctx = await admin.context().browser().newContext({ignoreHTTPSErrors:true,serviceWorkers:"block",
+    viewport:{width:390,height:820},timezoneId:"Africa/Maseru"})
+  const errors = []
+  try {
+    await isolateRoutes(ctx,errors)
+    const tab = await ctx.newPage()
+    tab.on("pageerror", e=>errors.push(e.message))
+    tab.setDefaultTimeout(12000)
+    await tab.goto(origin + "/ready")
+    await request(tab,"auth/school/login",200,null,
+      {email:"science-north@example.org",password:process.env.BROWSER_PASSWORD},"POST")
+    const actor = (await request(tab,"auth/me",200)).id
+    assert.equal((await request(tab,"schools/workspace",200)).role,"teacher")
+    const rules = await request(admin,"learner-leave/rules",200,sid)
+    const {day} = correction
+    const window = {day,room:roll.room,scope:"daily",teachers:true,reason:"Synthetic teacher window",
+      through:new Date(Date.now()+86400000).toISOString().slice(0,10)}
+    const configure = data => request(admin,"learner-leave/rules",200,sid,data,"PUT")
+    const enabled = await configure({...rules,locked_through:day,exceptions:[window]})
+    await tab.goto(origin + "/dashboard?teach=attendance")
+    await tab.getByLabel("School date").fill(day)
+    await tab.getByRole("button",{name:"Record attendance",exact:true}).click()
+    const dialog = tab.getByRole("dialog")
+    const mark = dialog.getByRole("combobox",{name:"Daily correction for Avery north"})
+    const button = dialog.getByRole("button",{name:"Correct attendance for Avery north"})
+    const url = origin + "/api/" + correct
+    const seen = []
+    tab.on("request",req=>{if(req.url()===url)seen.push([req.method(),req.headers()["x-tutor-expected-actor"]])})
+    await mark.selectOption("late")
+    await tab.route(url,async route=>{
+      const res = await route.fetch({timeout:6500,maxRetries:0,maxRedirects:0})
+      assert.equal(res.status(),200)
+      await route.abort("failed")
+    },{times:1})
+    await button.click()
+    const message = dialog.getByText("Review the current register before making another change.")
+    await message.waitFor()
+    await tab.waitForFunction(el=>document.activeElement===el,await message.elementHandle(),{timeout:3500})
+    assert.equal(await mark.inputValue(),"late")
+    assert.deepEqual(seen,[["POST",actor]])
+    await mark.selectOption("present")
+    const revoked = await configure({...enabled,exceptions:[{...window,teachers:false}]})
+    const [denied] = await Promise.all([tab.waitForResponse(r=>r.url()===url),button.click()])
+    assert.equal(denied.status(),409)
+    assert.match((await denied.json()).detail,/daily exception/)
+    await dialog.locator("div.border-t").filter({hasText:"Avery north"}).getByText("late",{exact:true}).waitFor()
+    assert.equal(await button.count(),0)
+    assert.deepEqual(seen,[["POST",actor],["POST",actor]])
+    await request(admin,correct,200,sid,{...correction,previous:"late",status:"absent"},"POST",reviewer)
+    await configure({...rules,revision:revoked.revision})
+    await request(tab,"auth/logout",200,null,{},"POST")
+    assert.deepEqual(errors,[])
+    console.log("PASS authenticated teacher correction, lost reply, revoked exception rejected, administrator restored original")
+  } finally {
+    await ctx.close()
+  }
+}
+
 async function changedAdministrator(page, history, firstLogin, north) {
   // This is the sixth sign-in from loopback. Wait for the first login to
   // leave the five-per-minute window without changing the application's limit.
@@ -1710,6 +1775,7 @@ async function changedAdministrator(page, history, firstLogin, north) {
     console.log("PASS same-school booking actor", "second administrator denied stale read and write, unchanged calendar")
     await verifyOtherAppearance(page, current)
     await verifyChangedAccountHistory(history, current, true)
+    await teacherWindow(page, north, actor)
   } finally {
     await request(page, "auth/logout", 200, null, {}, "POST")
   }
