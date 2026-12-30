@@ -5,6 +5,9 @@ on:
     paths:
       - "sms-frontend/**"
       - ".github/workflows/tutor-frontend-check.yml"
+      - "sms_back_end/tests/browser_rooms.py"
+      - "sms_back_end/routes/rooms.py"
+      - "sms_back_end/routes/schedule.py"
 
 permissions:
   contents: read
@@ -13,6 +16,17 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: browser_ci_only
+          POSTGRES_DB: tutor_browser_test
+        ports:
+          - "127.0.0.1:55432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tutor_browser_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     defaults:
       run:
         working-directory: sms-frontend
@@ -33,6 +47,17 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
       - name: Build Tutor
         run: pnpm build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare disposable Tutor database
+        working-directory: sms_back_end
+        timeout-minutes: 4
+        run: |
+          python -m pip install -r requirements.txt
+          export DATABASE_URL=postgresql://postgres:browser_ci_only@127.0.0.1:55432/tutor_browser_test
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE browser_runtime LOGIN PASSWORD 'runtime_ci_only' NOSUPERUSER NOBYPASSRLS"
+          TUTOR_RUNTIME_ROLE=browser_runtime ./docker-entrypoint.sh true
       - name: Check applicant and school workflows in Chrome
         timeout-minutes: 4
         run: |
@@ -43,3 +68,23 @@ jobs:
           trap 'kill "$web" 2>/dev/null || true' EXIT
           curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:3217/apply >/dev/null
           timeout 150 node tests/tutor-browser.cjs
+      - name: Exercise authenticated bookings through FastAPI and PostgreSQL
+        timeout-minutes: 3
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          export BROWSER_PASSWORD="$(openssl rand -hex 20)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+            -addext subjectAltName=IP:127.0.0.1 -keyout "$RUNNER_TEMP/room.key" -out "$RUNNER_TEMP/room.crt"
+          (
+            cd ../sms_back_end
+            export DATABASE_URL=postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/tutor_browser_test
+            export TUTOR_FRONTEND_URL=https://127.0.0.1:3218
+            PYTHONPATH=. exec python tests/browser_rooms.py
+          ) &
+          api=$!
+          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
+          web=$!
+          trap 'kill "$web" "$api" 2>/dev/null || true' EXIT
+          curl -fsS --cacert "$RUNNER_TEMP/room.crt" --retry 15 --retry-connrefused --retry-delay 1 --max-time 4 https://127.0.0.1:3218/ready
+          curl -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 4 http://127.0.0.1:3217/apply >/dev/null
+          timeout 100 node tests/rooms-api.cjs
