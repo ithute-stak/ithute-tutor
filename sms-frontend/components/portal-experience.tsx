@@ -3,6 +3,7 @@
 import {createContext,useContext,useEffect,useState,type ReactNode} from "react"
 import {Bell,CheckCheck,ChevronLeft,ChevronRight,House,Menu,Monitor,Moon,RefreshCw,Sun} from "lucide-react"
 import {useTheme} from "next-themes"
+import {isAxiosError} from "axios"
 import {usePathname} from "next/navigation"
 import Link from "next/link"
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
@@ -149,7 +150,13 @@ export function Toolbar({school}:{school:string}){
     try{
       await api.put(path+"/theme",{school_id:school,revision:view.revision,theme},config(school))
       fail("");refresh()
-    }catch(e){fail(failure(e))}finally{start(false)}
+    }catch(e){
+      // A school can revoke personal overrides while this menu is open.
+      // Refresh the policy once without replaying the rejected preference.
+      const status=isAxiosError(e)?e.response?.status:undefined
+      if(status===403||status===409)refresh()
+      fail(failure(e))
+    }finally{start(false)}
   }
   return <>
     {enabled&&<Button variant="ghost" size="icon" aria-label="Notifications" className="relative" onClick={open}>
@@ -164,7 +171,17 @@ export function Toolbar({school}:{school:string}){
           {key==="dark"?<Moon/>:key==="light"?<Sun/>:<Monitor/>}{label} {view.override===key&&"✓"}</DropdownMenuItem>)}
       </DropdownMenuContent>
     </DropdownMenu>}
-    {error&&<button role="alert" className="absolute right-4 top-full rounded-lg border bg-card p-3" onClick={()=>fail("")}>{error}</button>}
+    {error&&<div className="absolute right-4 top-full max-w-[calc(100vw-2rem)] rounded-lg border bg-card p-3 shadow-md">
+      <p role="alert">{error}</p>
+      <Button type="button" variant="outline" className="mt-2" onClick={event=>{
+        const toolbar=event.currentTarget.closest("header")
+        fail("")
+        // The policy may have removed the appearance trigger.
+        const target=toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Appearance"]:enabled')
+          ?? toolbar?.querySelector<HTMLButtonElement>("button:enabled")
+        target?.focus()
+      }}>Dismiss</Button>
+    </div>}
   </>
 }
 

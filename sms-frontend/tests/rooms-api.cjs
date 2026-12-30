@@ -759,6 +759,22 @@ async function verifyChangedAccountHistory({tab, draft}, current, interrupt = fa
   await tab.close()
 }
 
+async function verifyOtherAppearance(page, current) {
+  const url = origin + "/api/workspace/dashboard?summary=false"
+  const pass = route => route.continue()
+  await page.route(url, pass)
+  try {
+    const view = await request(page, "workspace/dashboard?summary=false", 200, current.school.id)
+    assert.equal(view.audience, current.role === "student" ? "student" : "admin")
+    assert.equal(view.theme, "light")
+    assert.equal(view.personal_theme, true)
+    assert.equal(view.override, null)
+    console.log("PASS private appearance", current.role, "no preference inherited from first admin")
+  } finally {
+    await page.unroute(url, pass)
+  }
+}
+
 async function changedAccount(page, tab, oldSchool, history) {
   // A fifth synthetic sign-in uses an existing learner from the other school.
   await request(page, "auth/school/login", 200, null,
@@ -779,6 +795,7 @@ async function changedAccount(page, tab, oldSchool, history) {
   assert.equal(await tab.getByText("Stay register", {exact: true}).count(), 0)
   assert.ok(!(await tab.locator("body").innerText()).includes("Drew south"))
   await request(tab, "operations/boarding", 403, current.school.id)
+  await verifyOtherAppearance(page, current)
   await verifyChangedAccountHistory(history, current)
   await request(page, "auth/logout", 200, null, {}, "POST")
   await tab.close()
@@ -797,6 +814,7 @@ async function changedAdministrator(page, history, firstLogin) {
     assert.equal(current.school.name, "Fixture north")
     assert.equal(current.role, "school_admin")
     assert.notEqual(current.school.id, history.draft.school_id)
+    await verifyOtherAppearance(page, current)
     await verifyChangedAccountHistory(history, current, true)
   } finally {
     await request(page, "auth/logout", 200, null, {}, "POST")
@@ -1093,9 +1111,22 @@ async function appearance(context, name, sid, other, errors) {
     const reset = tab.getByRole("menuitem", {name: /^School default/})
     await reset.waitFor()
     const disabled = await configure(enabled, false)
-    const [stale] = await Promise.all([tab.waitForResponse(r => r.url() === api + "/theme"), reset.press("Enter")])
+    const attempts = []
+    const count = req => { if (req.url() === api + "/theme") attempts.push(req.method()) }
+    tab.on("request", count)
+    const [stale, updated] = await Promise.all([
+      tab.waitForResponse(r => r.url() === api + "/theme"), read(), reset.press("Enter")
+    ])
     assert.equal(stale.status(), 409)
-    await tab.getByRole("alert").filter({hasText: /Dashboard settings changed/}).waitFor()
+    const message = tab.getByRole("alert").filter({hasText: /Dashboard settings changed/})
+    await message.waitFor()
+    await verify(updated, null, false)
+    await tab.getByRole("button", {name: "Dismiss", exact: true}).press("Enter")
+    await message.waitFor({state: "hidden"})
+    assert.ok(await tab.evaluate(() => document.activeElement?.matches("header button:enabled")))
+    assert.deepEqual(attempts, ["PUT"])
+    tab.off("request", count)
+    console.log("PASS rejected appearance", name, "policy refreshed without a reload or duplicate save")
     await reload(null, false)
     await request(tab, path + "/theme", 403, sid,
       {school_id: sid, revision: disabled.revision, theme: null}, "PUT")
