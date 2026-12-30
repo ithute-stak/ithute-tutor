@@ -104,6 +104,7 @@ async function attendance(browser, page, name, width, sid, other) {
       {email: "learner-" + name + "@example.org", password: process.env.BROWSER_PASSWORD}, "POST")
     const me = await request(child, "auth/me", 200)
     await request(child, path, 403, sid)
+    await request(child, "operations/boarding", 403, sid)
     await request(child, "learner-leave/review", 403, sid)
     await request(child, "learner-leave/request", 200, sid, {
       school_id: sid, student: me.id, category: "Trip", reason: "Private note", starts: date, ends: date
@@ -278,6 +279,109 @@ async function admissions(page, name, width, sid, other) {
   return {sid, files, decision}
 }
 
+async function boarding(page, name, width, sid, other) {
+  const path = "operations/boarding"
+  const read = () => request(page, path, 200, sid)
+  const button = label => page.getByRole("button", {name: label, exact: true})
+  const initial = await read()
+  assert.equal(initial.policy.enabled, false)
+  assert.equal(initial.rooms, undefined)
+  const room = {school_id: sid, campus: "Hill", hostel: "West", room: "Suite", beds: ["A", "B", "C"], holds: ["C"]}
+  const saveRoom = (data, status = 200) => request(page, path + "/rooms", status, sid, data, "PUT")
+  await saveRoom(room, 403)
+  if (other) await request(page, path, 403, other.sid)
+  await page.goto(origin + "/dashboard/operations")
+  await button("Hostels and rent").click()
+  await page.getByText("Boarding is disabled for this school.").waitFor()
+  await page.getByLabel("Enable boarding for this school").check()
+  await page.getByLabel(/Default term rent/).fill("225")
+  assert.equal(await page.getByLabel("Rent billing").inputValue(), "estimate")
+  async function submit(label, endpoint, method = "POST") {
+    const [res] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + "/api/" + path + endpoint && r.request().method() === method),
+      button(label).click()
+    ])
+    assert.equal(res.request().headers()["x-school-id"], sid)
+    assert.equal(res.status(), 200, label)
+    return res.json()
+  }
+  const policy = await submit("Save settings", "/policy", "PUT")
+  assert.equal(policy.billing, "estimate")
+  assert.equal(policy.enabled, true)
+  await page.getByText("No rooms available to this account.").waitFor()
+  const suite = await saveRoom(room)
+  await saveRoom({...room, hostel: "East", beds: ["D"], holds: []})
+  await saveRoom({...room, campus: "Valley", room: "Annex", beds: ["E"], holds: []})
+  await button("Refresh").click()
+  await page.getByText("Reserve a bed", {exact: true}).waitFor()
+  const data = await read()
+  assert.equal(data.stays.length, 0)
+  const term = data.terms.find(t => t.name === "Boarding term")
+  const student = first => data.students.find(s => s.name === first + " " + name && s.year === term.year)
+  const drew = student("Drew"), ellis = student("Ellis")
+  const form = page.locator("form").filter({has: button("Reserve bed")})
+  await form.getByLabel("Term").selectOption(term.id)
+  await form.getByLabel("Learner").selectOption(drew.id)
+  await form.getByLabel("Room").selectOption(suite.id)
+  assert.deepEqual(await form.locator('select[name="bed"] option').allTextContents(), ["Choose bed", "A", "B"])
+  await form.getByLabel("Bed").selectOption("A")
+  const departure = new Date(Date.parse(data.today) + 2 * 86400000).toISOString().slice(0, 10)
+  await form.getByLabel("Departure").fill(departure)
+  const stay = await submit("Reserve bed", "/stays")
+  assert.equal(stay.estimate, "225.00")
+  await page.getByText(drew.name + " · Reserved").waitFor()
+  const booking = {school_id: sid, room: suite.id, bed: "A", student: ellis.id, term: term.id,
+    arrival: data.today, departure, room_revision: suite.revision, policy_revision: policy.revision,
+    currency: data.currency}
+  const reserve = (changes, status) => request(page, path + "/stays", status, sid, {...booking, ...changes}, "POST")
+  await reserve({}, 409)
+  await reserve({bed: "B", student: drew.id}, 409)
+  await reserve({bed: "C"}, 409)
+  await saveRoom({...suite, holds: ["A", "C"]}, 409)
+  if (other) {
+    await reserve({school_id: other.sid}, 403)
+    await reserve({room: other.room}, 404)
+    await reserve({student: other.student, bed: "B"}, 422)
+    await request(page, path + "/stays/" + other.id, 404, sid, {school_id: sid, action: "check_in"}, "POST")
+  }
+  const reserved = await read()
+  assert.deepEqual(reserved.stays.map(s => s.id), [stay.id])
+  assert.equal(reserved.summary.reserved, 1)
+  await submit("Check in", "/stays/" + stay.id)
+  await page.getByText(drew.name + " · Checked in").waitFor()
+  const report = page.locator("details").filter({hasText: "Occupancy by room"})
+  await report.locator("summary").click()
+  await report.getByText("1 of 5 beds occupied · 20.00%").waitFor()
+  await report.getByRole("combobox", {name: /^Campus/}).selectOption({label: "Hill"})
+  await report.getByText("1 of 4 beds occupied · 25.00%").waitFor()
+  await report.getByRole("combobox", {name: /^Hostel/}).selectOption({label: "West"})
+  await report.getByText("1 of 3 beds occupied · 33.33%").waitFor()
+  const [file] = await Promise.all([
+    page.waitForEvent("download"), button("Export filtered CSV without names").click()
+  ])
+  assert.equal(file.suggestedFilename(), "room-occupancy-" + data.today + ".csv")
+  const csv = await require("node:stream/consumers").text(await file.createReadStream())
+  assert.deepEqual(csv.split(/\r?\n/), [
+    '"Date","Campus","Hostel","Room","Beds","Occupied","Reserved only","Available","Maintenance","Handovers","Occupancy (%)"',
+    '"' + data.today + '","Hill","West","Suite","3","1","0","1","1","0","33.33"'
+  ])
+  page.once("dialog", d => d.accept())
+  await submit("Check out", "/stays/" + stay.id)
+  await page.getByText(drew.name + " · Checked out").waitFor()
+  await report.getByText("0 of 3 beds occupied · 0.00%").waitFor()
+  const reused = await reserve({}, 200)
+  await button("Refresh").click()
+  await page.getByText(ellis.name + " · Reserved").waitFor()
+  page.once("dialog", d => d.accept())
+  await submit("Cancel reservation", "/stays/" + reused.id)
+  await page.getByText(ellis.name + " · Cancelled").waitFor()
+  const final = await read()
+  assert.deepEqual(final.stays.map(s => s.status).sort(), ["cancelled", "departed"])
+  assert.deepEqual(final.summary, {capacity: 4, held: 1, available: 4, occupied: 0, reserved: 0, conflicts: 0})
+  console.log("PASS authenticated boarding", width, name, "opt-in, conflicts, maintenance, filtered CSV, checkout and reuse")
+  return {sid, id: stay.id, room: suite.id, student: drew.id}
+}
+
 async function exercise(browser, name, width, other) {
   // The CI certificate is valid only for this short-lived loopback server.
   const context = await browser.newContext({
@@ -300,7 +404,7 @@ async function exercise(browser, name, width, other) {
     const url = new URL(req.url())
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
-    if (path === "/ready" || /^\/api\/(auth|schools|admissions|rooms|workspace\/register|learner-leave)(\/|$)/.test(path)) return route.continue()
+    if (path === "/ready" || /^\/api\/(auth|schools|admissions|rooms|workspace\/register|learner-leave|operations\/boarding)(\/|$)/.test(path)) return route.continue()
     if (req.method() !== "GET") {
       errors.push("Unexpected write " + path)
       return route.abort()
@@ -406,12 +510,13 @@ async function exercise(browser, name, width, other) {
     console.log("PASS concurrent requests", width, name, "one 200, one 409, one saved reservation")
     const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
     const application = await admissions(page, name, width, sid, other?.application)
+    const stay = await boarding(page, name, width, sid, other?.stay)
     await request(page, "auth/logout", 200, null, {}, "POST")
     await request(page, calendar, 401, sid)
     assert.deepEqual(errors, [])
     console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and logout")
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")
-    return {seed, reportScope, application}
+    return {seed, reportScope, application, stay}
   } catch (e) {
     console.error({name, errors, screen: (await page.locator("body").innerText()).slice(0, 500)})
     throw e

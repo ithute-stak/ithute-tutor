@@ -22,7 +22,7 @@ def admin_scope(db, name):
 
 
 def seed_register(name):
-    from datetime import date
+    from datetime import date, timedelta
     from secrets import token_urlsafe
     from uuid import uuid4
     from sqlalchemy import text
@@ -39,7 +39,13 @@ def seed_register(name):
         _, sid = admin_scope(db, name)
         from utils.school_date import school_today
         db.get(School, sid).is_registered = True
-        next_year = school_today(db, sid).year + 1
+        today = school_today(db, sid)
+        stay_dates = dict(start_date=today, end_date=today + timedelta(days=14))
+        boarding_year = AcademicYear(school_id=sid, name="Boarding fixture", **stay_dates)
+        db.add(boarding_year)
+        db.flush()
+        db.add(AcademicTerm(school_id=sid, academic_year_id=boarding_year.id, name="Boarding term", **stay_dates))
+        next_year = boarding_year.end_date.year + 1
         intake = AcademicYear(school_id=sid, name="Admissions fixture",
                               start_date=date(next_year, 1, 1), end_date=date(next_year, 12, 31))
         db.add(intake)
@@ -55,7 +61,11 @@ def seed_register(name):
         db.add_all([room, AcademicTerm(school_id=sid, academic_year_id=year.id, name="First", **dates)])
         db.flush()
         db.add(SchoolClass(school_id=sid, class_id=room.id, capacity=25))
-        for first in ("Avery", "Blake", "Casey"):
+        for first in ("Avery", "Blake", "Casey", "Drew", "Ellis"):
+            # Boarders belong to the current term, outside the historical register.
+            boarder = first in ("Drew", "Ellis")
+            class_id = None if boarder else room.id
+            enrolled = boarding_year if boarder else year
             uid = uuid4()
             db.add(User(id=uid, username=f"{first}-{name}", school_id=sid, role="student",
                         channel="local_school", email=f"{uid}@example.org"))
@@ -64,10 +74,10 @@ def seed_register(name):
             db.flush()
             db.add(Person(id=uid, first_name=first, last_name=name, gender="female",
                           date_of_birth=date(2014, 1, 1), nationality="Mosotho"))
-            db.add(Student(id=uid, class_id=room.id, admission_number=f"{name}-{first}"))
+            db.add(Student(id=uid, class_id=class_id, admission_number=f"{name}-{first}"))
             db.flush()
-            db.add(StudentEnrollment(school_id=sid, student_id=uid, class_id=room.id,
-                                     academic_year_id=year.id, start_date=year.start_date))
+            db.add(StudentEnrollment(school_id=sid, student_id=uid, class_id=class_id,
+                                     academic_year_id=enrolled.id, start_date=enrolled.start_date))
             if first == "Blake":
                 db.execute(text("""INSERT INTO tutor_local_accounts
                     (user_id,email,invite_digest,invite_expires)
@@ -76,6 +86,33 @@ def seed_register(name):
         db.commit()
     with SessionLocal() as db:
         activate(db, address, invite, os.environ["BROWSER_PASSWORD"])
+
+
+def check_boarding(db, actor, sid):
+    from sqlalchemy import text
+    from database.multi_tenant_school_management.models import FeeInvoice, FeePayment
+
+    stays = db.execute(text("""SELECT id, student, room, bed, status, arrival, checked_in, checked_out
+        FROM boarding_stays WHERE school_id=:sid"""), {"sid": sid}).all()
+    assert len(stays) == 2
+    [first] = [r for r in stays if r.status == "departed"]
+    [second] = [r for r in stays if r.status == "cancelled"]
+    assert first.arrival == first.checked_in == first.checked_out == second.arrival
+    assert first.student != second.student and first.room == second.room and first.bed == second.bed == "A"
+    assert second.checked_in is None and second.checked_out is None
+    assert not db.scalar(text("SELECT count(*) FROM boarding_nights WHERE school_id=:sid"), {"sid": sid})
+    events = db.execute(text("""SELECT actor_id, action, details->>'id' AS target FROM tutor_access_log
+        WHERE school_id=:sid AND action LIKE 'boarding.%'"""), {"sid": sid}).all()
+    assert all(row.actor_id == actor for row in events)
+    assert sorted(row.action for row in events) == [
+        "boarding.cancel", "boarding.check_in", "boarding.check_out", "boarding.policy",
+        "boarding.reserve", "boarding.reserve", "boarding.room", "boarding.room", "boarding.room",
+    ]
+    for stay, expected in [(first, ["boarding.check_in", "boarding.check_out", "boarding.reserve"]),
+                           (second, ["boarding.cancel", "boarding.reserve"])]:
+        assert sorted(row.action for row in events if row.target == str(stay.id)) == expected
+    for model in (FeeInvoice, FeePayment):
+        assert db.query(model).filter_by(school_id=sid).count() == 0
 
 
 def check_records():
@@ -128,6 +165,9 @@ def check_records():
             assert replacement["replacement"] in ids and replacement["id"] not in ids
             print("PASS admissions audit", name, "replacement chain, reviewer, one eligibility and one decision event")
 
+            check_boarding(db, actor, sid)
+            print("PASS boarding audit", name, "two stays retained, nine events, no remaining nights, invoices or payments")
+
 
 def main():
     url = make_url(os.environ["DATABASE_URL"])
@@ -138,7 +178,7 @@ def main():
 
     from database.session import SessionLocal, engine
     from database.multi_tenant_school_management.schemas.school import SchoolCreate
-    from routes import admissions, auth, learner_leave, register, rooms, school, school_intake
+    from routes import admissions, auth, boarding, learner_leave, register, rooms, school, school_intake
     from scripts.provision_local_school import provision
     from utils.auth.local_school import activate
 
@@ -166,6 +206,7 @@ def main():
         api.router.routes.extend(route for route in router.routes if route.path in allowed and
                                  (route.path != "/schools/" or "GET" in route.methods))
     api.include_router(rooms.router)
+    api.include_router(boarding.router)
     api.include_router(register.router)
     api.include_router(learner_leave.router)
     api.include_router(admissions.router)
