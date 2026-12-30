@@ -83,7 +83,7 @@ def race_for_reservation(engine, schema, first, second, message, *, expected_sta
     return winner
 
 
-@pytest.mark.parametrize("operation", ["booking", "correction", "lesson"])
+@pytest.mark.parametrize("operation", ["booking", "correction", "lesson", "daily", "move"])
 def test_role_change_while_waiting_for_school_lock(reservation_store, operation):
     from routes import lesson_register, register
     from database.multi_tenant_school_management.models import SchoolMembership, User
@@ -110,7 +110,7 @@ def test_role_change_while_waiting_for_school_lock(reservation_store, operation)
             room_id = rooms.save_room(rooms.Room(school_id=sid, name="Studio", revision=0), db, owner)["id"]
 
     change = AccessAction(role="registrar", active=True, expected_role="school_admin",
-                          expected_active=True, reason="Synthetic calendar permission check")
+                          expected_active=True, reason="Synthetic permission change during " + operation)
     draft = rooms.Booking(school_id=sid, revision=0, room=room_id, day=date(2027, 1, 4),
                           starts="11:00", ends="12:00", size=1, purpose="Stale role")
 
@@ -119,6 +119,12 @@ def test_role_change_while_waiting_for_school_lock(reservation_store, operation)
         # transaction commits. Keep this identity-map entry alive across the wait.
         member = db.get(SchoolMembership, previous.membership_id)
         assert member.is_active and member.role == "school_admin"
+        if operation == "move":
+            transfer = register.Move(enrollment=uuid4(), destination=uuid4())
+            return register.move(room_id, transfer, db, previous)
+        if operation == "daily":
+            attendance = register.Roll(day=date(2025, 2, 3), marks={uuid4(): "present"})
+            return register.mark(room_id, attendance, db, previous)
         if operation == "correction":
             correction = register.Correction(school_id=sid, day=date(2025, 2, 3), student=uuid4(),
                                              previous="absent", status="late")
@@ -139,7 +145,8 @@ def test_role_change_while_waiting_for_school_lock(reservation_store, operation)
                            {"id": previous.membership_id}) == "registrar"
         assert conn.scalar(text("SELECT count(*) FROM room_bookings")) == 0
         assert conn.scalar(text("""SELECT count(*) FROM tutor_access_log
-            WHERE action IN ('booking.save', 'attendance.correction', 'attendance.lesson')""")) == 0
+            WHERE action IN ('booking.save', 'attendance.correction', 'attendance.lesson',
+                             'attendance.record', 'student.move')""")) == 0
         event = conn.execute(text("SELECT actor_id, subject_id FROM tutor_access_log WHERE action='staff.access'")).one()
         assert tuple(event) == (owner.user_id, previous.user_id)
 

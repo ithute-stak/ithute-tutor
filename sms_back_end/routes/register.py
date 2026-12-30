@@ -17,7 +17,7 @@ from database.multi_tenant_school_management.models.academic_core import Academi
 from database.session import get_db
 from routes.service.capacity import reserve_place
 from routes.students import EnrollmentCreate, STUDENT_MANAGERS, _open_enrollment
-from routes.workspace_access import record
+from routes.workspace_access import lock_admins, record
 from utils.school_date import school_today
 from utils.school_context import SchoolContext
 from routes.service.school_actions import check_membership_after_lock, verified_roles
@@ -104,6 +104,10 @@ class Move(BaseModel):
 def move(room: UUID, payload: Move, db: Session = Depends(get_db),
          context: SchoolContext = Depends(verified_roles(*STUDENT_MANAGERS))):
     sid = context.school_id
+    # Match the daily register's lock order. Access and attendance can
+    # change while the move is waiting, before the placement is locked.
+    lock_admins(db, sid)
+    check_membership_after_lock(db, context)
     old = db.query(StudentEnrollment).filter_by(
         school_id=sid, class_id=room, id=payload.enrollment, is_current=True
     ).with_for_update().first()
