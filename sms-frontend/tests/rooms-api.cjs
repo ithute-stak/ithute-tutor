@@ -1849,9 +1849,7 @@ async function isolateRoutes(context, errors) {
     }})
     if (path.startsWith("/api/")) return route.fulfill({json: []})
     // Serve the production Next build at the API's origin, without forwarding cookies.
-    const response = await route.fetch({
-      url: "http://127.0.0.1:3217" + path + url.search, headers: {cookie: ""}, maxRedirects: 0
-    })
+    const response = await require("./isolated-browser.cjs").localPage(route)
     await route.fulfill({response})
   })
 }
@@ -2498,6 +2496,7 @@ async function exercise(browser, name, width, other) {
 }
 
 async function main() {
+  await require("./isolated-browser.cjs").verifyIsolation()
   const browser = await chromium.launch({channel: "chrome", headless: true,
     ignoreDefaultArgs: ["--disable-back-forward-cache"]})
   try {
