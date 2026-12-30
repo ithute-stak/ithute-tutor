@@ -19,7 +19,7 @@ import type {AdmissionApplication} from "@/api/admissions"
 
 type Application=AdmissionApplication & {intake?:{review_questions?:number[],interview?:Meeting,offer_until?:string,register_name?:string,definition?:{questions:{label:string}[]},answers?:string[],academic_year?:string,source:string,nationality:string,gender:string}}
 type Evidence={id:string,label:string,kind:string,status:string,reason?:string}
-type Placement={start?:string,scheduled?:boolean,year?:string,rooms?:{id:string,name:string,free:number}[],room?:string,number?:string,status?:string,setup?:string}
+type Placement={start?:string,scheduled?:boolean,year?:string,rooms?:{id:string,name:string,free:number}[],room?:string,number?:string,status?:string,setup?:string,invite_expires?:string}
 const statuses=["submitted","under_review","waitlisted","accepted","rejected","declined","expired","withdrawn","enrolled"]
 const title=(s:string)=>s.replaceAll("_"," ")
 const headers=(school:string)=>({"X-School-ID":school})
@@ -328,6 +328,29 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
     setSetup(data.setup??"")
     return (data.scheduled?"Place reserved from "+data.start+" in ":"Enrolled in ")+data.room+" · "+data.number+(data.setup?"":" · Existing guardian linked.")
   }
+  async function renewInvitation(){
+    if(!place?.invite_expires)return ""
+    try{
+      const {data}=await api.post<{setup:string}>(allocation+"/renew",{},{
+        ...reviewConfig,headers:{...reviewConfig.headers,"X-Tutor-Invite-Expires":place.invite_expires}
+      })
+      setSetup(data.setup)
+      return "Previous unused link cancelled. Deliver the new link privately."
+    }catch(e){
+      const code=isAxiosError(e)?e.response?.status:undefined
+      const uncertain=!code||code===408||code>=500
+      if(!uncertain&&code!==409&&code!==412)throw e
+      // A response can disappear after rotation. Recheck eligibility without
+      // replaying the write or trying to recover a private link from the server.
+      setPlace(undefined)
+      reload(i=>i+1)
+      setDocumentStatus(uncertain
+        ?"Link renewal unconfirmed. Do not use the previous link. Check the placement before requesting a new link."
+        :"The invitation changed. Check with the other administrator before renewing a pending link.")
+      requestAnimationFrame(()=>reloadMessage.current?.focus())
+      return ""
+    }
+  }
   const reviewing=["submitted","under_review","waitlisted"].includes(app.status)
   const ready=!app.intake || (docs.length>0&&docs.every(d=>d.status==="verified"))
   if(unconfirmed)return <fieldset ref={panelRef} disabled={busy} className={panel}>
@@ -396,11 +419,8 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
         {app.status==="accepted"&&!admin&&<p>The guardian can respond online if access was verified at approval. Otherwise contact a school administrator.</p>}
         {app.status==="accepted"&&!app.intake&&<p>This earlier application requires linking an existing learner.</p>}
         {place?.number&&<p>{place.number} · {place.room}{place.scheduled&&place.start&&" · Starts "+place.start}</p>}
-        {app.status==="enrolled"&&app.intake&&admin&&!setup&&<Button variant="outline" onClick={()=>run(async()=>{
-          const {data}=await api.post(allocation+"/renew",{},reviewConfig)
-          setSetup(data.setup)
-          return "Previous unused link cancelled. Deliver the new link privately."
-        })}>Renew pending guardian link</Button>}
+        {app.status==="enrolled"&&app.intake&&admin&&place?.invite_expires&&!setup&&
+          <Button variant="outline" onClick={()=>run(renewInvitation)}>Renew pending guardian link</Button>}
       </> },
     ]}/>
         {setup&&<label className="block rounded-lg bg-muted p-3">Private guardian setup link · expires in 24 hours. Copy now and deliver only to the verified guardian.

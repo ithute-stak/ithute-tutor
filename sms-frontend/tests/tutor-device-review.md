@@ -31,7 +31,7 @@ Use a hardware keyboard and then VoiceOver on iPhone and TalkBack on Android. Re
 | --- | --- |
 | Rooms | Open and close the dialog, trigger invalid time and an overlap, then correct to an adjacent interval. Hear the problem, reach the field and confirm a single booking. |
 | Attendance | Open the absence list, toggle the filter, inspect monthly detail and repeat after a failed session check. Confirm filter state, row labels and focus on return. |
-| Admissions | Review missing evidence and eligibility feedback. Resolve it with synthetic inputs, then verify the decision is announced and stale approval cannot apply twice. |
+| Admissions | Review missing evidence and eligibility feedback. Resolve it with synthetic inputs, then verify the decision is announced and stale approval cannot apply twice. Interrupt a placement reply and its first status read. Check keyboard focus on Reload application, the announced result, the class and start date, and exactly one saved seat. Check stale invitation feedback in a second tab without copying or sharing the setup link. |
 | Hostel | Navigate occupancy by room, attempt a conflicting allocation, then check out a test stay. Verify feedback, refreshed counts and return focus. |
 
 Confirm each control has an understandable name and state. Focus must be visible, unobscured, confined to an open modal and returned sensibly on dismissal. Check contrast over the actual backgrounds. Record any clipped content, inaccessible error, unexpected focus loss or keyboard trap. A scan with no serious or critical findings is required alongside the human results.

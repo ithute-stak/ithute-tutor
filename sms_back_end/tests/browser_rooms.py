@@ -309,7 +309,12 @@ def check_records():
 
             aid = single("received")["application"]
             [event] = [row for row in actions if row.action == "admissions.enrolled"]
-            assert not any(row.action in ("admissions.full", "admissions.invite_renewed") for row in actions)
+            assert not any(row.action == "admissions.full" for row in actions)
+            renewals = [row for row in actions if row.action == "admissions.invite_renewed"]
+            assert len(renewals) == (2 if name == "north" else 0)
+            assert all(row.details == {"application": aid} and
+                       str(row.subject_id) == event.details["guardian"] for row in renewals)
+            print("PASS guardian renewal audit", name, len(renewals), "rotations without private links")
             check_placement(db, name, sid, actor, aid, event)
             replacement = single("replaced")
             assert replacement["application"] == aid and replacement["id"] != replacement["replacement"]

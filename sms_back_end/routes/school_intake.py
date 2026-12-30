@@ -32,7 +32,8 @@ from utils.school_date import school_today
 router = APIRouter(prefix="/admissions", tags=["School intake"])
 limiter = Limiter(key_func=get_remote_address)
 manager = require_school_roles(*MANAGERS)
-admin = require_school_roles("school_admin", "principal", "vice_principal")
+PLACEMENT_ROLES = ("school_admin", "principal", "vice_principal")
+admin = require_school_roles(*PLACEMENT_ROLES)
 MAX_BYTES = 2 * 1024 * 1024
 DEFAULT = ["Proof of birth", "Guardian identification"]
 
@@ -433,6 +434,26 @@ def approval(db, app, reviewed_document_ids=None):
     return "accepted" if _available(db,app) else "waitlisted"
 
 
+# Keep the read and atomic renewal scoped to the same unclaimed school account.
+# Only its expiry crosses the wire. Never return an invitation or its digest on GET.
+_PENDING_GUARDIAN = """
+    users u JOIN (
+        SELECT school_id,parent_id,student_id FROM parent_students
+        UNION ALL
+        SELECT school_id,scheduled_guardian_id,student_id FROM student_enrollments WHERE status='scheduled'
+    ) l ON l.parent_id=u.id
+    JOIN school_memberships m ON m.user_id=u.id AND m.school_id=l.school_id
+    WHERE t.user_id=u.id AND u.channel='local_school' AND u.auth_user_id IS NULL
+    AND u.school_id=:s AND u.role='guardian' AND l.school_id=:s AND l.student_id=:student
+    AND m.is_active AND m.role='guardian' AND t.email=:email AND t.enabled
+    AND t.password_hash IS NULL AND t.invite_digest IS NOT NULL
+"""
+
+
+def _guardian_scope(app):
+    return dict(s=app.school_id, student=app.enrolled_student_id, email=app.guardian_email)
+
+
 @router.get("/placement/{aid}", dependencies=[Depends(private_applications)])
 def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
               expected: ExpectedReviewer = None):
@@ -442,7 +463,15 @@ def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(
         e=db.query(StudentEnrollment).filter_by(school_id=app.school_id,student_id=app.enrolled_student_id).order_by(
             StudentEnrollment.start_date.desc()).first()
         student=db.get(Student,app.enrolled_student_id)
-        return dict(start=e.start_date if e else None,scheduled=bool(e and e.status=="scheduled"),number=student.admission_number if student else None,room=e.classroom.name if e and e.classroom else None)
+        result = dict(start=e.start_date if e else None, scheduled=bool(e and e.status=="scheduled"),
+                      number=student.admission_number if student else None,
+                      room=e.classroom.name if e and e.classroom else None)
+        if app.intake and app.status=="enrolled" and (context.is_platform_admin or context.role in PLACEMENT_ROLES):
+            expiry = db.scalar(text("SELECT t.invite_expires FROM tutor_local_accounts t, " + _PENDING_GUARDIAN),
+                               _guardian_scope(app))
+            if expiry is not None:
+                result["invite_expires"] = expiry
+        return result
     year=_application_year(db,app)
     return {"rooms":_available(db,app),"year":year.name,"start":max(school_today(db,app.school_id),year.start_date)}
 
@@ -569,7 +598,8 @@ def _place(db, app, response, actor, class_id=None):
 
 @router.post("/placement/{aid}/renew")
 def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolContext=Depends(admin),
-          expected: ExpectedReviewer = None):
+          expected: ExpectedReviewer = None,
+          expires: Annotated[datetime | None, Header(alias="X-Tutor-Invite-Expires")] = None):
     """Rotate only an unclaimed invitation issued by the current school."""
     check_reviewer(context, expected)
     sid=context.school_id
@@ -579,19 +609,12 @@ def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolCo
     token=secrets.token_urlsafe(32)
     account=db.execute(text("""UPDATE tutor_local_accounts t
         SET invite_digest=:token,invite_expires=now()+interval '24 hours'
-        FROM users u JOIN (
-            SELECT school_id,parent_id,student_id FROM parent_students
-            UNION ALL
-            SELECT school_id,scheduled_guardian_id,student_id FROM student_enrollments WHERE status='scheduled'
-        ) l ON l.parent_id=u.id
-        JOIN school_memberships m ON m.user_id=u.id AND m.school_id=l.school_id
-        WHERE t.user_id=u.id AND u.channel='local_school' AND u.auth_user_id IS NULL
-        AND u.school_id=:s AND u.role='guardian' AND l.school_id=:s AND l.student_id=:student
-        AND m.is_active AND m.role='guardian' AND t.email=:email AND t.enabled
-        AND t.password_hash IS NULL AND t.invite_digest IS NOT NULL
-        RETURNING t.user_id"""),dict(s=sid,student=app.enrolled_student_id,email=app.guardian_email,
-                                     token=digest(token))).first()
+        FROM """ + _PENDING_GUARDIAN + """
+        AND (CAST(:expires AS timestamptz) IS NULL OR t.invite_expires=:expires)
+        RETURNING t.user_id"""), dict(**_guardian_scope(app), expires=expires, token=digest(token))).first()
     if not account:
+        if expires is not None:
+            raise HTTPException(412, "The pending guardian invitation changed. Check the current placement.")
         raise HTTPException(409,"There is no pending guardian invitation for this school.")
     record(db,sid,context.user_id,"admissions.invite_renewed",dict(application=str(aid)),account.user_id)
     db.commit()

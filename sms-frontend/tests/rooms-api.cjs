@@ -503,15 +503,84 @@ async function admissions(page, name, width, sid, other) {
   await button("Placement and guardian").click()
   const receipt = await read(placement)
   assert.ok(receipt.number && receipt.scheduled && receipt.room === "A" && receipt.start === year.start)
-  assert.ok(!("setup" in receipt))
+  assert.ok(receipt.invite_expires && !("setup" in receipt) && !("invite_digest" in receipt))
   await dialog.getByText(receipt.number + " · A · Starts " + receipt.start, {exact:true}).waitFor()
   assert.equal(await enrol.count(), 0)
   page.off("request", watchPlacement)
   await request(page, endpoint, 409, sid, body, "POST", reviewer)
   await request(page, endpoint + "/renew", 403, sid, {}, "POST", grade.id)
   assert.deepEqual(await read(placement), receipt)
+  if (name === "north") {
+    await checkGuardianRenewal(page, placementUrl, reviewer, receipt.invite_expires)
+  }
   console.log("PASS scheduled placement", name, "one seat, confirmed start, duplicate and wrong reviewer rejected")
   return {sid, files, decision, grade, placement, register: options.registers[0].id}
+}
+
+// Two views of the same pending invitation. A stale view must not rotate the
+// current link, including when the first view never received its response.
+async function checkGuardianRenewal(page, url, reviewer, originalExpiry) {
+  const renew = url + "/renew"
+  const control = tab => tab.getByRole("button", {name:"Renew pending guardian link", exact:true})
+  const reloaded = tab => tab.waitForResponse(r => r.url() === url && r.request().method() === "GET" && r.ok())
+  const privateLink = tab => tab.getByLabel(/Private guardian setup link/)
+  const second = await page.context().newPage()
+  second.setDefaultTimeout(12000)
+  const attempts = [], errors = []
+  const track = r => {
+    if (r.url() === renew) attempts.push([r.headers()["x-tutor-expected-reviewer"], r.headers()["x-tutor-invite-expires"]])
+  }
+  page.on("request", track)
+  second.on("request", track)
+  second.on("pageerror", e => errors.push(e.message))
+  try {
+    await second.goto(origin + "/dashboard/admissions")
+    await second.getByRole("button", {name:/Synthetic Applicant/}).click()
+    await second.getByRole("button", {name:"Placement and guardian", exact:true}).click()
+    await control(second).waitFor()
+    await page.bringToFront()
+    let committed
+    await page.route(renew, async route => {
+      const result = await route.fetch({timeout:7000, maxRedirects:0, maxRetries:0})
+      committed = [result.status(), result.headers()["cache-control"]]
+      await route.abort("failed")
+    }, {times:1})
+    const [refresh] = await Promise.all([reloaded(page), control(page).click()])
+    assert.deepEqual(committed, [200, "no-store"])
+    const latest = (await refresh.json()).invite_expires
+    assert.ok(latest && latest !== originalExpiry)
+    const warning = page.getByText(/Link renewal unconfirmed/)
+    await warning.waitFor()
+    await page.waitForFunction(el => document.activeElement === el, await warning.elementHandle(), {timeout:3500})
+    assert.equal(await privateLink(page).count(), 0)
+    assert.deepEqual(attempts, [[reviewer, originalExpiry]])
+
+    await second.bringToFront()
+    const [denied, current] = await Promise.all([
+      second.waitForResponse(r => r.url() === renew), reloaded(second), control(second).click()
+    ])
+    assert.equal(denied.status(), 412)
+    assert.equal((await current.json()).invite_expires, latest)
+    await second.getByText(/The invitation changed/).waitFor()
+    assert.equal(await privateLink(second).count(), 0)
+    assert.deepEqual(attempts, [[reviewer, originalExpiry], [reviewer, originalExpiry]])
+
+    // Only an explicit action on the refreshed version can issue another link.
+    await page.bringToFront()
+    await control(page).focus()
+    const [issued] = await Promise.all([page.waitForResponse(r => r.url() === renew), page.keyboard.press("Enter")])
+    assert.equal(issued.status(), 200)
+    await privateLink(page).waitFor()
+    assert.ok((await privateLink(page).inputValue()).includes("#invite="))
+    assert.equal(await control(page).count(), 0)
+    assert.deepEqual(attempts, [[reviewer, originalExpiry], [reviewer, originalExpiry], [reviewer, latest]])
+    assert.deepEqual(errors, [])
+    console.log("PASS guardian renewal", "lost response, stale tab rejected, explicit keyboard reissue, no replay")
+  } finally {
+    page.off("request", track)
+    await second.close()
+    await page.bringToFront()
+  }
 }
 
 async function boarding(page, name, width, sid, other) {
@@ -1150,6 +1219,8 @@ async function visiblePermissionChange(page, seed, application) {
     await request(page, "operations/boarding", 403, seed.school_id)
     await request(page, "operations/boarding/access", 403, seed.school_id)
     await request(page, "admissions/" + application.placement + "/renew", 403, seed.school_id, {}, "POST")
+    const summary = await request(page, "admissions/" + application.placement, 200, seed.school_id)
+    assert.ok(!("invite_expires" in summary) && !("setup" in summary))
     assert.ok(await rent.isVisible())
     const [reloaded] = await Promise.all([
       page.waitForEvent("framenavigated", frame => frame === page.mainFrame())
