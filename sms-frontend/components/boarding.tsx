@@ -1,6 +1,7 @@
 "use client"
 
-import {useEffect,useRef,useState} from "react"
+import {useEffect,useLayoutEffect,useRef,useState} from "react"
+import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {RoomOccupancy, type OccupancyRow} from "./boarding-occupancy"
 import {BedDouble, Wrench} from "lucide-react"
 import {isAxiosError} from "axios"
@@ -24,7 +25,24 @@ const grid="mt-4 grid min-w-0 gap-4 text-sm sm:grid-cols-2"
 const nextDate=(day:string)=>new Date(Date.parse(day)+86400000).toISOString().slice(0,10)
 
 export function Boarding({school}:{school:string}){
+  const {boardingAccess,verifySchoolSession}=useSchoolWorkspace()
   const [data,set]=useState<Data>()
+  useLayoutEffect(()=>{
+    if(!data)return
+    const shown={
+      school_id:school,enabled:data.policy.enabled,can_bill:!!data.can_bill,
+      assigned_rooms:!data.manage&&data.operate?data.rooms.map(room=>room.id).sort():null
+    }
+    boardingAccess.current=shown
+    return ()=>{if(boardingAccess.current===shown)boardingAccess.current=null}
+  },[boardingAccess,data,school])
+  // Validate access at the click, including changes since the last foreground check.
+  // Never download from a replaced register or resume an export after a failed check.
+  async function download(name:string,rows:string[][]){
+    const shown=boardingAccess.current
+    if(!shown||busy||document.hidden)return
+    if(await verifySchoolSession()&&shown===boardingAccess.current&&!document.hidden)exportRows(name,rows)
+  }
   const [busy,start]=useState(false)
   const [error,fail]=useState("")
   const [tick,bump]=useState(0)
@@ -148,13 +166,13 @@ export function Boarding({school}:{school:string}){
         <p className="text-sm font-semibold">Occupancy · {data.today}</p>
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">{[["Usable beds",s.capacity],["In house",s.occupied],["Reserved",s.reserved],["Available",s.available],["Maintenance",s.held]].map(([label,n])=>
           <div key={label} className="rounded-xl bg-secondary p-3"><dt className={muted}>{label}</dt><dd className="text-2xl font-semibold">{n}</dd></div>)}</dl>
-        <Button variant="outline" onClick={()=>occupancy(data)}>Export bed list with names</Button>
-        {data.occupancy && <RoomOccupancy rows={data.occupancy} today={data.today} download={exportRows}/>}
+        {data.rooms.length>0&&<Button variant="outline" disabled={busy} onClick={()=>occupancy(data,download)}>Export bed list with names</Button>}
+        {data.occupancy && <RoomOccupancy rows={data.occupancy} today={data.today} download={download}/>}
         {s.conflicts>0&&<p role="alert">{s.conflicts} reserved beds still have an occupant. Check departures before arrival.</p>}
       </>}
     </section>
     {p.enabled&&<>
-      {data.finance&&<RentReport data={data} busy={busy} save={save}/>}
+      {data.finance&&<RentReport data={data} busy={busy} save={save} exportReport={download}/>}
       <section className={panel}>
         <h3 className="font-semibold">Rooms and beds</h3>
         {data.manage&&<RoomEditor key={"new"+data.rooms.length} data={data} save={save} busy={busy}/>}
@@ -257,17 +275,17 @@ function exportRows(name:string,rows:string[][]){
   setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
 
-function occupancy(data:Data){
+function occupancy(data:Data,exportReport:typeof exportRows){
   const rows=data.rooms.filter(r=>r.active).flatMap(r=>r.beds.map(b=>{
     const stays=data.stays.filter(s=>s.room_id===r.id&&s.bed===b)
     const current=stays.find(s=>s.status==="in_house")
     const booked=stays.find(s=>s.status==="reserved"&&s.arrival<=data.today&&data.today<s.departure)
     return [data.today,r.campus,r.hostel,r.room,b,r.holds.includes(b)?"Held":current&&booked?"Conflict":current?"Occupied":booked?"Reserved":"Available",current?.name||"",booked?.name||""]
   }))
-  exportRows("occupancy-"+data.today,[["Date","Campus","Hostel","Room","Bed","Status","Occupant","Reservation"],...rows])
+  exportReport("occupancy-"+data.today,[["Date","Campus","Hostel","Room","Bed","Status","Occupant","Reservation"],...rows])
 }
 
-function RentReport({data,busy,save}:{data:Data,busy:boolean,save:Save}){
+function RentReport({data,busy,save,exportReport}:{data:Data,busy:boolean,save:Save,exportReport:typeof exportRows}){
   const [filter,choose]=useState("All")
   const rows=data.stays.flatMap(s=>{
     const r=s.rent
@@ -278,13 +296,13 @@ function RentReport({data,busy,save}:{data:Data,busy:boolean,save:Save}){
   const visible=rows.filter(x=>filter==="All"||filter===x.status)
   const currencies=[...new Set(visible.map(x=>x.s.currency))]
   function download(){
-    exportRows("rent-"+data.today,[["Stay","Learner","Term","Hostel","Room","Bed","Arrival","Checkout","Currency","Charge","Status","Invoice","Due","Allocated","Balance","Exception"],
+    exportReport("rent-"+data.today,[["Stay","Learner","Term","Hostel","Room","Bed","Arrival","Checkout","Currency","Charge","Status","Invoice","Due","Allocated","Balance","Exception"],
       ...visible.map(({s,r,status})=>[s.id,s.name,s.term,s.hostel,s.room,s.bed,s.checked_in||"",s.checked_out||"",s.currency,r.amount,status,r.invoice||"",r.due||"",r.paid||"",r.balance||"",r.issue||""])])
   }
   return <section className={panel}>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">Rent after checkout</h3>
-      <Button variant="outline" disabled={!visible.length} onClick={download}>Export rent CSV</Button>
+      <Button variant="outline" disabled={busy||!visible.length} onClick={download}>Export rent CSV</Button>
     </div>
     <label>Show stays<select className={field} value={filter} onChange={e=>choose(e.target.value)}>
       {["All","Pending","Review","Outstanding","Settled","Estimate","No charge"].map(x=><option key={x}>{x}</option>)}

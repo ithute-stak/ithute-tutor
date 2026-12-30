@@ -398,6 +398,19 @@ def room_occupancy(rooms, occupied, reserved):
     return rows
 
 
+@router.get("/access")
+def boarding_access(response: Response, db: Session=Depends(get_db), ctx: SchoolContext=Depends(staff)):
+    """Revalidate a mounted register without reading learner or rent records."""
+    rules = access(db, ctx)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Tutor-User-Id"] = str(ctx.user_id)
+    assigned = None
+    if not ctx.is_platform_admin and ctx.role in ("hostel_master", "hostel_matron"):
+        assigned = sorted(str(r.id) for r in inventory(db, ctx.school_id).values() if allowed_room(ctx, r))
+    return dict(school_id=str(ctx.school_id), enabled=rules.enabled,
+                can_bill=can_post(ctx, rules), assigned_rooms=assigned)
+
+
 @router.get("")
 def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContext=Depends(staff)):
     response.headers["Cache-Control"] = "private, no-store"

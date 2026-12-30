@@ -346,6 +346,10 @@ async function boarding(page, name, width, sid, other) {
   const button = label => page.getByRole("button", {name: label, exact: true})
   const initial = await read()
   assert.equal(initial.policy.enabled, false)
+  assert.deepEqual(await request(page, path + "/access", 200, sid), {
+    school_id: sid, enabled: false, can_bill: false, assigned_rooms: null
+  })
+  if (other) await request(page, path + "/access", 403, other.sid)
   assert.equal(initial.rooms, undefined)
   const room = {school_id: sid, campus: "Hill", hostel: "West", room: "Suite", beds: ["A", "B", "C"], holds: ["C"]}
   const saveRoom = (data, status = 200) => request(page, path + "/rooms", status, sid, data, "PUT")
@@ -417,9 +421,15 @@ async function boarding(page, name, width, sid, other) {
   await report.getByText("1 of 4 beds occupied · 25.00%").waitFor()
   await report.getByRole("combobox", {name: /^Hostel/}).selectOption({label: "West"})
   await report.getByText("1 of 3 beds occupied · 33.33%").waitFor()
-  const [file] = await Promise.all([
-    page.waitForEvent("download"), button("Export filtered CSV without names").click()
+  const [file, permission] = await Promise.all([
+    page.waitForEvent("download"),
+    page.waitForResponse(r => r.url() === origin + "/api/" + path + "/access"),
+    button("Export filtered CSV without names").click()
   ])
+  assert.equal(permission.status(), 200)
+  assert.equal(permission.headers()["cache-control"], "private, no-store")
+  assert.equal((await permission.json()).school_id, sid)
+  console.log("PASS boarding export permission", name, "current school access checked")
   assert.equal(file.suggestedFilename(), "room-occupancy-" + data.today + ".csv")
   const csv = await require("node:stream/consumers").text(await file.createReadStream())
   assert.deepEqual(csv.split(/\r?\n/), [
@@ -674,8 +684,20 @@ async function visiblePermissionChange(page, seed) {
   const rent = panel.getByLabel(/Default term rent/)
   await rent.fill("227")
   const workspace = r => r.url() === origin + "/api/schools/workspace" && r.ok()
-  const [unchanged] = await Promise.all([page.waitForResponse(workspace), page.clock.fastForward(60001)])
+  const [unchanged, access] = await Promise.all([
+    page.waitForResponse(workspace),
+    page.waitForResponse(r => r.url() === origin + "/api/operations/boarding/access"),
+    page.clock.fastForward(60001)
+  ])
   assert.equal((await unchanged.json()).role, "school_admin")
+  assert.equal(access.status(), 200)
+  assert.equal(access.headers()["cache-control"], "private, no-store")
+  assert.equal(access.headers()["x-tutor-user-id"], unchanged.headers()["x-tutor-user-id"])
+  assert.ok(access.headers()["x-tutor-user-id"])
+  assert.deepEqual(await access.json(), {
+    school_id: seed.school_id, enabled: true, can_bill: false, assigned_rooms: null
+  })
+  console.log("PASS boarding access snapshot", "same actor, no private stay details, no-store")
   assert.equal(await rent.inputValue(), "227")
   assert.ok(await rent.evaluate(input => document.activeElement === input))
   assert.equal(await page.evaluate(() => document.hidden), false)
@@ -686,6 +708,7 @@ async function visiblePermissionChange(page, seed) {
     await request(page, "rooms/booking", 403, seed.school_id,
       {...seed, purpose: "Stale admin", starts: "14:00", ends: "15:00"}, "PUT")
     await request(page, "operations/boarding", 403, seed.school_id)
+    await request(page, "operations/boarding/access", 403, seed.school_id)
     assert.ok(await rent.isVisible())
     const [reloaded] = await Promise.all([
       page.waitForEvent("framenavigated", frame => frame === page.mainFrame())

@@ -7,10 +7,12 @@ import {
   getCurrentSchoolWorkspace,
   getSchoolWorkspaces,
 } from "@/api/schools/workspace"
-import { SchoolSessionGuard, type SchoolSwitchGuard } from "./session_guard"
+import { SchoolSessionGuard, type SchoolSwitchGuard, type BoardingAccess } from "./session_guard"
 import type { SchoolMembership, SchoolWorkspace } from "@/types/school-workspace"
 
 type SchoolWorkspaceContextValue = {
+  boardingAccess: React.RefObject<BoardingAccess | null>
+  verifySchoolSession: () => Promise<boolean>
   workspace: SchoolWorkspace | null
   memberships: SchoolMembership[]
   loading: boolean
@@ -26,6 +28,7 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
   const [workspace, setWorkspace] = useState<SchoolWorkspace | null>(null)
   const [memberships, setMemberships] = useState<SchoolMembership[]>([])
   const [loading, setLoading] = useState(true)
+  const boardingAccess = useRef<BoardingAccess | null>(null)
   const switchGuard = useRef<SchoolSwitchGuard | null>(null)
   const autoActivationAttempted = useRef(false)
 
@@ -100,6 +103,8 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
   const value = useMemo(
     () => ({
       workspace,
+      boardingAccess,
+      verifySchoolSession: async () => (await switchGuard.current?.verify()) === true,
       memberships,
       loading,
       hasMultipleSchools: memberships.length > 1,
@@ -111,7 +116,7 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
   )
 
   return <SchoolWorkspaceContext.Provider value={value}>
-    {workspace && <SchoolSessionGuard switchGuard={switchGuard} workspace={workspace} memberships={memberships}
+    {workspace && <SchoolSessionGuard boardingAccess={boardingAccess} switchGuard={switchGuard} workspace={workspace} memberships={memberships}
       onMemberships={setMemberships}/>}
     {children}
   </SchoolWorkspaceContext.Provider>

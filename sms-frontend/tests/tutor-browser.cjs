@@ -770,10 +770,18 @@ async function occupancy(browser, width) {
     await report.getByRole("combobox", {name: /^Hostel/}).selectOption({label: "West"})
     await report.getByText("1 of 3 beds occupied · 33.33%").waitFor()
     assert.equal(await report.locator("article").count(), 1)
+    let exportChecks = 0
+    await page.route(origin + "/api/operations/boarding/access", route => {
+      exportChecks++
+      return route.fulfill({headers: {"X-Tutor-User-Id": id(99)}, json: {
+        school_id: north.id, enabled: true, can_bill: false, assigned_rooms: rooms.map(r => r.id).sort()
+      }})
+    })
     const [file] = await Promise.all([
       page.waitForEvent("download"),
       report.getByRole("button", {name: "Export filtered CSV without names"}).click()
     ])
+    assert.equal(exportChecks, 1)
     assert.equal(file.suggestedFilename(), "room-occupancy-" + today + ".csv")
     const csv = await require("node:stream/consumers").text(await file.createReadStream())
     assert.deepEqual(csv.split(/\r?\n/), [
@@ -1103,6 +1111,94 @@ async function openSchoolMenu(browser, width) {
   }, true)
 }
 
+// The warden keeps the same account, role and school throughout this exercise.
+async function wardenAccess(browser, width) {
+  const base = "/api/operations/boarding"
+  const room = {id: id(50), campus: "Hill", hostel: "West", room: "Suite", active: true,
+    beds: ["A"], holds: [], revision: 1}
+  let assigned = true
+  let reads = 0
+  await staff(browser, width, "hostel_master", async (url, req) => {
+    if (url.pathname !== base) return
+    assert.equal(req.headers()["x-school-id"], north.id)
+    assert.equal(req.method(), "GET")
+    return {
+      today: "2027-01-15", currency: "LSL", manage: false, operate: true, finance: false,
+      can_bill: false, policy: {enabled: true, billing: "estimate", allow_wardens: true},
+      rooms: assigned ? [room] : [], occupancy: assigned ? [{...room, beds: 1, held: 0,
+        available: 0, occupied: 1, reserved: 0, conflicts: 0}] : [],
+      summary: {capacity: +assigned, occupied: +assigned, available: 0, reserved: 0, held: 0, conflicts: 0},
+      terms: [], students: [], wardens: {},
+      stays: assigned ? [{id: id(51), room_id: room.id, name: "Warden fixture", term: "First",
+        room: "Suite", hostel: "West", bed: "A", status: "in_house", checked_in: "2027-01-10",
+        departure: "2027-01-18", currency: "LSL", estimate: "0.00"}] : []
+    }
+  }, async page => {
+    if (width === 1280) await page.clock.install()
+    const url = origin + base + "/access"
+    await page.route(url, route => {
+      reads++
+      if (width === 390 && reads === 1) return route.abort("internetdisconnected")
+      return route.fulfill({headers: {"X-Tutor-User-Id": id(99), "Cache-Control": "private, no-store"},
+        json: {school_id: north.id, enabled: true, can_bill: false, assigned_rooms: assigned ? [room.id] : []}})
+    })
+    const open = page.getByRole("button", {name: "Hostels and rent", exact: true})
+    const record = page.getByRole("heading", {name: "Warden fixture · Checked in"})
+    const restore = () => page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}))
+      window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}))
+    })
+    await page.goto(origin + "/dashboard/operations")
+    await open.click()
+    await record.waitFor()
+    const old = await record.elementHandle()
+    await record.focus()
+    const cover = page.getByRole("dialog", {name: "School session"})
+    if (width === 390) {
+      await restore()
+      const retry = cover.getByRole("button", {name: "Try again"})
+      await retry.waitFor({timeout: 5000})
+      assert.equal(await record.isVisible(), false)
+      await page.waitForFunction(el => document.activeElement === el, await retry.elementHandle(), {timeout: 3000})
+      await page.keyboard.press("Enter")
+    } else {
+      await restore()
+    }
+    await record.waitFor()
+    assert.ok(await old.evaluate(el => el.isConnected && document.activeElement === el))
+    assert.equal(reads, width === 390 ? 2 : 1)
+    const downloads = []
+    page.on("download", file => downloads.push(file.suggestedFilename()))
+    const exportNames = page.getByRole("button", {name: "Export bed list with names"})
+    // An interrupted permission read must not download a previously visible list,
+    // even when a subsequent keyboard retry succeeds.
+    await page.route(url, route => route.abort("internetdisconnected"), {times: 1})
+    await exportNames.click()
+    const again = cover.getByRole("button", {name: "Try again"})
+    await again.waitFor({timeout: 5000})
+    assert.equal(await record.isVisible(), false)
+    await again.press("Enter")
+    await record.waitFor()
+    assert.deepEqual(downloads, [])
+    assigned = false
+    // Cover periodic revalidation, history restoration and a click after revocation.
+    await Promise.all([
+      page.waitForEvent("framenavigated", {predicate: frame => frame === page.mainFrame(), timeout: 8000}),
+      width === 1280 ? page.clock.fastForward(60001) :
+        browser.browserType() === webkit ? exportNames.click() : restore()
+    ])
+    await open.click()
+    await page.getByText("No rooms available to this account.").waitFor()
+    assert.equal(await record.count(), 0)
+    assert.equal(await page.getByRole("button", {name: "Check out", exact: true}).count(), 0)
+    assert.equal(await page.getByRole("button", {name: "Export bed list with names"}).count(), 0)
+    assert.equal(await page.getByText("Export filtered CSV without names").count(), 0)
+    assert.ok(!(await page.locator("body").innerText()).includes("Warden fixture"))
+    assert.deepEqual(downloads, [])
+    console.log("PASS warden access", width, "unchanged identity, focus restored, revoked room and actions cleared")
+  })
+}
+
 async function main() {
   if (readerMode) {
     const browser = await chromium.launch({channel: "chrome", headless: false, slowMo: 90,
@@ -1123,6 +1219,7 @@ async function main() {
       await attendance(engine, 390, true)
       await openSchoolMenu(engine, 390)
       await uncertainSwitch(engine, 390)
+      await wardenAccess(engine, 390)
       console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
     } finally {
       await engine.close()
@@ -1137,6 +1234,7 @@ async function main() {
       await attendance(browser, width, true)
       await openSchoolMenu(browser, width)
       await uncertainSwitch(browser, width)
+      await wardenAccess(browser, width)
       await review(browser, width)
       await occupancy(browser, width)
       await booking(browser, width)

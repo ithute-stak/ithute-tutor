@@ -266,6 +266,12 @@ def test_warden_occupancy_and_stays_follow_room_assignment(workspace, monkeypatc
     assert denied.value.status_code == 404
     db.rollback()
     board.change(visible, arrival, db, warden)
+    response = Response()
+    assert board.boarding_access(response, db, warden) == {
+        "school_id": str(sid), "enabled": True, "can_bill": False, "assigned_rooms": [str(assigned.id)]
+    }
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert response.headers["X-Tutor-User-Id"] == str(uid)
     view = board.dashboard(Response(), db, warden)
     assert not view["finance"] and not view["manage"] and not view["can_bill"]
     assert [r.id for r in view["rooms"]] == [assigned.id]
@@ -277,12 +283,17 @@ def test_warden_occupancy_and_stays_follow_room_assignment(workspace, monkeypatc
 
     # Revoking the assignment removes the report and access to the outstanding stay.
     board.save_room(assigned.model_copy(update={"warden": None}), db, admin)
+    assert board.boarding_access(Response(), db, warden)["assigned_rooms"] == []
     revoked = board.dashboard(Response(), db, warden)
     assert revoked["rooms"] == revoked["stays"] == revoked["occupancy"] == revoked["students"] == []
     with pytest.raises(HTTPException, match="Stay unavailable"):
         board.change(visible, board.Action(school_id=sid, action="check_out"), db, warden)
     db.rollback()
     assert board.dashboard(Response(), db, admin)["summary"]["occupied"] == 1
+    board.configure(policy.model_copy(update={"revision": cmd.policy_revision, "allow_wardens": False}), db, admin)
+    with pytest.raises(HTTPException) as denied:
+        board.boarding_access(Response(), db, warden)
+    assert denied.value.status_code == 403
 
 
 def test_arrival_rechecks_remaining_nights_after_school_date_changes(workspace, monkeypatch):

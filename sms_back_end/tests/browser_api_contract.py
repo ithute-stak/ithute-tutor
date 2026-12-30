@@ -45,6 +45,7 @@ async def verify():
         "/workspace/register/{room}/attendance": {"post"},
         "/operations/boarding/stays/{key}": {"post"},
         "/operations/boarding": {"get"},
+        "/operations/boarding/access": {"get"},
         "/admissions/assisted/{school_id}": {"post"},
         "/admissions/file/{aid}/{fid}": {"get", "put", "post"},
         "/portal/me": {"get"},

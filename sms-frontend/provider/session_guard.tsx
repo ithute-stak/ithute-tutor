@@ -12,13 +12,22 @@ function permissions(workspace: SchoolWorkspace) {
     [...(workspace.capabilities ?? [])].sort()])
 }
 
+export type BoardingAccess = {
+  school_id: string
+  enabled: boolean
+  can_bill: boolean
+  assigned_rooms: string[] | null
+}
+
 export type SchoolSwitchGuard = {
+  verify: () => Promise<boolean>
   begin: () => boolean
   failed: () => void
 }
 
 // Mounted only after the client has established a school workspace.
-export function SchoolSessionGuard({ workspace, memberships, onMemberships, switchGuard }: {
+export function SchoolSessionGuard({ workspace, memberships, onMemberships, switchGuard, boardingAccess }: {
+  boardingAccess: RefObject<BoardingAccess | null>
   switchGuard: RefObject<SchoolSwitchGuard | null>
   workspace: SchoolWorkspace
   memberships: SchoolMembership[]
@@ -138,7 +147,26 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
             flushSync(() => onMemberships(available))
           }
         }
+
+        // A warden can lose a room while retaining the same school role.
+        // Check only when there is a private register to uncover.
+        if (boardingAccess.current) {
+          const access = await fetch("/api/operations/boarding/access", options)
+          if (active !== attempt || document.hidden) return
+          if ([401, 403, 404, 409].includes(access.status)) return resetWorkspace()
+          if (!access.ok) throw new Error()
+          const allowed: BoardingAccess = await access.json()
+          if (active !== attempt || document.hidden) return
+          const shown = boardingAccess.current
+          if (shown && (access.headers.get("X-Tutor-User-Id") !== userId ||
+            allowed.school_id !== shown.school_id || allowed.enabled !== shown.enabled ||
+            allowed.can_bill !== shown.can_bill ||
+            JSON.stringify(allowed.assigned_rooms) !== JSON.stringify(shown.assigned_rooms))) {
+            return resetWorkspace()
+          }
+        }
         if (!background) reveal(true)
+        return true
       } catch {
         // A transient error keeps the draft mounted and concealed, without logging out.
         if (active === attempt && !document.hidden) {
@@ -163,6 +191,10 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
     // interrupting a form or moving focus while the same scope is valid.
     const poll = window.setInterval(() => void check(true), 60_000)
     switchGuard.current = {
+      async verify() {
+        if (switching || document.hidden || cover.open) return false
+        return (await check()) === true
+      },
       begin() {
         if (switching || cover.open) return false
         switching = true
@@ -195,7 +227,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       active = undefined
       reveal()
     }
-  }, [scope, userId, onMemberships, switchGuard])
+  }, [scope, userId, onMemberships, switchGuard, boardingAccess])
 
   return createPortal(
     <dialog ref={dialog} className={styles.cover} aria-label="School session" aria-live="polite"
