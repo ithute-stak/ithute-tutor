@@ -69,6 +69,62 @@ async function keyboardOpen(control) {
   await control.press("Enter")
 }
 
+// Sample the rendered background under the text, including the image and
+// gradient in Tutor's dialog headers. Screenshots stay in memory in CI.
+async function checkTextContrast(target, label) {
+  await target.scrollIntoViewIfNeeded()
+  const metrics = await target.evaluate(el => {
+    const computed = getComputedStyle(el)
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const box = el.getBoundingClientRect()
+    const lines = Array.from(range.getClientRects(), r => ({
+      x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height
+    })).filter(r => r.w > 2 && r.h > 2)
+    const large = parseFloat(computed.fontSize) >= (Number(computed.fontWeight) >= 700 ? 18.67 : 24)
+    return {color: computed.color, lines, threshold: large ? 3 : 4.5}
+  })
+  assert.ok(metrics.lines.length > 0)
+  const image = await target.screenshot({
+    scale: "css", animations: "disabled", timeout: 5000,
+    style: '[role="dialog"] * { -webkit-text-fill-color: transparent !important; text-shadow: none !important; }'
+  })
+  const ratio = await target.evaluate(async (_, {encoded, color, lines}) => {
+    const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0))
+    const bitmap = await createImageBitmap(new Blob([bytes], {type: "image/png"}))
+    const canvas = document.createElement("canvas")
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const ctx = canvas.getContext("2d", {willReadFrequently: true})
+    ctx.drawImage(bitmap, 0, 0)
+    bitmap.close()
+    function luminance(x, y) {
+      const rgb = ctx.getImageData(x, y, 1, 1).data.slice(0, 3)
+      const linear = Array.from(rgb, c => {
+        const s = c / 255
+        return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4
+      })
+      return .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2]
+    }
+    const samples = []
+    for (const line of lines) {
+      for (let i = 1; i < 10; i++) {
+        const x = Math.floor(line.x + line.w * i / 10)
+        const y = Math.floor(line.y + line.h / 2)
+        if (x >= 0 && y >= 0 && x < canvas.width && y < canvas.height) samples.push([x, y, luminance(x, y)])
+      }
+    }
+    ctx.fillStyle = color
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    return Math.min(...samples.map(([x, y, bg]) => {
+      const fg = luminance(x, y)
+      return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05)
+    }))
+  }, {...metrics, encoded: image.toString("base64")})
+  console.log("CONTRAST", label, target.page().viewportSize().width, ratio.toFixed(2), "minimum", metrics.threshold)
+  assert.ok(Number.isFinite(ratio) && ratio >= metrics.threshold, label + " insufficient text contrast")
+}
+
 async function checkDialog(page, screen) {
   const dialog = page.getByRole("dialog")
   await dialog.waitFor()
@@ -89,6 +145,18 @@ async function checkDialog(page, screen) {
     await page.setViewportSize(viewport)
   }
 
+  const heading = dialog.locator('[data-slot="dialog-brand"]').getByRole("heading")
+  await checkTextContrast(heading, screen + "-title")
+  const feedback = {
+    attendance: "1 absent · 1 unmarked · 3 on register",
+    admissions: "Flagged for review",
+    booking: "Weekly period already uses this room, teacher or class."
+  }[screen]
+  const message = dialog.getByText(feedback)
+  await checkTextContrast(message, screen + "-feedback")
+  const tree = await dialog.ariaSnapshot()
+  assert.ok(tree.includes(feedback), screen + " feedback absent from the accessibility tree")
+  assert.ok(tree.includes("heading") && tree.includes("dialog"), screen + " missing dialog semantics")
   // Walk past both edges of the dialog. Include native date/time subfields
   // and verify the real focus target rather than inspecting tabindex alone.
   const count = await dialog.evaluate(node => {

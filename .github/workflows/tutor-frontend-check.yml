@@ -33,7 +33,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Pin the OS supported by the locked WebKit build and its native dependencies.
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     services:
       postgres:
