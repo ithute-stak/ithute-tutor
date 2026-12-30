@@ -4,7 +4,7 @@ import {ApplicantSettings,Interview,type Meeting} from "@/components/applicant-m
 import {RegisterEditor} from "@/components/register-editor"
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
-import {useEffect,useState} from "react"
+import {useEffect,useRef,useState} from "react"
 import {GraduationCap,Inbox,Plus,Search} from "lucide-react"
 import Link from "next/link"
 import {Button} from "@/components/ui/button"
@@ -39,6 +39,22 @@ function Desk({school,admin}:{school:string,admin:boolean}){
   const [filter,filterBy]=useState("")
   const [search,setSearch]=useState("")
   const [selected,select]=useState("")
+  const [returnTo,setReturnTo]=useState("")
+  const reviewButton=useRef<HTMLButtonElement>(null)
+  const searchBox=useRef<HTMLInputElement>(null)
+  // The register unmounts during review. Its old button cannot receive focus.
+  // A decision can also remove the applicant from the filtered register.
+  useEffect(()=>{
+    if(!returnTo||selected)return
+    const frame=requestAnimationFrame(()=>{
+      if(document.activeElement===document.body){
+        const target=reviewButton.current??searchBox.current
+        target?.focus()
+      }
+      setReturnTo("")
+    })
+    return ()=>cancelAnimationFrame(frame)
+  },[returnTo,selected])
   const [error,setError]=useState("")
   const [revision,refresh]=useState(0)
   const [notice,setNotice]=useState("")
@@ -90,7 +106,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
     {options&&tab==="New application"&&<FormDialog title="New application" onDismiss={()=>setTab("Register")}><AdmissionForm options={options} school={school}
       received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></FormDialog>}
     {options&&tab==="Register"&&<div className="space-y-4">
-      {app?<FormDialog title="Review application" onDismiss={()=>select("")} feedback={notice}>
+      {app?<FormDialog title="Review application" onDismiss={()=>{setReturnTo(app.id);select("")}} feedback={notice}>
         <Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}/></FormDialog>:
       <section className={panel+" @container/register self-start"}>
         <div className="flex flex-wrap items-center gap-3">
@@ -98,7 +114,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
           <div className="grid w-full min-w-0 gap-3 @min-[32rem]/register:grid-cols-[minmax(0,1fr)_13rem] @min-[56rem]/register:w-[38rem]">
             <div className="relative min-w-0">
               <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/>
-              <Input className="h-11 pl-9" type="search" aria-label="Search applications" placeholder="Learner, guardian or reference" value={search} onChange={e=>{setSearch(e.target.value);select("")}}/>
+              <Input ref={searchBox} className="h-11 pl-9" type="search" aria-label="Search applications" placeholder="Learner, guardian or reference" value={search} onChange={e=>{setSearch(e.target.value);select("")}}/>
             </div>
             <select className={control+" h-11 truncate"} aria-label="Application status" value={filter} onChange={e=>{filterBy(e.target.value);select("")}}>
           <option value="">All statuses</option>{statuses.map(s=><option key={s} value={s}>{s==="waitlisted"?"Waiting list · oldest application first":title(s)}</option>)}
@@ -115,7 +131,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
             <Button onClick={openForm}><Plus/>Start an application</Button>}
         </div>}
         {split&&<div className="max-h-[55vh] space-y-2 overflow-y-auto">
-          {visible.map((r,i)=><button type="button" key={r.id} onClick={()=>{select(r.id);setNotice("")}}
+          {visible.map((r,i)=><button type="button" key={r.id} ref={r.id===returnTo?reviewButton:undefined} onClick={()=>{select(r.id);setNotice("")}}
             className={"block w-full break-words rounded-xl border p-3 text-left "+(selected===r.id?"border-primary bg-muted":"hover:bg-muted")}>
             <strong>{filter==="waitlisted"&&!search?"#"+(i+1)+" · ":""}{r.applicant_first_name} {r.applicant_last_name}</strong>
             <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span className="rounded-md bg-secondary px-2 py-1 font-medium text-secondary-foreground capitalize">{title(r.status)}</span>{r.created_at?.slice(0,10)} · {r.intake?.academic_year} {r.intake?.register_name}</p>

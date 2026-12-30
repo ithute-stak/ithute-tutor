@@ -701,10 +701,14 @@ async function isolateRoutes(context, errors) {
   })
 }
 
-async function historyAfterSession(page, name, errors, endSession) {
+async function historyAfterSession(page, name, errors, endSession, chrome = false) {
   // Reuse only the disposable local cookie, in memory, so the second browser
   // observes server-side expiry or revocation even with its old cookie intact.
-  const engine = await webkit.launch({headless: true})
+  // Keep Chrome's native history cache enabled. Measure actual pageshow events
+  // separately from the synthetic restoration tests in tutor-browser.cjs.
+  const engine = chrome
+    ? await chromium.launch({channel: "chrome", headless: true, ignoreDefaultArgs: ["--disable-back-forward-cache"]})
+    : await webkit.launch({headless: true})
   try {
     const context = await engine.newContext({
       ignoreHTTPSErrors: true, serviceWorkers: "block", timezoneId: "Africa/Maseru",
@@ -722,6 +726,9 @@ async function historyAfterSession(page, name, errors, endSession) {
       if (location.pathname !== "/dashboard/operations") return
       window.addEventListener("pageshow", event => {
         if (sessionStorage.getItem("probe") !== "armed") return
+        const navigation = performance.getEntriesByType("navigation")[0]
+        const reasons = navigation?.notRestoredReasons?.reasons?.map(item => item.reason) || []
+        sessionStorage.setItem("cacheReasons", JSON.stringify(reasons))
         sessionStorage.setItem("returnMode", event.persisted ? "cache" : "navigation")
         function sample() {
           sessionStorage.setItem("sampled", "yes")
@@ -742,14 +749,15 @@ async function historyAfterSession(page, name, errors, endSession) {
     await requireSignIn(tab, "/dashboard/operations")
     const result = await tab.evaluate(() => ({
       mode: sessionStorage.getItem("returnMode"), stale: sessionStorage.getItem("stale"),
-      sampled: sessionStorage.getItem("sampled")
+      sampled: sessionStorage.getItem("sampled"), reasons: sessionStorage.getItem("cacheReasons")
     }))
     assert.ok(["cache", "navigation"].includes(result.mode))
     assert.equal(result.sampled, "yes")
     assert.equal(result.stale, null)
     assert.ok(!/Drew (north|south)|Stay register/.test(await tab.locator("body").innerText()))
     await request(tab, "operations/boarding", 401)
-    console.log("PASS WebKit history", name, result.mode, "Back required sign-in, old register absent")
+    console.log(chrome ? "PASS Chrome history" : "PASS WebKit history", name, result.mode, result.reasons,
+      "Back required sign-in, old register absent")
   } finally {
     await engine.close()
   }
@@ -870,7 +878,9 @@ async function exercise(browser, name, width, other) {
     const background = await backgroundRegister(page, name, errors)
     const switched = other ? await backgroundRegister(page, name, errors) : null
     await page.bringToFront()
-    await historyAfterSession(page, name, errors, () => endSchoolSession(page, name, width, seed))
+    // Both browsers leave the private view before the same single expiry/logout.
+    await historyAfterSession(page, name, errors, () =>
+      historyAfterSession(page, name, errors, () => endSchoolSession(page, name, width, seed), true))
     await visibility(background, false)
     await requireSignIn(background, "/dashboard/operations")
     assert.equal(await background.getByText("Stay register", {exact: true}).count(), 0)

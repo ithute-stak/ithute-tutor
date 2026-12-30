@@ -432,8 +432,18 @@ async function review(browser, width) {
     return app
   }, async page => {
     await page.goto(origin + "/dashboard/admissions")
-    await keyboardOpen(page.getByRole("button", {name: /Synthetic Learner/}))
+    const applicant = page.getByRole("button", {name: /Synthetic Learner/})
+    const search = page.getByLabel("Search applications")
+    await search.fill("Synthetic")
+    await page.getByLabel("Application status").selectOption("under_review")
+    await keyboardOpen(applicant)
     const dialog = page.getByRole("dialog")
+    await dialog.getByText("Flagged for review").waitFor()
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({state: "hidden"})
+    await page.waitForFunction(node => document.activeElement === node, await applicant.elementHandle(), {timeout: 3000})
+    assert.deepEqual(writes, [])
+    await page.keyboard.press("Enter")
     const button = name => dialog.getByRole("button", {name, exact: true})
     const flag = dialog.getByRole("checkbox", {name: /I reviewed the flagged answers/})
     await dialog.getByText("Flagged for review").waitFor()
@@ -461,6 +471,13 @@ async function review(browser, width) {
     await button("Placement and guardian").click()
     await dialog.getByText(/Otherwise contact a school administrator/).waitFor()
     assert.equal(await button("Enrol & link guardian").count(), 0)
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({state: "hidden"})
+    await page.waitForFunction(node => document.activeElement === node, await search.elementHandle(), {timeout: 3000})
+    assert.equal(await applicant.count(), 0)
+    assert.equal(await search.inputValue(), "Synthetic")
+    assert.equal(await page.getByLabel("Application status").inputValue(), "under_review")
+    console.log("PASS admissions focus", width, "applicant after dismissal, search after filtered approval")
     assert.deepEqual(writes, ["POST " + files + "/" + id(8), "PUT " + files + "/" + id(9),
       "PUT " + root + "/applications/" + app.id + "/decision"])
     console.log("PASS admissions review", width, "replacement ID, document and eligibility gates, registrar scope")
@@ -561,13 +578,21 @@ async function booking(browser, width) {
     await dialog.getByLabel("Start time").fill("08:59")
     await dialog.getByLabel("End time").fill("10:00")
     await button("Save booking").click()
-    await dialog.getByText(conflict).waitFor()
+    await dialog.getByRole("status").filter({hasText: conflict}).waitFor()
+    assert.equal(await dialog.getByLabel("Purpose").inputValue(), "Lab practical")
     await scanScreen(page, "booking")
     await dialog.getByLabel("Start time").fill("09:00")
     await button("Save booking").click()
     await page.getByText("Lab practical · 12 attending").waitFor()
     assert.deepEqual(attempts, ["08:59", "09:00"])
     assert.equal(await button("Reschedule").count(), 1)
+    const focus = await page.evaluate(() => {
+      const node = document.activeElement
+      return {tag: node.tagName, hidden: Boolean(node.closest('[inert],[aria-hidden="true"]')),
+        label: node.getAttribute("aria-label") || (node.tagName === "BUTTON" ? node.innerText : "")}
+    })
+    assert.equal(focus.hidden, false)
+    console.log("Booking focus after save", width, JSON.stringify(focus))
     console.log("PASS room booking", width, "weekly conflict feedback, retry, adjacent booking and reload")
   })
 }
