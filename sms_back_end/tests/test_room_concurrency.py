@@ -49,7 +49,7 @@ def scope(conn, schema):
     assert conn.scalar(text("SELECT current_schema()")) == schema
 
 
-def race_for_reservation(engine, schema, first, second, message):
+def race_for_reservation(engine, schema, first, second, message, *, expected_status=409):
     backend = Queue()
 
     def compete():
@@ -79,8 +79,57 @@ def race_for_reservation(engine, schema, first, second, message):
                 sleep(0.02)
         with pytest.raises(HTTPException, match=message) as rejected:
             rival.result(timeout=12)
-        assert rejected.value.status_code == 409
+        assert rejected.value.status_code == expected_status
     return winner
+
+
+def test_role_change_while_booking_waits_for_school_lock(reservation_store):
+    from database.multi_tenant_school_management.models import SchoolMembership, User
+    from routes.workspace_access import AccessAction, change_access
+
+    engine, schema = reservation_store
+    sid = uuid4()
+    owner = SchoolContext(sid, "school_admin", uuid4(), uuid4())
+    previous = SchoolContext(sid, "school_admin", uuid4(), uuid4())
+    with engine.begin() as conn:
+        scope(conn, schema)
+        for table in ("users", "school_memberships"):
+            conn.exec_driver_sql(f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)")
+        with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
+            db.add(School(id=sid, name=schema, category="primary_school"))
+            db.flush()
+            for actor in (owner, previous):
+                db.add(User(id=actor.user_id, username=str(actor.user_id), role="school_admin", school_id=sid,
+                            channel="local_school", email=f"{actor.user_id}@example.org"))
+                db.flush()
+                db.add(SchoolMembership(id=actor.membership_id, school_id=sid, user_id=actor.user_id,
+                                        role=actor.role, is_active=True))
+            db.flush()
+            room_id = rooms.save_room(rooms.Room(school_id=sid, name="Studio", revision=0), db, owner)["id"]
+
+    change = AccessAction(role="registrar", active=True, expected_role="school_admin",
+                          expected_active=True, reason="Synthetic calendar permission check")
+    draft = rooms.Booking(school_id=sid, revision=0, room=room_id, day=date(2027, 1, 4),
+                          starts="11:00", ends="12:00", size=1, purpose="Stale role")
+
+    def submit(db):
+        # Normal authorization still sees the old role before the other
+        # transaction commits. Keep this identity-map entry alive across the wait.
+        member = db.get(SchoolMembership, previous.membership_id)
+        assert member.is_active and member.role == "school_admin"
+        rooms.book(draft, db, previous)
+
+    race_for_reservation(engine, schema,
+                         lambda db: change_access(previous.membership_id, change, db, owner),
+                         submit, "permissions changed", expected_status=403)
+    with engine.begin() as conn:
+        scope(conn, schema)
+        assert conn.scalar(text("SELECT role FROM school_memberships WHERE id=:id"),
+                           {"id": previous.membership_id}) == "registrar"
+        assert conn.scalar(text("SELECT count(*) FROM room_bookings")) == 0
+        assert conn.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 0
+        event = conn.execute(text("SELECT actor_id, subject_id FROM tutor_access_log WHERE action='staff.access'")).one()
+        assert tuple(event) == (owner.user_id, previous.user_id)
 
 
 def test_contending_room_writers_recheck_after_commit(reservation_store):

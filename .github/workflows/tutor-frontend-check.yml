@@ -128,7 +128,15 @@ jobs:
         timeout-minutes: 5
         run: |
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          # Playwright invokes apt itself. Bound stalled mirror reads on this
+          # disposable runner without retrying dpkg or changing the test budget.
+          apt_config=$(sudo mktemp /etc/apt/apt.conf.d/99tutor-webkit-XXXXXXXX)
+          trap 'sudo rm -f -- "$apt_config"' EXIT
+          printf '%s\n' 'Acquire::Languages "none";' 'Acquire::Retries "2";' \
+            'Acquire::http::Timeout "12";' 'Acquire::https::Timeout "12";' | sudo tee "$apt_config" >/dev/null
           timeout -k 5s 170s node "$NODE_PATH/playwright-core/cli.js" install --with-deps webkit
+          sudo rm -f -- "$apt_config"
+          trap - EXIT
           node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
           web=$!
           trap 'kill "$web" 2>/dev/null || true' EXIT
