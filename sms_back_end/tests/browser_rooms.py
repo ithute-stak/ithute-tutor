@@ -21,6 +21,42 @@ def admin_scope(db, name):
     return actor, sid
 
 
+def seed_timetable(db, sid, name, room, term):
+    from datetime import date, time
+    from uuid import uuid4
+    from database.multi_tenant_school_management.models import (
+        Employee, Person, SchoolMembership, Subject, Teacher, User,
+    )
+    from database.multi_tenant_school_management.models.academic_core import (
+        Assessment, TeachingAssignment, TimetableEntry,
+    )
+
+    uid = uuid4()
+    db.add(User(id=uid, username=f"science-{name}", school_id=sid, role="teacher",
+                channel="local_school", email=f"{uid}@example.org"))
+    db.flush()
+    db.add(SchoolMembership(school_id=sid, user_id=uid, role="teacher"))
+    db.flush()
+    employee = Employee(school_id=sid, employee_number=f"SCI-{name}")
+    subject = Subject(name=f"Science {name}")
+    db.add_all([employee, subject, Person(id=uid, first_name="Science", last_name=name,
+                gender="female", date_of_birth=date(1990, 1, 1), nationality="Mosotho")])
+    db.flush()
+    teacher = Teacher(school_id=sid, employee_id=employee.id, user_id=uid)
+    db.add(teacher)
+    db.flush()
+    scope = dict(school_id=sid, academic_year_id=term.academic_year_id, term_id=term.id)
+    course = dict(**scope, class_id=room.id, teacher_id=teacher.id, subject_id=subject.id)
+    assignment = TeachingAssignment(**course)
+    db.add(assignment)
+    db.flush()
+    day = date(2025, 2, 11)
+    db.add(TimetableEntry(**scope, teaching_assignment_id=assignment.id, day_of_week=day.isoweekday(),
+                          start_time=time(11), end_time=time(12), room="SCIENCE   LAB"))
+    db.add(Assessment(**course, title="Science practical", max_score=50, assessment_date=day))
+    db.flush()
+
+
 def seed_register(name):
     from datetime import date, timedelta
     from secrets import token_urlsafe
@@ -58,9 +94,12 @@ def seed_register(name):
         db.add_all([year, grade])
         db.flush()
         room = Class(name="A", grade_id=grade.id)
-        db.add_all([room, AcademicTerm(school_id=sid, academic_year_id=year.id, name="First", **dates)])
+        term = AcademicTerm(school_id=sid, academic_year_id=year.id, name="First", **dates)
+        db.add_all([room, term])
         db.flush()
         db.add(SchoolClass(school_id=sid, class_id=room.id, capacity=25))
+        db.flush()
+        seed_timetable(db, sid, name, room, term)
         for first in ("Avery", "Blake", "Casey", "Drew", "Ellis"):
             # Boarders belong to the current term, outside the historical register.
             boarder = first in ("Drew", "Ellis")
@@ -128,17 +167,19 @@ def check_records():
             assert (session.revoked, session.expired) == ((False, True) if name == "north" else (True, None))
             print("PASS session audit", name, "expired" if name == "north" else "revoked")
             saved = db.execute(text("""
-                SELECT id, purpose FROM room_bookings WHERE school_id=:sid ORDER BY starts
+                SELECT id, purpose, assessment FROM room_bookings WHERE school_id=:sid ORDER BY starts
             """), {"sid": sid}).all()
             audited = db.execute(text("""
                 SELECT actor_id, details->>'id' FROM tutor_access_log
                 WHERE school_id=:sid AND action='booking.save'
             """), {"sid": sid}).all()
-            assert len(saved) == len(audited) == 3
+            assert len(saved) == len(audited) == 5
             assert [row.purpose for row in saved[:2]] == [name + " lesson", "Lab practical"]
             assert saved[2].purpose in ("Race A", "Race B")
+            assert [row.purpose for row in saved[3:]] == ["Science practical", "After assessment"]
+            assert saved[3].assessment and sum(r.assessment is not None for r in saved) == 1
             assert set(audited) == {(actor, str(row.id)) for row in saved}
-            print("PASS booking audit", name, "three saved bookings and one matching event per booking")
+            print("PASS booking audit", name, "five saved bookings and one matching event per booking")
             from database.multi_tenant_school_management.models import StudentAttendance
             marks = db.query(StudentAttendance).filter_by(school_id=sid).all()
             assert len(marks) == 3 and {str(m.attendance_date) for m in marks} == {"2025-02-03"}

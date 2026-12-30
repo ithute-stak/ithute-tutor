@@ -418,6 +418,48 @@ async function boarding(page, name, width, sid, other) {
   return {sid, id: stay.id, room: suite.id, student: drew.id}
 }
 
+async function linkedBookings(page, seed, other) {
+  const sid = seed.school_id
+  const date = "2025-02-11"
+  const read = () => request(page, "rooms?day=" + date, 200, sid)
+  const plan = await read()
+  assert.equal(plan.lessons.length, 1)
+  assert.equal(plan.assessments.length, 1)
+  assert.deepEqual(plan.unconfirmed, [])
+  const assignment = plan.lessons[0].assignment
+  const assessment = plan.assessments[0].id
+  const hall = await request(page, "rooms/room", 200, sid,
+    {school_id: sid, revision: 0, name: "Study hall", capacity: 12}, "PUT")
+  const slot = {...seed, day: date, starts: "12:00", ends: "13:00", purpose: "Science practical"}
+  const save = (status, changes) => request(page, "rooms/booking", status, sid, {...slot, ...changes}, "PUT")
+
+  // The timetable uses a differently cased and spaced spelling of the lab.
+  const overlap = {starts: "11:59", ends: "12:30"}
+  assert.match((await save(409, overlap)).detail, /Weekly period/)
+  assert.match((await save(409, {...overlap, room: hall.id, assignment, assessment})).detail, /Weekly period/)
+  await save(422, {assessment})
+  if (other) {
+    await save(422, {assignment, assessment: other.assessment})
+    await save(422, {assignment: other.assignment, assessment})
+  }
+  assert.deepEqual((await read()).bookings, [])
+  const exam = await save(200, {assignment, assessment})
+  const after = {starts: "13:00", ends: "14:00"}
+  assert.match((await save(409, {...after, assignment, assessment})).detail, /Assessment already reserved/)
+  assert.match((await save(409, {starts: "12:59", ends: "13:30"})).detail, /already reserved/)
+  assert.match((await save(409, {assignment, room: hall.id})).detail, /already reserved/)
+  await save(409, {id: exam.id, revision: 1, ...after})
+  const next = await save(200, {...after, purpose: "After assessment"})
+  const saved = await read()
+  assert.deepEqual(saved.bookings.map(b => [b.id, b.assessment, b.revision]),
+    [[exam.id, assessment, 1], [next.id, null, 1]])
+  assert.equal(saved.bookings[0].starts, plan.lessons[0].ends)
+  assert.equal(saved.bookings[0].ends, saved.bookings[1].starts)
+  console.log("PASS linked bookings", seed.purpose,
+    "weekly class, linked assessment, shared assignment and both boundaries")
+  return {assignment, assessment}
+}
+
 async function requireSignIn(page, next) {
   await page.waitForURL(url => url.origin === origin && url.pathname === "/login" &&
     url.searchParams.get("next") === next)
@@ -439,7 +481,8 @@ async function schoolSignIn(page, email) {
   ])
   assert.equal(login.status(), 200)
   assert.equal(login.headers()["cache-control"], "no-store")
-  assert.deepEqual(await login.json(), {signed_in: true})
+  // A full-page sign-in navigation discards the prior document’s response body.
+  // Check the new page’s authenticated workspace and cookie instead.
   await page.waitForURL(origin + "/dashboard")
   return (await workspace.json()).school.id
 }
@@ -604,6 +647,7 @@ async function exercise(browser, name, width, other) {
     assert.equal(after.bookings[2].id, winner.data.id)
     assert.equal(after.bookings[2].purpose, winner.purpose)
     console.log("PASS concurrent requests", width, name, "one 200, one 409, one saved reservation")
+    const linked = await linkedBookings(page, seed, other?.linked)
     const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
     const application = await admissions(page, name, width, sid, other?.application)
     const stay = await boarding(page, name, width, sid, other?.stay)
@@ -613,7 +657,7 @@ async function exercise(browser, name, width, other) {
     assert.deepEqual(errors, [])
     console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and session end")
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")
-    return {seed, reportScope, application, stay}
+    return {seed, reportScope, application, stay, linked}
   } catch (e) {
     console.error({name, errors, screen: (await page.locator("body").innerText()).slice(0, 500)})
     throw e
