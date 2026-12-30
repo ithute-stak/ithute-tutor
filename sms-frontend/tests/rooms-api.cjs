@@ -749,16 +749,27 @@ async function historyAfterSession(page, name, errors, endSession, chrome = fals
     tab.on("pageerror", e => errors.push(e.message))
     await tab.addInitScript(() => {
       if (location.pathname !== "/dashboard/operations") return
+      // A revalidation reload can fire another pageshow before sign-in. Never
+      // overwrite the first return or mistake a reload for a restored document.
+      function trace(kind, event) {
+        const events = JSON.parse(sessionStorage.getItem("lifecycle") || "[]")
+        const nav = performance.getEntriesByType("navigation")[0]
+        const reasons = nav?.notRestoredReasons?.reasons?.map(item => item.reason) || []
+        events.push({kind, persisted: event.persisted, navigation: nav?.type, reasons})
+        sessionStorage.setItem("lifecycle", JSON.stringify(events))
+      }
+      window.addEventListener("pagehide", event => trace("hide", event))
       window.addEventListener("pageshow", event => {
-        if (sessionStorage.getItem("probe") !== "armed") return
-        const navigation = performance.getEntriesByType("navigation")[0]
-        const reasons = navigation?.notRestoredReasons?.reasons?.map(item => item.reason) || []
-        sessionStorage.setItem("cacheReasons", JSON.stringify(reasons))
-        sessionStorage.setItem("returnMode", event.persisted ? "cache" : "navigation")
-        function sample() {
-          sessionStorage.setItem("sampled", "yes")
+        if (!event.isTrusted || sessionStorage.getItem("probe") !== "armed") return
+        trace("show", event)
+        function checkPrivateText() {
           const content = document.body?.innerText || ""
           if (/Drew (north|south)|Stay register/.test(content)) sessionStorage.setItem("stale", "yes")
+        }
+        checkPrivateText()
+        function sample() {
+          sessionStorage.setItem("sampled", "yes")
+          checkPrivateText()
           if (location.pathname === "/dashboard/operations") requestAnimationFrame(sample)
         }
         requestAnimationFrame(sample)
@@ -773,15 +784,16 @@ async function historyAfterSession(page, name, errors, endSession, chrome = fals
     await tab.goBack({waitUntil: "commit"})
     await requireSignIn(tab, "/dashboard/operations")
     const result = await tab.evaluate(() => ({
-      mode: sessionStorage.getItem("returnMode"), stale: sessionStorage.getItem("stale"),
-      sampled: sessionStorage.getItem("sampled"), reasons: sessionStorage.getItem("cacheReasons")
+      events: JSON.parse(sessionStorage.getItem("lifecycle") || "[]"),
+      stale: sessionStorage.getItem("stale"), sampled: sessionStorage.getItem("sampled")
     }))
-    assert.ok(["cache", "navigation"].includes(result.mode))
+    const firstShow = result.events.find(event => event.kind === "show")
+    assert.ok(firstShow, "Expected a native pageshow on Back")
     assert.equal(result.sampled, "yes")
     assert.equal(result.stale, null)
     assert.ok(!/Drew (north|south)|Stay register/.test(await tab.locator("body").innerText()))
     await request(tab, "operations/boarding", 401)
-    console.log(chrome ? "PASS Chrome history" : "PASS WebKit history", name, result.mode, result.reasons,
+    console.log(chrome ? "PASS Chrome history" : "PASS WebKit history", name, firstShow.persisted ? "cache" : "navigation", JSON.stringify(result.events),
       "Back required sign-in, old register absent")
   } finally {
     await engine.close()

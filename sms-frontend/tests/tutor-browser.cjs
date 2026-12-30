@@ -1,6 +1,7 @@
 // Exercise the actual Next build with synthetic responses. No school login or external API.
 const assert = require("node:assert/strict")
 const { chromium, webkit } = require("playwright-core")
+const readerMode = process.argv[2] === "--reader"
 const origin = "http://127.0.0.1:3217"
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0")
 const school = (n, name) => ({
@@ -54,6 +55,7 @@ async function fixture(browser, width, api, exercise) {
   })
   try {
     await exercise(page)
+    if (readerMode) await page.waitForTimeout(800)
     assert.deepEqual(errors, [])
   } catch (error) {
     console.error({width, paths: [...paths], errors, screen: (await page.locator("body").innerText()).slice(0, 750)})
@@ -66,6 +68,7 @@ async function fixture(browser, width, api, exercise) {
 async function keyboardOpen(control) {
   await control.focus()
   assert.ok(await control.evaluate(node => document.activeElement === node))
+  if (readerMode) await control.page().waitForTimeout(650)
   await control.press("Enter")
 }
 
@@ -182,6 +185,12 @@ async function checkDialog(page, screen) {
 }
 
 async function scanScreen(page, screen) {
+  // The separate Orca pass lets speech settle without navigating away for
+  // contrast sampling. The full Chrome pass always runs the axe gates.
+  if (readerMode) {
+    await page.waitForTimeout(1100)
+    return
+  }
   if (["attendance", "admissions", "booking"].includes(screen)) await checkDialog(page, screen)
   if (!await page.evaluate(() => Boolean(window.axe))) {
     await page.addScriptTag({path: require.resolve("axe-core/axe.min.js")})
@@ -608,6 +617,19 @@ async function booking(browser, width) {
 }
 
 async function main() {
+  if (readerMode) {
+    const browser = await chromium.launch({channel: "chrome", headless: false, slowMo: 90,
+      args: ["--force-renderer-accessibility", "--disable-background-networking"]})
+    try {
+      await attendance(browser, 1280, true)
+      await review(browser, 1280)
+      await occupancy(browser, 1280)
+      await booking(browser, 1280)
+    } finally {
+      await browser.close()
+    }
+    return
+  }
   if (process.argv[2] === "--webkit") {
     const engine = await webkit.launch({headless: true})
     try {
