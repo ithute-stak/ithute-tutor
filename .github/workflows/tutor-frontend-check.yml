@@ -7,6 +7,7 @@ on:
       - ".github/workflows/tutor-frontend-check.yml"
       - "sms_back_end/tests/browser_rooms.py"
       - "sms_back_end/tests/browser_recovery.py"
+      - "sms_back_end/tests/browser_load.py"
       - "sms_back_end/routes/academic_core.py"
       - "sms_back_end/routes/auth.py"
       - "sms_back_end/utils/auth/local_school.py"
@@ -85,6 +86,7 @@ jobs:
         run: |
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
           export BROWSER_PASSWORD="$(openssl rand -hex 20)"
+          printf '::add-mask::%s\n' "$BROWSER_PASSWORD"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
             -addext subjectAltName=IP:127.0.0.1 -keyout "$RUNNER_TEMP/room.key" -out "$RUNNER_TEMP/room.crt"
           runtime=postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/tutor_browser_test
@@ -103,6 +105,7 @@ jobs:
           DATABASE_URL="$runtime" timeout 110 node tests/rooms-api.cjs
           cd ../sms_back_end
           DATABASE_URL="$runtime" PYTHONPATH=. timeout 20 python tests/browser_rooms.py --verify
+          printf 'BROWSER_PASSWORD=%s\n' "$BROWSER_PASSWORD" >> "$GITHUB_ENV"
       - name: Rehearse synthetic PostgreSQL recovery and check school isolation
         working-directory: sms_back_end
         timeout-minutes: 3
@@ -110,3 +113,11 @@ jobs:
           PG_CONTAINER: ${{ job.services.postgres.id }}
           PYTHONPATH: .
         run: timeout -k 5s 140s python tests/browser_recovery.py
+      - name: Check two-school request latency and competing saves on the restored copy
+        working-directory: sms_back_end
+        timeout-minutes: 3
+        env:
+          DATABASE_URL: postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/tutor_browser_restore
+          TUTOR_FRONTEND_URL: https://127.0.0.1:3218
+          PYTHONPATH: .
+        run: timeout -k 5s 120s python -u tests/browser_load.py
