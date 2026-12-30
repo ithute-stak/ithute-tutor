@@ -32,6 +32,10 @@ class AdmissionCreate(BaseModel):
 
 
 class AdmissionDecision(BaseModel):
+    # Bind a review to the operator and status seen when that tab opened.
+    # Permissions and the recorded reviewer still come from SchoolContext.
+    expected_reviewer: UUID | None = None
+    expected_status: str | None = Field(default=None, min_length=1, max_length=40)
     reviewed_document_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=4)
     eligibility_reviewed: bool = Field(default=False, strict=True)
     verified_guardian: bool = False
@@ -132,6 +136,7 @@ def get_application(
     application_id: UUID,
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+    response: Response = None,
 ):
     application = db.query(AdmissionApplication).filter(
         AdmissionApplication.id == application_id,
@@ -139,6 +144,8 @@ def get_application(
     ).first()
     if application is None:
         raise HTTPException(404, "Admission application not found")
+    if response is not None:
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     return application
 
 
@@ -175,6 +182,8 @@ def decide_application(
     context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
 ):
     from routes.school_intake import _lock
+    if payload.expected_reviewer is not None and payload.expected_reviewer != context.user_id:
+        raise HTTPException(403, "Reviewer account changed. Reload admissions.")
     _lock(db,context.school_id)
     application = db.query(AdmissionApplication).filter(
         AdmissionApplication.id == application_id,
@@ -184,6 +193,8 @@ def decide_application(
         raise HTTPException(status_code=404, detail="admission application not found")
     from routes.applicant import ensure_current, require_interview, deadline
     ensure_current(db,application)
+    if payload.expected_status is not None and payload.expected_status != application.status:
+        raise HTTPException(412, "Application changed. Review the current status before deciding.")
     validate_admission_transition(application.status, payload.status)
     from routes.school_intake import approval
     from routes.workspace_access import record

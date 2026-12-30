@@ -10,6 +10,7 @@ import Link from "next/link"
 import {Button} from "@/components/ui/button"
 import {Input} from "@/components/ui/input"
 import {AdmissionForm,control,panel,root,type Intake} from "@/components/admission-form"
+import {useAppSelector} from "@/store/hooks"
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
@@ -107,7 +108,8 @@ function Desk({school,admin}:{school:string,admin:boolean}){
       received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></FormDialog>}
     {options&&tab==="Register"&&<div className="space-y-4">
       {app?<FormDialog title="Review application" onDismiss={()=>{setReturnTo(app.id);select("")}} feedback={notice}>
-        <Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}/></FormDialog>:
+        <Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}
+          replace={current=>setRows(rows=>rows.map(row=>row.id===current.id?current:row))}/></FormDialog>:
       <section className={panel+" @container/register self-start"}>
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="mr-auto text-lg font-semibold">Application register</h2>
@@ -176,7 +178,12 @@ function Settings({school,options,admin,save}:{school:string,options:Intake,admi
   </fieldset>
 }
 
-function Review({app,school,admin,options,update}:{app:Application,school:string,admin:boolean,options:Intake,update:(s:string)=>void}){
+function Review({app,school,admin,options,update,replace}:{app:Application,school:string,admin:boolean,options:Intake,update:(s:string)=>void,replace:(current:Application)=>void}){
+  const {verifySchoolSession}=useSchoolWorkspace()
+  const reviewer=useAppSelector(state=>state.auth.user?.id)
+  const panelRef=useRef<HTMLFieldSetElement>(null)
+  const [unconfirmed,setUnconfirmed]=useState(false)
+  const retryStatus=useRef<HTMLButtonElement>(null)
   const [docs,setDocs]=useState<Evidence[]>([])
   const [place,setPlace]=useState<Placement>()
   const [reason,setReason]=useState("")
@@ -192,6 +199,9 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
   const reloadMessage=useRef<HTMLParagraphElement>(null)
   const userReload=useRef(false)
   const staleDecision=useRef(false)
+  useEffect(()=>{
+    if(unconfirmed&&!busy)retryStatus.current?.focus()
+  },[unconfirmed,busy])
   useEffect(()=>{
     if(error&&!busy&&staleDecision.current){
       staleDecision.current=false
@@ -227,6 +237,11 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     return ()=>c.abort()
   },[school,app.intake,file,allocation,tick])
   async function run(fn:()=>Promise<string>){
+    // A different reviewer can share the school, role and browser cookies.
+    // Verification retry never resumes a pending decision or document action.
+    const original=panelRef.current
+    if(busy||!reviewer||!original||!(await verifySchoolSession())||
+      !original.isConnected||original!==panelRef.current||document.hidden)return
     setBusy(true);setError("");setDocumentStatus("")
     try{const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setEligibilityReviewed(false);setRoom("")}}
     catch(e){
@@ -239,7 +254,26 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
       setError(failure(e))
     }finally{setBusy(false)}
   }
-  const config={headers:headers(school)}
+  const config={headers:headers(school),skipAuthRefresh:true}
+  async function readDecision(){
+    // Consult the current record without claiming who submitted the decision.
+    // Keep all writes unavailable if the status read also fails.
+    setDocs([]);confirm(false);setEligibilityReviewed(false);setSetup("");setRoom("")
+    try{
+      const {data,headers:responseHeaders}=await api.get<Application>(root+"/applications/"+app.id,
+        {...config,headers:{...config.headers,"Cache-Control":"no-cache"}})
+      if(data.id!==app.id||responseHeaders["x-tutor-user-id"]!==reviewer){
+        window.location.reload()
+        return ""
+      }
+      replace(data)
+      setUnconfirmed(false)
+      return "The register shows this application as "+title(data.status)+". Review it before taking further action."
+    }catch{
+      setUnconfirmed(true)
+      return ""
+    }
+  }
   async function download(d:Evidence){
     const {data}=await api.get<Blob>(file+"/"+d.id,{...config,responseType:"blob"})
     const a=document.createElement("a")
@@ -249,13 +283,19 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
   }
   async function decide(status:string){
     const accepting = status === "accepted"
-    const {data}=await api.put(root+"/applications/"+app.id+"/decision",{
-      status,
+    const {data}=await api.put<Application>(root+"/applications/"+app.id+"/decision",{
+      status,expected_reviewer:reviewer,expected_status:app.status,
       reviewed_document_ids: accepting && app.intake ? docs.map(doc => doc.id) : undefined,
       eligibility_reviewed: accepting && eligibilityReviewed,
       verified_guardian: accepting && admin && verified,
       ...(reason?{notes:reason}:{})
-    },config)
+    },config).catch(e=>{
+      const code=isAxiosError(e)?e.response?.status:undefined
+      if(!code||code>=500||[401,403,408,412].includes(code))return {data:null}
+      throw e
+    })
+    if(!data)return readDecision()
+    replace(data)
     return data.status==="waitlisted"?"Added to the waiting list. Review again when a place opens.":"Application "+title(data.status)+"."
   }
   async function enrol(){
@@ -266,7 +306,11 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
   }
   const reviewing=["submitted","under_review","waitlisted"].includes(app.status)
   const ready=!app.intake || (docs.length>0&&docs.every(d=>d.status==="verified"))
-  return <fieldset disabled={busy} className={panel}>
+  if(unconfirmed)return <fieldset ref={panelRef} disabled={busy} className={panel}>
+    <p id="decision-unconfirmed" role="alert">Decision unconfirmed. Reload the current application before continuing.</p>
+    <Button ref={retryStatus} type="button" aria-describedby="decision-unconfirmed" onClick={()=>run(readDecision)}>Reload application</Button>
+  </fieldset>
+  return <fieldset ref={panelRef} disabled={busy} className={panel}>
     <h2 className="break-words text-xl font-semibold">{app.applicant_first_name} {app.applicant_last_name}</h2>
     <p className="break-all text-xs text-muted-foreground">{app.id}</p>
     <p>{app.intake?.academic_year||place?.year} {place?.start&&(" · "+(place.scheduled?"Reserved until ":"Enrolment start ")+place.start)}</p>

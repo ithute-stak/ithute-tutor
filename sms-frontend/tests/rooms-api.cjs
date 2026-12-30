@@ -330,11 +330,55 @@ async function admissions(page, name, width, sid, other) {
   await button("Decision").click()
   assert.ok(await button("Approve").isDisabled())
   await eligibility.check()
-  const [accepted] = await Promise.all([onResponse(decision, "PUT"), button("Approve").click()])
-  assert.equal(accepted.status(), 200)
-  assert.deepEqual(accepted.request().postDataJSON().reviewed_document_ids, current.map(d => d.id))
-  assert.equal((await accepted.json()).status, "accepted")
+  const reviewer = (await request(page, "auth/me", 200)).id
+  const previous = await read("applications/" + aid)
+  const expected = {...accept, expected_reviewer:reviewer, expected_status:previous.status,
+    reviewed_document_ids:current.map(d => d.id), verified_guardian:false}
+  await write(decision, {...expected, expected_reviewer:grade.id}, 403)
+  await write(decision, {...expected, expected_status:"withdrawn"}, 412)
+  assert.equal((await read("applications/" + aid)).status, previous.status)
+  const decisionUrl = origin + "/api/" + path + decision
+  const recordUrl = origin + "/api/" + path + "applications/" + aid
+  const calls = []
+  const track = req => {
+    if (req.url() === decisionUrl || req.url() === recordUrl || req.url().includes("/auth/refresh")) {
+      calls.push([req.method(), req.url()])
+      if (req.url() === decisionUrl) assert.deepEqual(req.postDataJSON(), expected)
+    }
+  }
+  page.on("request", track)
+  if (name === "north") {
+    let committed
+    await page.route(decisionUrl, async route => {
+      const res = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+      committed = [res.status(), (await res.json()).status]
+      await route.abort("failed")
+    }, {times: 1})
+    await page.route(recordUrl, route => route.abort("internetdisconnected"), {times: 1})
+    await button("Approve").click()
+    const reloadApp = button("Reload application")
+    await reloadApp.waitFor()
+    assert.deepEqual(committed, [200, "accepted"])
+    assert.equal(await button("Approve").count(), 0)
+    await page.waitForFunction(el => el === document.activeElement, await reloadApp.elementHandle(), {timeout: 3500})
+    const [recovery] = await Promise.all([onResponse("applications/" + aid, "GET"), page.keyboard.press("Enter")])
+    assert.equal(recovery.status(), 200)
+    assert.equal(recovery.headers()["cache-control"], "private, no-store")
+    assert.equal(recovery.headers()["x-tutor-user-id"], reviewer)
+    await dialog.getByText(/The register shows this application as accepted/).waitFor()
+    assert.deepEqual(calls, [["PUT",decisionUrl],["GET",recordUrl],["GET",recordUrl]])
+    console.log("PASS lost admission decision reply", "failed first read, keyboard retry and no duplicate PUT")
+  } else {
+    const [accepted] = await Promise.all([onResponse(decision, "PUT"), button("Approve").click()])
+    assert.equal(accepted.status(), 200)
+    assert.equal((await accepted.json()).status, "accepted")
+    assert.deepEqual(calls, [["PUT",decisionUrl]])
+  }
   await button("Placement and guardian").waitFor()
+  page.off("request", track)
+  await write(decision, expected, 412)
+  assert.equal((await read("applications/" + aid)).status, "accepted")
+  console.log("PASS guarded admission decision", name, "wrong reviewer, stale status and repeated approval rejected")
   console.log("PASS authenticated admissions", width, name, "two uploads, eligibility, stale approval denial and recovery")
   if (other) console.log("PASS admissions cross-school denial")
   return {sid, files, decision, grade, register: options.registers[0].id}
