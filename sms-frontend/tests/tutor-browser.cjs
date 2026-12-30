@@ -206,6 +206,13 @@ async function scanScreen(page, screen) {
     JSON.stringify(result))
   assert.ok(!blocked, screen + " has a serious or critical accessibility violation")
   if (screen === "occupancy") {
+    if (page.viewportSize().width >= 1024) {
+      const sidebar = page.getByRole("navigation", {name: "Tutor workspace", exact: true})
+      assert.ok(await sidebar.isVisible())
+      assert.ok(await sidebar.getByRole("link").count() > 0)
+      assert.ok(!result.issues.some(rule => rule.rule === "region"), "Desktop content needs a landmark")
+      console.log("PASS sidebar landmark", page.viewportSize().width, "named navigation, no unscoped content")
+    }
     assert.ok(!result.issues.some(rule => rule.rule === "heading-order"), "Room headings must follow the report hierarchy")
   }
 }

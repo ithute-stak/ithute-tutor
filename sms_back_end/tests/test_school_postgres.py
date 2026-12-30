@@ -498,6 +498,7 @@ def test_packages_support_and_expiry(workspace):
 
 def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     from datetime import date
+    from decimal import Decimal
     from routes.school_setup import configure, Setup, options
     from routes.register import classes, roster, mark, Roll, move, Move
     from routes.academic_core import TeachingAssignmentCreate, create_teaching_assignment
@@ -1010,7 +1011,7 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     assert summary["average"] == 92 and summary["grade"] == card["overall_grade"]
     assert report_pdf(student.id, term.id, db, learner).body.startswith(b"%PDF")
     written = create_assessment(test.model_copy(update={"title": "Written", "assessment_type": "quiz",
-                                                        "weight": 3}), db, staff)
+                                                        "weight": Decimal("3")}), db, staff)
     questions = [quiz.add_quiz_question(written.id, quiz.QuizQuestionCreate(
         prompt=prompt, question_type="long_answer", points=25), db, staff)
         for prompt in ("Explain the method", "Give an example")]
@@ -3853,7 +3854,7 @@ def test_school_fee_planning(workspace):
 
 @pytest.mark.parametrize("automatic", [True,False])
 def test_learner_fee_runs(workspace,automatic,monkeypatch):
-    from datetime import date
+    from datetime import date, datetime, timezone
     from decimal import Decimal
     from database.session import bind_school
     from database.multi_tenant_school_management.models import (
@@ -3892,7 +3893,12 @@ def test_learner_fee_runs(workspace,automatic,monkeypatch):
     payment=FeePayment(school_id=b.id,student_id=user.id,amount_paid=110,payment_number=uuid4().hex[:12])
     db.add(payment)
     db.flush()
-    db.add(StudentCredit(student_id=user.id,source_payment_id=payment.id,amount=110))
+    created = StudentCredit(student_id=user.id,source_payment_id=payment.id,amount=110)
+    before = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.add(created)
+    db.flush()
+    assert created.created_at.tzinfo is None
+    assert before <= created.created_at <= datetime.now(timezone.utc).replace(tzinfo=None)
     db.commit()
     draft=fp.save(fp.Plan(school_id=b.id,year=year.id,grade=grade.id,name="Plan",
         items=[dict(name="Tuition",amount=120,kind="fixed",discount=10)],

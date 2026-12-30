@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -77,7 +78,7 @@ def test_boarding_lifecycle(workspace,monkeypatch):
     with pytest.raises(HTTPException,match="cancelled"):
         change("cancel")
     assert board.dashboard(Response(),db,ctx)["summary"]["occupied"]==1
-    updated = board.configure(policy.model_copy(update=dict(proration="full_term",rent=900)),db,ctx)
+    updated = board.configure(policy.model_copy(update=dict(proration="full_term",rent=Decimal("900.00"))),db,ctx)
     today += timedelta(days=3)
     change("check_out")
     view = board.dashboard(Response(),db,ctx)

@@ -13,7 +13,8 @@ permissions:
   contents: read
 jobs:
   postgres:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     services:
       postgres:
         image: postgres:16
@@ -22,7 +23,7 @@ jobs:
           POSTGRES_PASSWORD: research_test
           POSTGRES_DB: research_test
         ports:
-          - 5432:5432
+          - "127.0.0.1:5432:5432"
         options: >-
           --health-cmd "pg_isready -U research_test -d research_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
@@ -33,14 +34,25 @@ jobs:
       run:
         working-directory: sms_back_end
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Install the codec for the synthetic video regression
+        timeout-minutes: 3
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            timeout -k 5s 75s sudo apt-get -o Acquire::Retries=2 update
+            timeout -k 5s 85s sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          timeout 10 ffmpeg -version
       - run: pip install -r requirements.txt
-      - run: python -m alembic heads
-      - run: python -m unittest discover -s tests -p 'test_market_research*.py' -v
+      - run: timeout 45 python -m alembic heads
+      - run: timeout -k 5s 120s python -m unittest discover -s tests -p 'test_market_research*.py' -v
       - name: Verify school installation, restart and tenant isolation
+        timeout-minutes: 7
         env:
           TUTOR_TEST_DATABASE_URL: postgresql+psycopg2://research_test:research_test@127.0.0.1:5432/tutor_school_test
         run: |
@@ -59,4 +71,4 @@ jobs:
           TUTOR_MIGRATION_DATABASE_URL="$DATABASE_URL" TUTOR_RUNTIME_ROLE=school_runtime \
             DATABASE_URL=postgresql+psycopg2://school_runtime:ci_only_runtime@127.0.0.1:5432/tutor_school_test \
             ./docker-entrypoint.sh python -c 'import main; from utils.startup_seed import run_startup_seed; run_startup_seed()'
-          python -m pytest -q tests --ignore=tests/test_market_research_postgres.py
+          timeout -k 5s 240s python -m pytest -q tests --ignore=tests/test_market_research_postgres.py
