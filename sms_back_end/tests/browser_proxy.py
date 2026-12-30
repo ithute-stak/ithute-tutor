@@ -143,6 +143,13 @@ def application():
         assert not thread.is_alive()
 
 
+def check_denied_workspace(client, expected):
+    response = client.get("/api/schools/workspace")
+    assert response.status_code == expected
+    assert "x-tutor-user-id" not in response.headers
+    assert "school" not in response.json()
+
+
 def check_school(client):
     from browser_rooms import admin_scope
     from database.session import SessionLocal
@@ -153,7 +160,7 @@ def check_school(client):
     redirect = client.get("/api/healthz/", headers={"X-Forwarded-Proto": "http"})
     assert redirect.status_code == 307 and redirect.headers["location"] == ORIGIN + "/api/healthz"
     assert client.get(redirect.headers["location"]).status_code == 200
-    assert client.get("/api/schools/workspace").status_code == 401
+    check_denied_workspace(client, 401)
     preflight = {"Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "X-School-ID"}
     allowed = client.options("/api/schools/workspace", headers=preflight)
     assert allowed.status_code == 200 and allowed.headers["access-control-allow-origin"] == ORIGIN
@@ -176,6 +183,7 @@ def check_school(client):
     assert client.get("/api/auth/me").status_code == 200
     assert client.post("/api/auth/logout").status_code == 200
     assert client.get("/api/auth/me").status_code == 401
+    check_denied_workspace(client, 401)
     print("PASS middleware HTTPS forwarding, CORS, origin, secure cookie, school isolation and logout")
 
 
@@ -227,7 +235,7 @@ def check_shared_session(client, trust):
         assert current.headers["cache-control"] == "private, no-store"
 
     login(client, email)
-    assert client.get("/api/schools/workspace").status_code == 409
+    check_denied_workspace(client, 409)
     memberships = client.get("/api/schools/mine")
     assert memberships.status_code == 200
     assert {(m["school_id"], m["role"]) for m in memberships.json()} == {
@@ -251,7 +259,7 @@ def check_shared_session(client, trust):
         assert changed.status_code == 200 and changed.json()["active"] is False
         assert manager.post("/api/auth/logout").status_code == 200
 
-    assert client.get("/api/schools/workspace").status_code == 403
+    check_denied_workspace(client, 403)
     assert client.get(calendar).status_code == 403
     stale = {"X-School-ID": str(north)}
     assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 403
@@ -279,10 +287,10 @@ def check_shared_session(client, trust):
             SELECT count(*) FROM tutor_access_log WHERE action='staff.access' AND subject_id=:uid
         """), {"uid": uid}) == 0
     assert client.get("/api/auth/me").status_code == 401
-    assert client.get("/api/schools/workspace").status_code == 401
+    check_denied_workspace(client, 401)
     assert client.post(f"/api/schools/{south}/activate").status_code == 401
     assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 401
-    print("PASS workspace identity through TLS for both school roles")
+    print("PASS workspace identity through TLS for both school roles, absent on 401/403/409")
     print("PASS two-school proxy selection, role isolation, scoped revocation, denied stale save, audit and expiry")
 
 

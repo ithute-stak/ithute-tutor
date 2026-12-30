@@ -651,7 +651,20 @@ async function sameRoleReturn(page, width, withActor) {
   await button("Book room").click()
   const draft = page.getByRole("dialog").getByLabel("Purpose")
   await draft.fill("First account draft")
-  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
+  // A transition can still be in progress when the browser freezes the page.
+  // Check synchronously, without letting a Playwright round trip hide a flash.
+  const masked = await draft.evaluate(field => {
+    const save = [...document.querySelectorAll("button")].find(el => el.textContent.trim() === "Save booking")
+    if (!save) throw new Error("Missing save control")
+    const fields = [field, save]
+    for (const el of fields) el.style.transition = "all 4s"
+    const states = () => fields.map(el => getComputedStyle(el).visibility)
+    const before = states()
+    window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}))
+    return [before, states()]
+  })
+  assert.deepEqual(masked, [["visible", "visible"], ["hidden", "hidden"]])
+  console.log("PASS synchronous session lock", width, "transitioning draft and save control")
   assert.equal(await draft.isVisible(), false)
   let switched = false
   let oldReads = 0

@@ -1,6 +1,9 @@
 /* Hide the page and any portals, including student details in an open dialog. */
 .locked > :not(.cover),
 .locked > :not(.cover) * {
+  /* A running visibility transition can override even an important rule.
+     Never let form controls fade out over the first restored frames. */
+  transition: none !important;
   visibility: hidden !important;
 }
 

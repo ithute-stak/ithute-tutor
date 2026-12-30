@@ -666,8 +666,13 @@ async function leaveBookingDraft(context, seed, errors) {
         const stale = [...document.querySelectorAll("input,textarea")].some(field =>
           field.value === "Unsaved south task" && field.getClientRects().length &&
           getComputedStyle(field).visibility === "visible")
-        if (stale || /south lesson|Lab practical|Save booking/.test(document.body?.innerText || "")) {
-          sessionStorage.setItem("staleDraft", "visible")
+        const content = document.body?.innerText || ""
+        const exposed = stale ? "input" : /south lesson|Lab practical/.test(content) ? "booking" :
+          content.includes("Save booking") ? "save control" : null
+        if (exposed && !sessionStorage.getItem("staleDraft")) {
+          const locked = !!document.querySelector('dialog[aria-label="School session"][open]')
+          sessionStorage.setItem("staleDraft", [exposed, locked ? "locked" : "unlocked",
+            sessionStorage.getItem("sampledDraft") ? "frame" : "pageshow"].join(" "))
         }
       }
       inspect()
