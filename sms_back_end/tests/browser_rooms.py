@@ -303,6 +303,25 @@ def check_records():
             events = db.execute(text("""SELECT action,actor_id FROM tutor_access_log
                 WHERE school_id=:sid AND action IN ('attendance.record','learner_leave.approved',
                 'learner_leave.cancelled','learner_leave.request')"""), {"sid": sid}).all()
+            if name == "north":
+                parent = db.execute(text("""SELECT id FROM users WHERE school_id=:sid AND username='parent-north'"""),
+                                    dict(sid=sid)).scalar_one()
+                child = db.execute(text("""SELECT id FROM users WHERE school_id=:sid AND username='Avery-north'"""),
+                                   dict(sid=sid)).scalar_one()
+                args = dict(sid=sid, parent=parent)
+                row = db.execute(text("""SELECT id,student,status FROM learner_leave
+                    WHERE school_id=:sid AND requester=:parent"""), args).one()
+                assert (row.student, row.status) == (child, "withdrawn")
+                audit = db.execute(text("""SELECT action,details FROM tutor_access_log
+                    WHERE school_id=:sid AND actor_id=:parent AND action LIKE 'learner_leave.%'
+                    ORDER BY action"""), args).all()
+                assert [tuple(e) for e in audit] == [
+                    ("learner_leave."+action, {"id":str(row.id)}) for action in ("request", "withdrawn")]
+                removal = db.execute(text("""SELECT actor_id,details FROM tutor_access_log
+                    WHERE school_id=:sid AND subject_id=:parent AND action='family.remove'"""), args).one()
+                assert tuple(removal) == (reviewer, {"learner":str(child)})
+                events = [event for event in events if event.actor_id != parent]
+                print("PASS parent audit, one request and withdrawal, one reviewer unlink, no private reason")
             assert sorted(event.action for event in events) == [
                 "attendance.record", "learner_leave.approved", "learner_leave.cancelled", "learner_leave.request"
             ]
@@ -503,6 +522,21 @@ def main():
             course.is_active = active
             db.commit()
         return
+    if sys.argv[1:] == ["--unlink-avery"]:
+        from database.multi_tenant_school_management.models import ParentStudent, SchoolMembership, User
+        from routes.families import unlink
+        from utils.school_context import SchoolContext
+        with SessionLocal() as db:
+            actor, sid = admin_scope(db, "north-reviewer")
+            membership = db.query(SchoolMembership).filter_by(user_id=actor, school_id=sid,
+                                                              role="school_admin", is_active=True).one()
+            ctx = SchoolContext(school_id=sid, user_id=actor, membership_id=membership.id, role=membership.role)
+            def identity(name):
+                return db.query(User).filter_by(username=name+"-north", school_id=sid).one().id
+            link = db.query(ParentStudent).filter_by(school_id=sid, parent_id=identity("parent"),
+                                                    student_id=identity("Avery")).one()
+            unlink(link.id, db, ctx)
+        return
     if sys.argv[1:] == ["--move-class"]:
         # Add a destination only after the original single-class flows.
         from database.multi_tenant_school_management.models import Class, SchoolClass, SchoolGradeSubject, Subject
@@ -521,7 +555,29 @@ def main():
             subject = db.query(Subject).filter_by(name="Science north").one()
             db.add(SchoolGradeSubject(school_id=sid, grade_id=source.grade_id, subject_id=subject.id,
                                       daily_credit_hours=1, weekly_credit_hours=5, is_core=True))
+            from secrets import token_urlsafe
+            from uuid import uuid4
+            from sqlalchemy import text
+            from database.multi_tenant_school_management.models import Parent, ParentStudent, SchoolMembership, User
+            from utils.auth.local_school import activate, digest
+            uid, invite = uuid4(), token_urlsafe(32)
+            email = "parent-north@example.org"
+            db.add(User(id=uid, username="parent-north", school_id=sid, role="parent",
+                        channel="local_school", email=email))
+            db.flush()
+            db.add(SchoolMembership(school_id=sid, user_id=uid, role="parent"))
+            db.add(Parent(id=uid))
+            db.flush()
+            for first in ("Avery", "Blake"):
+                student = db.query(User).filter_by(username=first+"-north", school_id=sid).one()
+                db.add(ParentStudent(school_id=sid, parent_id=uid, student_id=student.id))
+            db.execute(text("""INSERT INTO tutor_local_accounts
+                (user_id,email,invite_digest,invite_expires)
+                VALUES (:uid,:email,:digest,now()+interval '1 hour')"""),
+                dict(uid=uid, email=email, digest=digest(invite)))
             db.commit()
+        with SessionLocal() as db:
+            activate(db, email, invite, os.environ["BROWSER_PASSWORD"])
         return
     if sys.argv[1:] == ["--expire-north"]:
         # Age just the synthetic admin session without exposing an HTTP test endpoint.
@@ -577,7 +633,7 @@ def main():
     api.router.routes.extend(route for route in academic_core.router.routes
                              if route.path == "/academic/assignments" and route.methods & {"GET","POST"})
     api.router.routes.extend(route for route in portal.router.routes
-                             if route.path == "/portal/me" and "GET" in route.methods)
+                             if route.path in {"/portal/me", "/portal/family/access"} and "GET" in route.methods)
     # Only the settings and appearance endpoints. No inbox or notification actions.
     api.router.routes.extend(route for route in dashboards.router.routes
                              if route.path in {"/workspace/dashboard", "/workspace/dashboard/theme",

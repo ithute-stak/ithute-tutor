@@ -52,6 +52,7 @@ async def verify():
         "/admissions/placement/{aid}": {"get", "post"},
         "/admissions/placement/{aid}/renew": {"post"},
         "/portal/me": {"get"},
+        "/portal/family/access": {"get"},
     }
     for path, methods in required.items():
         assert methods <= paths[path].keys(), path
@@ -64,6 +65,7 @@ async def verify():
     print("PASS expected actor header on all seven room management operations")
     for endpoint, method in (("/workspace/register", "get"),
                              ("/learner-leave/rules", "get"), ("/learner-leave/rules", "put"),
+                             ("/portal/me", "get"), ("/portal/family/access", "get"),
                              ("/learner-leave/mine", "get"), ("/learner-leave/request", "post"),
                              ("/learner-leave/report", "get"), ("/learner-leave/sheet", "get"),
                              ("/school-classes/{school_class_id}/capacity", "patch"),

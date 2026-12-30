@@ -1345,6 +1345,88 @@ async function wardenAccess(browser, width) {
   })
 }
 
+// Mocked guardian responses in a real Next build. A reserved place
+// can be lost without a change to the selected learner or school role.
+async function parentRestoration(browser, width) {
+  const profile = (n,name) => ({student_id:id(n),name,year:"2027",admission_number:"P"+n,
+    grade:"Grade-6",classroom:"A",start:"2027-01-01",attendance:{},attendance_days:[],
+    statement:{balance:"0"},reports:[],assignments:[],schedule:[],currency:"LSL"})
+  const children = [profile(81,"Avery Example"),profile(80,"Blake Example")]
+  let scheduled = [profile(82,"Casey Example")]
+  let offline = false
+  const headers = {"X-Tutor-User-Id":id(99),"Cache-Control":"private, no-store"}
+  await staff(browser,width,"guardian",async (url,req)=>{
+    if(!["/api/portal/me","/api/portal/family/access","/api/learner-leave/mine"].includes(url.pathname)) return
+    assert.equal(req.method(),"GET")
+    assert.equal(req.headers()["x-school-id"],north.id)
+    assert.equal(req.headers()["x-tutor-expected-actor"],id(99))
+    if(url.pathname.endsWith("/me")) return Response.json({portal:"parent",children,scheduled},{headers})
+    if(url.pathname.endsWith("/access")) {
+      if(offline) return Response.json({detail:"Unavailable"},{status:503})
+      return Response.json({school_id:north.id,active:[id(80),id(81)],scheduled:scheduled.map(s=>s.student_id)},{headers})
+    }
+    return Response.json({enabled:true,revision:1,requests:[],categories:["Trip"],maximum:null,reason_required:false},{headers})
+  },async page=>{
+    // Hold the first response across a simulated suspension. No family
+    // snapshot is mounted yet, so the original read itself must be retired.
+    if(width===1280) {
+      const url = origin+"/api/portal/me"
+      let release
+      const resume = new Promise(resolve=>{ release=resolve })
+      const requested = page.waitForRequest(url)
+      await page.route(url,async route=>{
+        const timer = setTimeout(release,8000)
+        await resume
+        clearTimeout(timer)
+        await route.fulfill({headers,json:{portal:"parent",children:[profile(88,"Old link")],scheduled:[]}})
+      },{times:1})
+      try {
+        await page.goto(origin+"/dashboard?family=attendance",{waitUntil:"domcontentloaded"})
+        await requested
+        const fresh = page.waitForResponse(url,{timeout:6000})
+        await page.evaluate(()=>{
+          window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}))
+          window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))
+        })
+        assert.equal((await (await fresh).json()).children.length,2)
+      } finally { release() }
+    } else await page.goto(origin+"/dashboard?family=attendance")
+    const choose = page.getByLabel("Choose learner")
+    await choose.waitFor()
+    assert.equal(await choose.locator("option").count(),3)
+    assert.equal(await page.getByText("Old link").count(),0)
+    const open = page.getByRole("button",{name:"Request leave",exact:true})
+    await open.click()
+    const reason = page.getByRole("dialog",{name:"Request leave"}).getByLabel(/^Reason/)
+    await reason.fill("Private draft")
+    if(browser.browserType()===chromium) {
+      await scanScreen(page,"parent-leave")
+      await reason.focus()
+    }
+    const restore = ()=>page.evaluate(()=>{
+      window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}))
+      window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))
+    })
+    const guard = page.getByRole("dialog",{name:"School session"})
+    offline = true
+    await restore()
+    const retry = guard.getByRole("button",{name:"Try again"})
+    await retry.waitFor()
+    assert.ok(!await reason.isVisible())
+    offline = false
+    await retry.press("Enter")
+    await guard.waitFor({state:"hidden"})
+    assert.equal(await reason.inputValue(),"Private draft")
+    scheduled = []
+    await Promise.all([page.waitForResponse(r=>r.url()===origin+"/api/portal/me"),restore()])
+    await open.waitFor()
+    assert.equal(await choose.locator("option").count(),2)
+    assert.equal(await page.getByText(/Casey Example/).count(),0)
+    assert.equal(await reason.count(),0)
+    console.log("PASS guardian offline recovery and reserved learner removal",width)
+  })
+}
+
 // Exercise the teacher entry point separately from the authenticated
 // administrator flow. These are controlled responses in a real Next build.
 async function teacherCorrection(browser, width) {
@@ -1458,6 +1540,7 @@ async function main() {
       await wardenAccess(engine, 390)
       await visibleBookingSwitch(engine, 390)
       await teacherCorrection(engine, 390)
+      await parentRestoration(engine, 390)
       console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
     } finally {
       await engine.close()
@@ -1478,6 +1561,7 @@ async function main() {
       await booking(browser, width)
       await visibleBookingSwitch(browser, width)
       await teacherCorrection(browser, width)
+      await parentRestoration(browser, width)
     }
   } finally {
     await browser.close()

@@ -12,6 +12,7 @@ function permissions(workspace: SchoolWorkspace) {
     [...(workspace.capabilities ?? [])].sort()])
 }
 
+export type FamilyAccess = {school_id:string, active:string[], scheduled:string[]}
 export type TeacherRegister = {school_id:string, room:string, assignment:string, day:string}
 
 export type BoardingAccess = {
@@ -28,7 +29,8 @@ export type SchoolSwitchGuard = {
 }
 
 // Mounted only after the client has established a school workspace.
-export function SchoolSessionGuard({ workspace, memberships, onMemberships, switchGuard, boardingAccess, teacherRegister }: {
+export function SchoolSessionGuard({ workspace, memberships, onMemberships, switchGuard, boardingAccess, teacherRegister, familyAccess }: {
+  familyAccess: RefObject<FamilyAccess | null>
   teacherRegister: RefObject<TeacherRegister | null>
   boardingAccess: RefObject<BoardingAccess | null>
   switchGuard: RefObject<SchoolSwitchGuard | null>
@@ -169,6 +171,26 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
           }
         }
 
+        // A parent can lose access to a different child while one learner
+        // is selected. Recheck both active and reserved places before reveal.
+        const family = familyAccess.current
+        if (family) {
+          if (!userId || family.school_id !== current.school.id) return resetWorkspace()
+          const access = await fetch("/api/portal/family/access", {
+            ...options, headers: {"X-School-ID":current.school.id, "X-Tutor-Expected-Actor":userId}
+          })
+          if (active !== attempt || document.hidden) return
+          if ([401,403,404,409].includes(access.status)) return resetWorkspace()
+          if (!access.ok) throw new Error()
+          const allowed: FamilyAccess = await access.json()
+          if (active !== attempt || document.hidden) return
+          const shown = familyAccess.current
+          if (!shown || access.headers.get("X-Tutor-User-Id") !== userId ||
+              allowed.school_id !== family.school_id || allowed.school_id !== shown.school_id ||
+              JSON.stringify(allowed.active) !== JSON.stringify(shown.active) ||
+              JSON.stringify(allowed.scheduled) !== JSON.stringify(shown.scheduled)) return resetWorkspace()
+        }
+
         // The teacher can keep the same account, school and role while
         // losing this assignment. Verify it before uncovering a roster.
         const register = teacherRegister.current
@@ -277,7 +299,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       cancelAnimationFrame(focusFrame)
       reveal()
     }
-  }, [scope, userId, onMemberships, switchGuard, boardingAccess, teacherRegister])
+  }, [scope, userId, onMemberships, switchGuard, boardingAccess, teacherRegister, familyAccess])
 
   return createPortal(
     <dialog ref={dialog} className={styles.cover} aria-label="School session" aria-live="polite"

@@ -194,10 +194,21 @@ export function LeaveBoard({school,student,changed}:{school:string,student?:stri
     const frame=requestAnimationFrame(()=>{if(!document.hidden)feedback.current?.focus()})
     return ()=>cancelAnimationFrame(frame)
   },[data,notice])
+  const retry=useRef<HTMLButtonElement>(null)
+  const description=useId()
+  useEffect(()=>{
+    if(!student||data||!error||!notice)return
+    const frame=requestAnimationFrame(()=>{if(!document.hidden)retry.current?.focus()})
+    return ()=>cancelAnimationFrame(frame)
+  },[student,data,error,notice])
+  if(student&&!data&&error)return <div className="space-y-3">
+    <p role="alert" id={description}>{notice} {error}</p>
+    <Button ref={retry} aria-describedby={description} onClick={reload}>Check my requests</Button>
+  </div>
   if(!data)return <Load error={error} reload={reload}/>
   const mine=Array.isArray(data)?null:data
   const rows=Array.isArray(data)?data:data.requests
-  if(student&&!mine?.enabled&&!rows.length)return null
+  if(student&&!mine?.enabled&&!rows.length&&!notice)return null
   return <section className="space-y-3 break-words">
     <h3 className="font-semibold">{student?"My leave requests":"All school leave requests"}</h3>
     {notice&&<p ref={feedback} role="status" tabIndex={-1} className="rounded-lg bg-secondary p-3 focus-visible:ring-2">{notice}</p>}

@@ -1789,6 +1789,7 @@ async function changedAdministrator(page, history, firstLogin, north, south) {
     try {
       transfer.setDefaultTimeout(12000)
       await require("./register-moves.cjs")(transfer, origin, request, sid, actor, north.actor, south)
+      await require("./register-moves.cjs").parent(transfer,origin,request,isolateRoutes,northFixture,sid,actor,south)
     } finally {
       await transfer.close()
     }
@@ -1836,7 +1837,7 @@ async function isolateRoutes(context, errors) {
     const path = url.pathname
     if (path === "/api/academic/assignments" && req.method() === "POST") return route.continue()
     if (/^\/api\/school-classes\/[0-9a-f-]+\/capacity$/.test(path) && req.method() === "PATCH") return route.continue()
-    if (["/api/academic/assignments", "/api/portal/me"].includes(path) && req.method() === "GET") return route.continue()
+    if (["/api/academic/assignments", "/api/portal/me", "/api/portal/family/access"].includes(path) && req.method() === "GET") return route.continue()
     if (path === "/ready" || /^\/api\/(auth|schools|admissions|rooms|workspace\/register|learner-leave|lesson-register|operations\/boarding)(\/|$)/.test(path)) return route.continue()
     if (req.method() !== "GET") {
       errors.push("Unexpected write " + path)

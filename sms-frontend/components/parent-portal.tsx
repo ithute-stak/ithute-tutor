@@ -8,7 +8,8 @@ import {SharedRecord} from "./school-records"
 
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
-import {useEffect,useState} from "react"
+import {useEffect,useLayoutEffect,useState} from "react"
+import {useAppSelector} from "@/store/hooks"
 
 import {Widgets} from "./portal-experience"
 import {Cover,Shortcuts} from "./dashboard-home"
@@ -140,6 +141,12 @@ function Records({child,tab}:{child:Active,tab:string}){
 }
 
 export function ParentPortal({id}:{id:string,school:string}){
+  const actor=useAppSelector(state=>state.auth.user?.id)
+  return actor?<FamilyView key={id+actor} id={id} actor={actor}/>:null
+}
+
+function FamilyView({id,actor}:{id:string,actor:string}){
+  const {familyAccess}=useSchoolWorkspace()
   const [tab,title]=useSection()
   const [family,setFamily]=useState<Family>()
   const [choice,select]=useState("")
@@ -152,12 +159,42 @@ export function ParentPortal({id}:{id:string,school:string}){
   },[])
   useEffect(()=>{
     const controller=new AbortController()
-    api.get<Family>("/api/portal/me",{headers:{"X-School-ID":id},signal:controller.signal}).then(({data})=>{
-      if(data.portal!=="parent")throw new Error()
+    // A response started before the tab was hidden can contain a learner
+    // who has since been unlinked. Discard in-flight reads on suspension.
+    let pending=true
+    const suspend=()=>{if(pending)controller.abort()}
+    const resume=()=>{
+      if(controller.signal.aborted&&!document.hidden){
+        cleanup()
+        refresh(n=>n+1)
+      }
+    }
+    const visibility=()=>document.hidden?suspend():resume()
+    function cleanup(){
+      window.removeEventListener("pagehide",suspend)
+      window.removeEventListener("pageshow",resume)
+      document.removeEventListener("visibilitychange",visibility)
+    }
+    window.addEventListener("pagehide",suspend)
+    window.addEventListener("pageshow",resume)
+    document.addEventListener("visibilitychange",visibility)
+    if(document.hidden)suspend()
+    const headers={"X-School-ID":id,"X-Tutor-Expected-Actor":actor}
+    api.get<Family>("/api/portal/me",{headers,skipAuthRefresh:true,signal:controller.signal}).then(res=>{
+      const data=res.data
+      if(data.portal!=="parent"||res.headers["x-tutor-user-id"]!==actor)throw new Error()
       if(!controller.signal.aborted){setFamily(data);setFailed(false)}
     }).catch(()=>{if(!controller.signal.aborted){setFailed(true);setFamily(undefined)}})
-    return ()=>controller.abort()
-  },[id,revision])
+      .finally(()=>{pending=false;if(!controller.signal.aborted)cleanup()})
+    return ()=>{cleanup();controller.abort()}
+  },[id,actor,revision])
+  useLayoutEffect(()=>{
+    if(!family)return
+    const ids=(rows:Profile[])=>Array.from(new Set(rows.map(row=>row.student_id))).sort()
+    const scope={school_id:id,active:ids(family.children),scheduled:ids(family.scheduled)}
+    familyAccess.current=scope
+    return ()=>{if(familyAccess.current===scope)familyAccess.current=null}
+  },[id,family,familyAccess])
   const children:Profile[]=family?[...family.children,...family.scheduled]:[]
   const profile=children.find(c=>c.student_id===choice)??children[0]
   const active=family?.children.find(c=>c.student_id===profile?.student_id)

@@ -369,3 +369,118 @@ module.exports.family = async function family(page,origin,request,sid,student,pr
   assert.deepEqual(await read(),current)
   console.log("PASS learner leave policy", name, "private history, wrong actor and stale policy refused, one pending request")
 }
+
+module.exports.parent = async function parent(admin,origin,request,isolateRoutes,fixture,sid,reviewer,south) {
+  assert.equal(origin,"https://127.0.0.1:3218")
+  // Respect the same login limit as the preceding reviewer and teacher.
+  const remaining = 61000 - (performance.now()-south.learnerLoginAt)
+  if (remaining>0) await admin.waitForTimeout(remaining)
+  const rules = "learner-leave/rules"
+  const before = await request(admin,rules,200,sid,undefined,"GET",reviewer)
+  const configure = body=>request(admin,rules,200,sid,body,"PUT",reviewer)
+  const ctx = await admin.context().browser().newContext({ignoreHTTPSErrors:true,serviceWorkers:"block",
+    viewport:{width:390,height:820},timezoneId:"Africa/Maseru"})
+  const errors = []
+  let policy
+  try {
+    await isolateRoutes(ctx,errors)
+    const tab = await ctx.newPage()
+    tab.on("pageerror",e=>errors.push(e.message))
+    tab.setDefaultTimeout(10000)
+    await tab.goto(origin+"/ready")
+    await request(tab,"auth/school/login",200,null,
+      {email:"parent-north@example.org",password:process.env.BROWSER_PASSWORD},"POST")
+    const actor = (await request(tab,"auth/me",200)).id
+    const get = (path,status=200,school=sid,who=actor)=>request(tab,path,status,school,undefined,"GET",who)
+    const access = "portal/family/access"
+    const portal = "portal/me"
+    await request(admin,access,403,sid,undefined,"GET",reviewer)
+    for (const path of [access,portal]) {
+      await get(path,403,sid,reviewer)
+      await get(path,403,south.sid)
+    }
+    assert.equal((await get("schools/workspace")).role,"parent")
+    const family = await get(portal)
+    assert.equal(family.children.length,2)
+    const [avery,blake] = ["Avery","Blake"].map(first=>family.children.find(c=>c.name.includes(first)).student_id)
+    const [reply,scope] = await Promise.all([
+      tab.waitForResponse(r=>r.url()===origin+"/api/"+access),get(access)
+    ])
+    assert.equal(reply.headers()["cache-control"],"private, no-store")
+    assert.equal(reply.headers()["x-tutor-user-id"],actor)
+    assert.deepEqual(scope,{school_id:sid,active:[avery,blake].sort(),scheduled:[]})
+    const mine = "learner-leave/mine?student="+avery
+    assert.equal((await get(mine)).enabled,false)
+    policy = await configure({...before,guardians:true,categories:["Trip"]})
+    const button = name=>tab.getByRole("button",{name,exact:true})
+    const focused = async locator=>{
+      await locator.waitFor()
+      await tab.waitForFunction(el=>document.activeElement===el,await locator.elementHandle(),{timeout:3500})
+    }
+    const open = button("Request leave")
+    const choose = tab.getByLabel("Choose learner")
+    const dialog = tab.getByRole("dialog",{name:"Request leave"})
+    await tab.goto(origin+"/dashboard?family=attendance")
+    await choose.selectOption(avery)
+    await open.click()
+    await dialog.getByLabel("Category").selectOption("Trip")
+    await dialog.getByLabel("From").fill("2025-02-04")
+    await dialog.getByLabel("Through").fill("2025-02-04")
+    await dialog.getByLabel(/^Reason/).fill("Private family test")
+    const path = "learner-leave/request"
+    const target = origin+"/api/"+path
+    const attempts = []
+    tab.on("request",r=>{if(r.url()===target) attempts.push(r.postDataJSON())})
+    let status
+    await tab.route(target,async route=>{
+      const response = await route.fetch({timeout:6500,maxRedirects:0,maxRetries:0})
+      status = response.status()
+      await route.abort("failed")
+    },{times:1})
+    await tab.route(origin+"/api/"+mine,route=>route.abort("internetdisconnected"),{times:1})
+    await button("Submit request").click()
+    const retry = button("Check my requests")
+    await focused(retry)
+    assert.equal(status,200)
+    await retry.press("Enter")
+    await focused(tab.getByText("Change unconfirmed. Review your leave requests before trying again.",{exact:true}))
+    assert.equal(attempts.length,1)
+    assert.equal(attempts[0].student,avery)
+    await button("Withdraw").waitFor()
+    await choose.selectOption(blake)
+    await tab.getByText("No requests yet.",{exact:true}).waitFor()
+    assert.equal(await tab.getByText("Private family test").count(),0)
+    await choose.selectOption(avery)
+    tab.once("dialog",d=>d.accept())
+    await button("Withdraw").click()
+    await focused(tab.getByText("Leave request withdrawn.",{exact:true}))
+    assert.equal((await get(mine)).requests[0].status,"withdrawn")
+    await open.click()
+    await dialog.getByLabel(/^Reason/).fill("Another private draft")
+    fixture("--unlink-avery")
+    const [updated] = await Promise.all([
+      tab.waitForResponse(r=>r.url()===origin+"/api/"+portal),
+      tab.evaluate(()=>{
+        window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}))
+        window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))
+      })
+    ])
+    assert.deepEqual((await updated.json()).children.map(c=>c.student_id),[blake])
+    await open.waitFor()
+    assert.equal(await choose.count(),0)
+    assert.equal(await dialog.count(),0)
+    assert.equal(await tab.getByText(/Avery|Private family test/).count(),0)
+    assert.deepEqual(await get(access),{school_id:sid,active:[blake],scheduled:[]})
+    assert.equal((await get("schools/workspace")).role,"parent")
+    assert.equal((await get("auth/me")).id,actor)
+    await get(mine,403)
+    assert.equal(attempts.length,1)
+    await request(tab,path,403,sid,attempts[0],"POST",actor)
+    await request(tab,"auth/logout",200,null,{},"POST")
+    assert.deepEqual(errors,[])
+    console.log("PASS parent leave, dropped reply and failed refresh, keyboard retry without replay, sibling privacy and same-role unlink")
+  } finally {
+    await ctx.close()
+    if(policy) await configure({...before,revision:policy.revision})
+  }
+}

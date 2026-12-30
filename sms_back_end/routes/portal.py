@@ -4,7 +4,9 @@ from decimal import Decimal
 from uuid import UUID
 from database.multi_tenant_school_management.models import Grade, Class, Student, FeePayment
 from utils.school_pdf import document
-from fastapi import APIRouter, Depends, HTTPException, Response
+from typing import Annotated
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from routes.service.school_actions import verified_roles
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import ParentStudent, Person, SchoolClass, StudentEnrollment, Teacher
@@ -266,9 +268,13 @@ def family_statement(student_id: UUID, db: Session = Depends(get_db),
 
 @router.get("/me")
 def my_portal(db: Session = Depends(get_db), context: SchoolContext = Depends(get_school_context),
-              response: Response = None):
+              response: Response = None,
+              expected: Annotated[UUID | None, Header(alias="X-Tutor-Expected-Actor")] = None):
+    if expected is not None and expected != context.user_id:
+        raise HTTPException(403, "Account changed. Reload the workspace.")
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     result = _portal(db, context)
     if result.get("status") == "scheduled":
         return result
@@ -322,25 +328,44 @@ def _teacher_portal(db, context, teacher):
                 pending_marking=[dict(id=i, class_id=c, subject_id=s) for i,c,s in pending])
 
 
+def _family_queries(db, context):
+    links = db.query(ParentStudent).join(StudentEnrollment,
+        StudentEnrollment.student_id == ParentStudent.student_id).filter(
+        ParentStudent.school_id == context.school_id, ParentStudent.parent_id == context.user_id,
+        StudentEnrollment.school_id == context.school_id, StudentEnrollment.is_current.is_(True),
+        StudentEnrollment.status == "active")
+    upcoming = db.query(StudentEnrollment, Person).join(
+        Person, Person.id == StudentEnrollment.student_id).filter(
+        StudentEnrollment.scheduled_guardian_id == context.user_id,
+        StudentEnrollment.school_id == context.school_id, StudentEnrollment.status == "scheduled")
+    return links, upcoming
+
+
+@router.get("/family/access")
+def family_access(response: Response, db: Session = Depends(get_db),
+                  context: SchoolContext = Depends(verified_roles("parent", "guardian"))):
+    """Recheck every cached learner, without loading grades, leave reasons or statements."""
+    if context.role not in {"parent", "guardian"}:
+        raise HTTPException(403, "A family workspace is required.")
+    links, upcoming = _family_queries(db, context)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return dict(school_id=context.school_id,
+                active=sorted({row[0] for row in links.with_entities(ParentStudent.student_id).all()}),
+                scheduled=sorted({row[0] for row in upcoming.with_entities(StudentEnrollment.student_id).all()}))
+
+
 def _portal(db, context):
     if context.role in {"student", "prefect"}:
         return _learner_portal(db, context)
 
     if context.role in {"parent", "guardian"}:
-        links = db.query(ParentStudent).join(StudentEnrollment,
-            StudentEnrollment.student_id == ParentStudent.student_id).filter(
-            ParentStudent.school_id == context.school_id, ParentStudent.parent_id == context.user_id,
-            StudentEnrollment.school_id == context.school_id, StudentEnrollment.is_current.is_(True),
-            StudentEnrollment.status == "active").all()
-        upcoming = db.query(StudentEnrollment, Person).join(
-            Person, Person.id == StudentEnrollment.student_id).filter(
-            StudentEnrollment.scheduled_guardian_id == context.user_id,
-            StudentEnrollment.school_id == context.school_id, StudentEnrollment.status == "scheduled").all()
+        links, upcoming = _family_queries(db, context)
         return {
             "portal": "parent",
             "scheduled": [dict(name=f"{person.first_name} {person.last_name}", student_id=e.student_id,
-                               **_profile(db, context.school_id, e)) for e,person in upcoming],
-            "children": [_family_snapshot(db, context, link.student_id) for link in links],
+                               **_profile(db, context.school_id, e)) for e,person in upcoming.all()],
+            "children": [_family_snapshot(db, context, link.student_id) for link in links.all()],
         }
 
     if context.role in {"teacher", "class_teacher"}:
