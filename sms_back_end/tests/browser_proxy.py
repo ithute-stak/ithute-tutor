@@ -290,9 +290,9 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
                 FROM tutor_report_activity WHERE guardian_id=:parent AND school_id=:school"""),
                 dict(parent=parent, school=school)).all()
 
-    def probe(expected, headers=scope, publication=stamp, student=child):
+    def probe(expected, headers=scope, publication=None, student=child):
         path = f"/api/academic/report-cards/{student}"
-        version = dict(publication=publication.isoformat())
+        version = dict(publication=(publication or stamp).isoformat())
         for inline in (True, False):
             response = client.get(path+"/pdf", headers=headers, params=dict(**version,term_id=str(term),inline=inline))
             assert response.status_code == expected, ("report read", response.status_code, expected)
@@ -313,6 +313,49 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
     probe(403, student=former)
     probe(409, publication=stamp-timedelta(seconds=1))
     assert not activity()
+
+    # Replace the copy while a real request waits for the school row.
+    # Prove contention rather than relying on sleeps or client ordering.
+    from concurrent.futures import ThreadPoolExecutor
+    path = f"/api/academic/report-cards/{child}"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for operation in ("confirm", "open", "download"):
+            old = stamp
+            with SessionLocal() as db:
+                admin_scope(db, "north")
+                db.execute(text("SET LOCAL statement_timeout='4s'"))
+                review.lock_school(db, school)
+                if operation == "confirm":
+                    pending = pool.submit(client.post, f"{path}/{term}/confirm", headers=scope,
+                                          json=dict(publication=old.isoformat()))
+                else:
+                    pending = pool.submit(client.get, path+"/pdf", headers=scope,
+                                          params=dict(term_id=str(term), publication=old.isoformat(),
+                                                      inline=operation == "open"))
+                deadline = time.monotonic()+3
+                while not db.scalar(text("""SELECT EXISTS(
+                        SELECT 1 FROM pg_locks WHERE NOT granted AND pid<>pg_backend_pid()
+                        AND locktype IN ('transactionid','tuple')
+                        AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))""")):
+                    assert not pending.done(), "Report action returned before release"
+                    assert time.monotonic() < deadline, "Report lock wait not observed"
+                    time.sleep(.02)
+                data = data.replace(b"%%EOF", b"% "+operation.encode("ascii")+b" replacement\n%%EOF")
+                stamp = review.save_pdf(db, ctx, child, term, data, sha256(data).hexdigest())
+                assert stamp > old
+                db.commit()
+            denied = pending.result(timeout=6)
+            assert denied.status_code == 409 and denied.json()["detail"].startswith("Report changed")
+            assert not activity()
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        versions = db.execute(text("""SELECT actor_id,details->>'version' FROM tutor_access_log
+            WHERE school_id=:school AND action='reports.publish'
+              AND details->>'student'=:student AND details->>'term'=:term"""),
+            dict(school=school,student=str(child),term=str(term))).all()
+        assert len(versions) == 4 and {v.actor_id for v in versions} == {admin}
+        assert len({v[1] for v in versions}) == 4
+    print("PASS report replacement under lock, three TLS waiters rejected, four publication audits and no stale activity")
     probe(200)
     [first] = activity()
     assert first.student_id == child and first.published_at == stamp
