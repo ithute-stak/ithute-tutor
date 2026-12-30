@@ -553,6 +553,59 @@ async function offlineReturn(page, name) {
   console.log("PASS disconnected return", name, "concealed records, working retry and unsaved input retained")
 }
 
+function northFixture(command) {
+  require("node:child_process").execFileSync("python", ["tests/browser_rooms.py", command], {
+    cwd: "../sms_back_end", timeout: 12000, env: {...process.env, PYTHONPATH: "."}
+  })
+}
+
+async function visiblePermissionChange(page, seed) {
+  // Only the browser timer is accelerated. The membership, cookie and requests are real.
+  await page.clock.install()
+  async function openBoarding() {
+    await page.reload()
+    await page.getByRole("button", {name: "Hostels and rent", exact: true}).click()
+    await page.getByText("Drew north · Checked out").waitFor()
+  }
+  await openBoarding()
+  const panel = page.locator("details").filter({hasText: "Boarding settings"})
+  await panel.locator("summary").click()
+  const rent = panel.getByLabel(/Default term rent/)
+  await rent.fill("227")
+  const workspace = r => r.url() === origin + "/api/schools/workspace" && r.ok()
+  const [unchanged] = await Promise.all([page.waitForResponse(workspace), page.clock.fastForward(60001)])
+  assert.equal((await unchanged.json()).role, "school_admin")
+  assert.equal(await rent.inputValue(), "227")
+  assert.ok(await rent.evaluate(input => document.activeElement === input))
+  assert.equal(await page.evaluate(() => document.hidden), false)
+
+  northFixture("--restrict-north")
+  try {
+    // Even before the next UI check, a previously authorized request must fail.
+    await request(page, "rooms/booking", 403, seed.school_id,
+      {...seed, purpose: "Stale admin", starts: "14:00", ends: "15:00"}, "PUT")
+    await request(page, "operations/boarding", 403, seed.school_id)
+    assert.ok(await rent.isVisible())
+    const [reloaded] = await Promise.all([
+      page.waitForEvent("framenavigated", frame => frame === page.mainFrame())
+        .then(() => page.waitForResponse(workspace)),
+      page.clock.fastForward(60001)
+    ])
+    assert.equal((await reloaded.json()).role, "registrar")
+    assert.equal(await page.getByText("Stay register", {exact: true}).count(), 0)
+    assert.equal(await rent.count(), 0)
+    assert.ok(!(await page.locator("body").innerText()).includes("Drew north"))
+    await request(page, "operations/boarding", 403, seed.school_id)
+  } finally {
+    northFixture("--restore-north")
+  }
+  await openBoarding()
+  const saved = await request(page, "rooms?day=" + day, 200, seed.school_id)
+  assert.equal(saved.bookings.length, 3)
+  assert.ok(saved.bookings.every(b => b.purpose !== "Stale admin"))
+  console.log("PASS visible permission change", "draft and focus preserved until role changed, stale save denied, register cleared")
+}
+
 async function backgroundRegister(page, name, errors) {
   const tab = await page.context().newPage()
   tab.setDefaultTimeout(12000)
@@ -595,9 +648,7 @@ async function endSchoolSession(page, name, width, seed) {
   const sid = seed.school_id
   const localCookie = async () => (await page.context().cookies()).some(c => c.name === "__Host-tutor-school-session")
   if (name === "north") {
-    require("node:child_process").execFileSync("python", ["tests/browser_rooms.py", "--expire-north"], {
-      cwd: "../sms_back_end", timeout: 12000, env: {...process.env, PYTHONPATH: "."}
-    })
+    northFixture("--expire-north")
     assert.ok(await localCookie())
   } else {
     await request(page, "auth/logout", 200, null, {}, "POST")
@@ -756,6 +807,7 @@ async function exercise(browser, name, width, other) {
     const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
     const application = await admissions(page, name, width, sid, other?.application)
     const stay = await boarding(page, name, width, sid, other?.stay)
+    if (name === "north") await visiblePermissionChange(page, seed)
     await offlineReturn(page, name)
     const background = await backgroundRegister(page, name, errors)
     const switched = other ? await backgroundRegister(page, name, errors) : null

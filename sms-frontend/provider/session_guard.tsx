@@ -43,10 +43,20 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
       title = undefined
     }
 
-    async function check() {
+    function resetWorkspace() {
       mask()
-      if (document.hidden) return
-      setFailed(false)
+      window.location.reload()
+    }
+
+    async function check(background = false) {
+      if (background) {
+        // Never replace a pending check or dismiss the offline retry dialog.
+        if (document.hidden || active || cover.open) return
+      } else {
+        mask()
+        if (document.hidden) return
+        setFailed(false)
+      }
       const attempt = new AbortController()
       active = attempt
       const timer = window.setTimeout(() => attempt.abort(), 10000)
@@ -55,24 +65,27 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
         // Read cookies afresh, without attaching a previous account's in-memory token.
         const me = await fetch(AUTH_ENDPOINTS.ME, options)
         if (active !== attempt || document.hidden) return
-        if (me.status === 401 || me.status === 403) return window.location.reload()
+        if (me.status === 401 || me.status === 403) return resetWorkspace()
         if (!me.ok) throw new Error()
         const identity = await me.json()
         if (active !== attempt || document.hidden) return
-        if (identity.id !== userId) return window.location.reload()
+        if (identity.id !== userId) return resetWorkspace()
 
         const response = await fetch("/api/schools/workspace", options)
         if (active !== attempt || document.hidden) return
-        if ([401, 403, 409].includes(response.status)) return window.location.reload()
+        if ([401, 403, 409].includes(response.status)) return resetWorkspace()
         if (!response.ok) throw new Error()
         const current: SchoolWorkspace = await response.json()
         if (active !== attempt || document.hidden) return
         // Re-bootstrap Redux and every school-specific component on a scope change.
-        if (permissions(current) !== scope) return window.location.reload()
-        reveal()
+        if (permissions(current) !== scope) return resetWorkspace()
+        if (!background) reveal()
       } catch {
         // A transient error keeps the draft mounted and concealed, without logging out.
-        if (active === attempt && !document.hidden) setFailed(true)
+        if (active === attempt && !document.hidden) {
+          mask()
+          setFailed(true)
+        }
       } finally {
         window.clearTimeout(timer)
         if (active === attempt) active = undefined
@@ -83,13 +96,21 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
       if (event.persisted) void check()
     }
 
-    retry.current = check
-    document.addEventListener("visibilitychange", check)
+    function onVisibility() {
+      void check()
+    }
+
+    // A role can change while a register is visible. Revalidate without
+    // interrupting a form or moving focus while the same scope is valid.
+    const poll = window.setInterval(() => void check(true), 60_000)
+    retry.current = onVisibility
+    document.addEventListener("visibilitychange", onVisibility)
     window.addEventListener("pagehide", mask)
     window.addEventListener("pageshow", restored)
     if (document.hidden) mask()
     return () => {
-      document.removeEventListener("visibilitychange", check)
+      window.clearInterval(poll)
+      document.removeEventListener("visibilitychange", onVisibility)
       window.removeEventListener("pagehide", mask)
       window.removeEventListener("pageshow", restored)
       active?.abort()

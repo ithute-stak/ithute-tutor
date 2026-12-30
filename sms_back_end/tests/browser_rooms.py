@@ -100,6 +100,14 @@ def seed_register(name):
         db.add(SchoolClass(school_id=sid, class_id=room.id, capacity=25))
         db.flush()
         seed_timetable(db, sid, name, room, term)
+        if name == "north":
+            # An independent administrator can change access without demoting the last admin.
+            reviewer = uuid4()
+            db.add(User(id=reviewer, username="north-reviewer", school_id=sid, role="school_admin",
+                        channel="local_school", email="north-reviewer@example.org"))
+            db.flush()
+            db.add(SchoolMembership(school_id=sid, user_id=reviewer, role="school_admin"))
+            db.flush()
         for first in ("Avery", "Blake", "Casey", "Drew", "Ellis"):
             # Boarders belong to the current term, outside the historical register.
             boarder = first in ("Drew", "Ellis")
@@ -166,6 +174,22 @@ def check_records():
                 {"uid": actor}).one()
             assert (session.revoked, session.expired) == ((False, True) if name == "north" else (True, None))
             print("PASS session audit", name, "expired" if name == "north" else "revoked")
+            access = db.execute(text("""
+                SELECT actor_id, subject_id, details->>'expected_role', details->>'role'
+                FROM tutor_access_log WHERE school_id=:sid AND action='staff.access'
+            """), {"sid": sid}).all()
+            if name == "north":
+                reviewer = db.execute(text("""
+                    SELECT user_id FROM school_memberships WHERE school_id=:sid AND user_id<>:actor
+                    AND role='school_admin' AND is_active
+                """), {"sid": sid, "actor": actor}).scalar_one()
+                assert len(access) == 2 and set(access) == {
+                    (reviewer, actor, "school_admin", "registrar"),
+                    (reviewer, actor, "registrar", "school_admin"),
+                }
+            else:
+                assert not access
+            print("PASS access audit", name, len(access), "staff changes")
             saved = db.execute(text("""
                 SELECT id, purpose, assessment FROM room_bookings WHERE school_id=:sid ORDER BY starts
             """), {"sid": sid}).all()
@@ -237,6 +261,34 @@ def main():
     from database.session import SessionLocal, engine
     if engine.url != url:
         raise RuntimeError("Unexpected database configuration")
+    if sys.argv[1:] in (["--restrict-north"], ["--restore-north"]):
+        # Exercise a real membership change with the existing cookie, without
+        # exposing a role-changing endpoint or touching any other membership.
+        from sqlalchemy import text
+        from database.session import bind_actor, bind_school
+        from routes.workspace_access import AccessAction, change_access
+        from utils.school_context import SchoolContext
+        before, after = ("school_admin", "registrar")
+        if sys.argv[1] == "--restore-north":
+            before, after = after, before
+        with SessionLocal() as db:
+            target, sid = admin_scope(db, "north")
+            membership = db.execute(text("""
+                SELECT id FROM school_memberships WHERE user_id=:target AND school_id=:sid
+            """), {"target": target, "sid": sid}).scalar_one()
+            reviewer, link = db.execute(text("""
+                SELECT user_id, id FROM school_memberships WHERE school_id=:sid AND user_id<>:target
+                AND role='school_admin' AND is_active
+            """), {"sid": sid, "target": target}).one()
+        with SessionLocal() as db:
+            bind_actor(db, reviewer)
+            bind_school(db, sid)
+            context = SchoolContext(school_id=sid, user_id=reviewer, membership_id=link, role="school_admin")
+            action = AccessAction(role=after, active=True, expected_role=before,
+                                  expected_active=True, reason="Synthetic visible session check")
+            result = change_access(membership, action, db, context)
+            assert result["role"] == after
+        return
     if sys.argv[1:] == ["--expire-north"]:
         # Age just the synthetic admin session without exposing an HTTP test endpoint.
         from sqlalchemy import text
