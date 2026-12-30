@@ -1237,6 +1237,8 @@ async function exercise(browser, name, width, other) {
     viewport: {width, height: 820}
   })
   const errors = []
+  let injectedRead
+  let observedOutages = 0
   const page = await context.newPage()
   page.setDefaultTimeout(12000)
   page.on("pageerror", e => errors.push(e.message))
@@ -1244,6 +1246,11 @@ async function exercise(browser, name, width, other) {
     const path = new URL(response.url()).pathname
     if (path.startsWith("/api/admissions/applicant/") && path.endsWith("/options") && !response.ok()) {
       errors.push("Applicant options returned " + response.status())
+    }
+    // Only the exact GET intercepted below may return the injected 503.
+    if (response.request() === injectedRead && response.status() === 503) {
+      observedOutages++
+      return
     }
     if (response.status() >= 500 || (path.startsWith("/api/schools/") && !response.ok())) {
       errors.push(path + " returned " + response.status())
@@ -1317,8 +1324,12 @@ async function exercise(browser, name, width, other) {
     const check = button("Check calendar")
     const commits = []
     const capture = req => { if (req.url() === bookingUrl) commits.push(req.method()) }
-    const interrupted = () => page.route(origin + "/api/" + calendar,
-      route => route.fulfill({status: 503, json: {detail: "Calendar temporarily unavailable"}}), {times: 1})
+    const interrupted = () => page.route(origin + "/api/" + calendar, route => {
+      injectedRead = route.request()
+      assert.equal(injectedRead.method(), "GET")
+      assert.equal(injectedRead.headers()["x-school-id"], sid)
+      return route.fulfill({status: 503, json: {detail: "Calendar temporarily unavailable"}})
+    }, {times: 1})
     async function focused(target) {
       await page.waitForFunction(node => document.activeElement === node, await target.elementHandle(), {timeout: 4000})
     }
@@ -1379,6 +1390,8 @@ async function exercise(browser, name, width, other) {
     await page.getByText("Lab practical · 12 attending").waitFor()
     await focused(button("Book room"))
     assert.deepEqual(commits, ["PUT"])
+    assert.equal(observedOutages, 1)
+    injectedRead = undefined
     page.off("request", capture)
     console.log("PASS booking recovery", name, "calendar checks, focus restored, one submitted write without replay")
     await openDay()
