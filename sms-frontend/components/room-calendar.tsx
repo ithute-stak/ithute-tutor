@@ -31,10 +31,14 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
   const [notice,setNotice]=useState<BookingNotice>()
   const retryCalendar=useRef<HTMLButtonElement>(null)
   const checkSlot=useRef<HTMLButtonElement>(null)
+  const bookingError=useRef<HTMLDivElement>(null)
   useEffect(()=>{
     if(!data&&error)retryCalendar.current?.focus()
     if(pending&&!busy)checkSlot.current?.focus()
-  },[pending,busy,data,error])
+    // The fieldset is disabled during submission. Once editable, bring a
+    // rejected slot into view without losing the values needed to correct it.
+    if(dialog?.kind==="booking"&&!pending&&!busy&&error)bookingError.current?.focus()
+  },[pending,busy,data,error,dialog])
   const bookButton=useRef<HTMLButtonElement>(null)
   const dateField=useRef<HTMLInputElement>(null)
   const restoreBookingFocus=useRef(false)
@@ -182,7 +186,7 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
         if(busy&&dialog.kind==="booking")return
         if(pending)change(pending.day,{unconfirmed:true})
         setPending(undefined);open(undefined);fail("")
-      }} busy={busy} feedback={error}>
+      }} busy={busy} feedback={error} feedbackRef={dialog.kind==="booking"&&!pending?bookingError:undefined}>
       <form onSubmit={save} className="grid min-w-0 gap-4">
         {dialog.kind==="rules"?<>
           <p>Applies to new or changed periods, bookings and interviews. Leave times blank for no limits.</p>

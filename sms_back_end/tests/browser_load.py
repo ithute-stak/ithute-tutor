@@ -1,5 +1,6 @@
 """Bounded in-process HTTP load against the disposable restored browser database."""
 import asyncio
+import json
 import math
 import os
 from collections import defaultdict
@@ -132,14 +133,108 @@ async def exercise_receipts(clients, ids):
     print("PASS restored reservation races 8 writers, one shared reference, one winner per school, cancellation and audit matched")
 
 
+async def exercise_last_seat(clients, ids):
+    """Competing staff placements on the disposable restored copy, without mail workers."""
+    from database.session import SessionLocal
+    from database.multi_tenant_school_management.models import (
+        Class, Grade, SchoolClass, StudentAdmissionReservation, StudentEnrollment,
+    )
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear
+    from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication
+
+    url = "/api/admissions"
+    for index, name in enumerate(SCHOOLS):
+        first, second = clients[index * 4:index * 4 + 2]
+        sid = ids[name]
+        with SessionLocal() as db:
+            actor, school = admin_scope(db, name)
+            assert sid == str(school)
+            year = db.query(AcademicYear).filter_by(school_id=school, name="Admissions fixture").one()
+            year_id = str(year.id)
+            grade = Grade(name="Final place " + name)
+            db.add(grade)
+            db.flush()
+            room = Class(name="Single", grade_id=grade.id)
+            db.add(room)
+            db.flush()
+            grade_id, room_id = str(grade.id), room.id
+            db.add(SchoolClass(school_id=school, class_id=room_id, capacity=1))
+            before = db.query(StudentAdmissionReservation).count()
+            db.commit()
+
+        headers = {"X-School-ID": sid, "X-Tutor-Expected-Reviewer": str(actor)}
+        result = await first.put(url + "/registers", headers=headers, json=dict(
+            school_id=sid, revision=0, name="One seat", enabled=True, academic_year_id=year_id,
+            grade_ids=[grade_id], checklist=["Record"]))
+        assert result.status_code == 200
+        [register] = [r for r in result.json()["registers"] if r["name"] == "One seat"]
+        candidates = {}
+        for label in ("First", "Second"):
+            email = f"seat-{name}-{label.lower()}@example.org"
+            form = dict(register_id=register["id"], revision=register["revision"], academic_year_id=year_id,
+                        applicant_first_name=label, applicant_last_name="Candidate", date_of_birth="2018-01-01",
+                        gender="female", nationality="Mosotho", desired_grade_id=grade_id, consent=True,
+                        guardian_name="Fixture Guardian", guardian_phone="50000000", guardian_email=email)
+            sent = await first.post(url + "/assisted/" + sid, headers=headers,
+                                    data={"details": json.dumps(form)},
+                                    files={"documents": ("record.pdf", b"%PDF-1.4 synthetic", "application/pdf")})
+            assert sent.status_code == 201
+            key = sent.json()["reference"]
+            candidates[key] = email
+            files = url + "/file/" + key
+            [doc] = (await first.get(files, headers=headers)).json()
+            checked = await first.put(files + "/" + doc["id"], headers=headers,
+                                      json=dict(expected_status="pending", status="verified"))
+            assert checked.status_code == 200
+            approved = await first.put(url + "/applications/" + key + "/decision", headers=headers,
+                                       json=dict(status="accepted", expected_status="submitted",
+                                                 expected_reviewer=str(actor), reviewed_document_ids=[doc["id"]]))
+            assert approved.status_code == 200 and approved.json()["status"] == "accepted"
+        assert len(candidates) == 2
+        placement = url + "/placement/"
+        payload = dict(school_id=sid, verified_guardian=True, class_id=str(room_id))
+        replies = await asyncio.gather(*(client.post(placement + key, headers=headers, json=payload)
+                                         for client, key in zip((first, second), candidates)))
+        assert all(r.status_code == 200 for r in replies)
+        outcomes = {r.json()["status"]: key for key, r in zip(candidates, replies)}
+        assert set(outcomes) == {"enrolled", "waitlisted"}
+        winner, waiting = outcomes["enrolled"], outcomes["waitlisted"]
+        for key, reply in zip(candidates, replies):
+            if key == waiting:
+                assert reply.json() == {"status": "waitlisted"}
+            else:
+                assert reply.json()["scheduled"] and reply.json()["room"].endswith(" · Single")
+            assert (await second.post(placement + key, headers=headers, json=payload)).status_code == 409
+        with SessionLocal() as db:
+            admin_scope(db, name)
+            seat = db.query(StudentEnrollment).filter_by(school_id=school, class_id=room_id).one()
+            assert seat.status == "scheduled" and not seat.is_current
+            rows = db.query(AdmissionApplication).filter_by(school_id=school).all()
+            assert {str(a.id): (a.status, a.enrolled_student_id) for a in rows if str(a.id) in candidates} == {
+                winner: ("enrolled", seat.student_id), waiting: ("waitlisted", None)}
+            assert db.query(StudentAdmissionReservation).count() == before + 1
+            guardians = db.execute(text("""SELECT user_id, email FROM tutor_local_accounts
+                WHERE email IN (:first, :second)"""), dict(first=candidates[winner], second=candidates[waiting])).all()
+            assert [tuple(row) for row in guardians] == [(seat.scheduled_guardian_id, candidates[winner])]
+            events = db.execute(text("""SELECT action, actor_id, subject_id, details->>'application'
+                FROM tutor_access_log WHERE school_id=:school AND action IN ('admissions.enrolled','admissions.full')
+                AND details->>'application' IN (:winner,:waiting) ORDER BY action"""),
+                dict(school=school, winner=winner, waiting=waiting)).all()
+            assert [tuple(row) for row in events] == [
+                ("admissions.enrolled", actor, seat.student_id, winner), ("admissions.full", actor, None, waiting)]
+        print("PASS restored last seat", name, "one placement, one waitlist, one guardian and number, audit matched")
+
+
 async def exercise(stack):
-    from routes import auth, boarding, rooms, register
+    from routes import admissions, auth, boarding, rooms, register, school_intake
 
     api = FastAPI(openapi_url=None)
     api.router.routes.extend(r for r in auth.router.routes if r.path == "/auth/school/login")
     api.include_router(rooms.router)
     api.include_router(boarding.router)
     api.include_router(register.router)
+    api.include_router(admissions.router)
+    api.include_router(school_intake.router)
     app = FastAPI(openapi_url=None)
     app.mount("/api", api)
 
@@ -237,6 +332,8 @@ async def exercise(stack):
                 sent["starts"], sent["ends"]]
     print(f"PASS mixed {8 * ROUNDS} requests in {elapsed:.1f}s, {2 * ROUNDS} races, records and audit matched")
     await exercise_receipts(clients, ids)
+    async with asyncio.timeout(20):
+        await exercise_last_seat(clients, ids)
 
 
 async def main():
