@@ -570,15 +570,19 @@ async function changedAccount(page, tab, oldSchool) {
   // A fifth synthetic sign-in uses an existing learner from the other school.
   await request(page, "auth/school/login", 200, null,
     {email: "learner-north@example.org", password: process.env.BROWSER_PASSWORD}, "POST")
-  const [workspace] = await Promise.all([
+  const [workspace, portal] = await Promise.all([
     tab.waitForResponse(r => r.url() === origin + "/api/schools/workspace" && r.ok()),
+    tab.waitForResponse(r => r.url() === origin + "/api/portal/me"),
     visibility(tab, false)
   ])
   const current = await workspace.json()
   assert.notEqual(current.school.id, oldSchool)
   assert.equal(current.school.name, "Fixture north")
   assert.equal(current.role, "student")
-  await tab.waitForFunction(() => document.title === "Fixture north | Ithute Tutor")
+  assert.equal(portal.status(), 200)
+  assert.equal(portal.headers()["cache-control"], "private, no-store")
+  assert.equal((await portal.json()).name, "Blake north")
+  await tab.getByRole("heading", {name: "Blake north", exact: true}).waitFor()
   assert.equal(await tab.getByText("Stay register", {exact: true}).count(), 0)
   assert.ok(!(await tab.locator("body").innerText()).includes("Drew south"))
   await request(tab, "operations/boarding", 403, current.school.id)
@@ -644,7 +648,7 @@ async function exercise(browser, name, width, other) {
     const url = new URL(req.url())
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
-    if (path === "/api/academic/assignments" && req.method() === "GET") return route.continue()
+    if (["/api/academic/assignments", "/api/portal/me"].includes(path) && req.method() === "GET") return route.continue()
     if (path === "/ready" || /^\/api\/(auth|schools|admissions|rooms|workspace\/register|learner-leave|operations\/boarding)(\/|$)/.test(path)) return route.continue()
     if (req.method() !== "GET") {
       errors.push("Unexpected write " + path)

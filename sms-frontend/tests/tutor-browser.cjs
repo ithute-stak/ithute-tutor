@@ -146,7 +146,7 @@ async function staff(browser, width, role, api, exercise, switchable = false) {
   }, exercise)
 }
 
-async function attendance(browser, width) {
+async function attendance(browser, width, backgroundSwitch = false) {
   const reports = []
   const rosters = []
   await staff(browser, width, "school_admin", async (url, request, active) => {
@@ -185,17 +185,30 @@ async function attendance(browser, width) {
     await dialog.getByLabel("Show absences only").uncheck()
     assert.equal(await list.count(), 3)
     assert.match(await list.nth(1).textContent(), /Approved leave/)
-    await page.keyboard.press("Escape")
-    await dialog.waitFor({state:"hidden"})
-    await page.getByRole("button", {name:"Switch school workspace"}).click()
-    await page.getByRole("menuitem", {name:/South Fixture/}).click()
+    if (backgroundSwitch) {
+      // Keep the report open while a second tab changes this user's active school.
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
+      assert.equal(await list.first().isVisible(), false)
+      const peer = await page.context().newPage()
+      await peer.goto(origin + "/api/auth/me")
+      const status = await peer.evaluate(async sid => (await fetch("/api/schools/" + sid + "/activate",
+        {method: "POST"})).status, south.id)
+      assert.equal(status, 200)
+      await peer.close()
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true})))
+    } else {
+      await page.keyboard.press("Escape")
+      await dialog.waitFor({state:"hidden"})
+      await page.getByRole("button", {name:"Switch school workspace"}).click()
+      await page.getByRole("menuitem", {name:/South Fixture/}).click()
+    }
     await page.getByRole("heading", {name:"South Fixture · Class register"}).waitFor()
     await page.getByRole("button", {name:"Attendance",exact:true}).waitFor()
     assert.equal(await report.count(), 0)
     assert.equal(await page.getByText(/North pupil/).count(), 0)
     assert.ok(rosters.includes(north.id) && rosters.includes(south.id))
     assert.deepEqual(reports, [north.id])
-    console.log("PASS attendance", width, "absence filter, school headers and registrar switch")
+    console.log("PASS attendance", width, backgroundSwitch ? "open report cleared on restored tab after school switch" : "absence filter, school headers and registrar switch")
   }, true)
 }
 
@@ -386,6 +399,7 @@ async function main() {
     for (const width of [390, 1280]) {
       await application(browser, width)
       await attendance(browser, width)
+      await attendance(browser, width, true)
       await review(browser, width)
       await occupancy(browser, width)
       await booking(browser, width)

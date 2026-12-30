@@ -9,6 +9,7 @@ on:
       - "sms_back_end/routes/academic_core.py"
       - "sms_back_end/routes/auth.py"
       - "sms_back_end/utils/auth/local_school.py"
+      - "sms_back_end/routes/portal.py"
       - "sms_back_end/routes/boarding.py"
       - "sms_back_end/routes/rooms.py"
       - "sms_back_end/routes/schedule.py"

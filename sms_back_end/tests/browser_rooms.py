@@ -257,7 +257,7 @@ def main():
         raise RuntimeError("Unexpected browser fixture command")
 
     from database.multi_tenant_school_management.schemas.school import SchoolCreate
-    from routes import academic_core, admissions, applicant, auth, boarding, learner_leave, register, rooms, school, school_intake
+    from routes import academic_core, admissions, applicant, auth, boarding, learner_leave, portal, register, rooms, school, school_intake
     from scripts.provision_local_school import provision
     from utils.auth.local_school import activate
 
@@ -287,6 +287,8 @@ def main():
 
     api.router.routes.extend(route for route in academic_core.router.routes
                              if route.path == "/academic/assignments" and "GET" in route.methods)
+    api.router.routes.extend(route for route in portal.router.routes
+                             if route.path == "/portal/me" and "GET" in route.methods)
     api.include_router(rooms.router)
     api.include_router(boarding.router)
     api.include_router(register.router)
