@@ -166,6 +166,14 @@ def _academic_snapshot(db, context, student):
             AND a.published_at=r.published_at AND a.guardian_id=:guardian
             WHERE r.school_id=:sid AND r.student_id=:student AND r.published IS NOT NULL"""),
             dict(sid=sid,student=student,guardian=context.user_id))}
+    # A reviewed PDF can be published without any published marks. Include
+    # only this guardian's linked learner's released terms, never draft results.
+    missing = activity.keys() - {report["id"] for report in data["reports"]}
+    if missing:
+        terms = db.query(AcademicTerm).filter(
+            AcademicTerm.school_id == sid, AcademicTerm.id.in_(missing)).all()
+        data["reports"].extend(dict(id=t.id, name=t.name, start=t.start_date) for t in terms)
+        data["reports"].sort(key=lambda item: item["start"], reverse=True)
     defaults = rules_for(db, sid)
     for report in data["reports"]:
         if report["id"] in activity:
@@ -219,13 +227,18 @@ def _learner_portal(db, context):
                 learning=module_enabled(db, context.school_id, "learning"))
 
 
-def _require_family(db, context, student_id):
+def _check_family_scope(db, context):
     sid = context.school_id
     # Policy and membership changes take the school row for update. Let
     # family readers run together, but recheck access after a pending edit.
     if db.query(School.id).filter_by(id=sid).with_for_update(read=True).first() is None:
         raise HTTPException(403, "Family access required")
     check_membership_after_lock(db, context)
+
+
+def _require_family(db, context, student_id):
+    _check_family_scope(db, context)
+    sid = context.school_id
     if context.role not in ("parent", "guardian") or not db.query(ParentStudent).filter_by(
             school_id=sid, student_id=student_id, parent_id=context.user_id).first():
         raise HTTPException(403, "Family access required")
@@ -338,6 +351,7 @@ def _teacher_portal(db, context, teacher):
 
 
 def _family_queries(db, context):
+    _check_family_scope(db, context)
     links = db.query(ParentStudent).join(StudentEnrollment,
         StudentEnrollment.student_id == ParentStudent.student_id).filter(
         ParentStudent.school_id == context.school_id, ParentStudent.parent_id == context.user_id,

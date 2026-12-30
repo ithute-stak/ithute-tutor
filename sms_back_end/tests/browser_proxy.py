@@ -25,7 +25,7 @@ HOST = "127.0.0.1"
 ORIGIN = "https://127.0.0.1:3219"
 UPSTREAM = "http://127.0.0.1:3220"
 ISSUER = "http://127.0.0.1:3221"
-PORTS = {3219, 3220, 3221, 55432}
+PORTS = {3217, 3219, 3220, 3221, 55432}
 
 
 def loopback(event, args):
@@ -380,6 +380,8 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
         admin_scope(db, "north")
         review.save_style(previous.model_copy(update={"revision":saved.revision}), db, ctx)
     probe(409)
+    hidden = client.get("/api/portal/me", headers=scope)
+    assert hidden.status_code == 200 and not hidden.json()["children"][0]["reports"]
     assert client.get(path+f"/{term}/receipt", params={"publication":stamp.isoformat()},
                       headers=scope).status_code == 409
     assert activity() == [first]
@@ -463,6 +465,103 @@ def check_invoice_access(client, scope, other, mine, school, child, former, sout
         assert len(changes) == 2
         assert set(changes) == {(admin,str(enabled.version)), (admin,str(disabled.version))}
     print("PASS synthetic invoice through TLS, opt-in and withdrawal audited, racing download refused, both guardians, unchanged amounts")
+
+
+def check_browser_switch(client, other, scope, mine, child, term):
+    """Only the disposable TLS check can supply these short-lived local sessions."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[2] / "sms-frontend"
+    env = {name:os.environ[name] for name in ("PATH","HOME","RUNNER_TEMP")}
+    env.update(NODE_PATH=str(Path(env["RUNNER_TEMP"])/"browser"/"node_modules"),
+               NEXT_TELEMETRY_DISABLED="1", NEXT_PUBLIC_TUTOR_API_URL="/api")
+    key = "__Host-tutor-school-session"
+    # Only a private pipe carries the test cookies, never arguments, logs or disk.
+    data = dict(before=client.cookies[key], after=other.cookies[key],
+                first=scope["X-Tutor-Expected-Actor"], second=mine["X-Tutor-Expected-Actor"],
+                child=str(child), term=str(term))
+    with subprocess.Popen(["node","node_modules/next/dist/bin/next","start","-H",HOST,"-p","3217"],
+                          cwd=root, env=env, stdout=subprocess.DEVNULL) as web:
+        try:
+            with httpx.Client(trust_env=False, timeout=2) as local:
+                for _ in range(40):
+                    assert web.poll() is None
+                    try:
+                        if local.get("http://127.0.0.1:3217/apply").status_code == 200:
+                            break
+                    except httpx.ConnectError:
+                        pass
+                    time.sleep(.1)
+                else:
+                    raise AssertionError("Local Next build unavailable")
+            subprocess.run(["node","tests/isolated-browser.cjs","--guardian"], cwd=root,
+                           env=env, input=json.dumps(data), text=True, timeout=32, check=True)
+        finally:
+            web.terminate()
+            try:
+                web.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                web.kill()
+
+
+def check_queued_unlink(browser, headers, school, uid, sibling, retained):
+    """A real reviewer removes one disposable link while a family read waits."""
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy import text
+    from browser_rooms import admin_scope
+    from database.session import SessionLocal
+    from database.multi_tenant_school_management.models import ParentStudent, SchoolMembership
+    from routes.families import unlink
+    from routes.workspace_access import lock_admins
+    from utils.school_context import SchoolContext
+
+    statement = f"/api/portal/family/{sibling}/statement.pdf"
+    access = "/api/portal/family/access"
+    portal = "/api/portal/me"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for count, path in enumerate((statement, access, portal), 1):
+            with SessionLocal() as db:
+                assert admin_scope(db, "north")[1] == school
+                link = uuid4()
+                db.add(ParentStudent(id=link, school_id=school, parent_id=uid, student_id=sibling))
+                db.commit()
+            allowed = browser.get(statement, headers=headers)
+            assert allowed.status_code == 200 and allowed.content.startswith(b"%PDF-")
+            assert set(browser.get(access, headers=headers).json()["active"]) == {str(sibling), str(retained)}
+            with SessionLocal() as db:
+                reviewer, sid = admin_scope(db, "north-reviewer")
+                assert sid == school
+                member = db.query(SchoolMembership).filter_by(
+                    user_id=reviewer, school_id=sid, role="school_admin", is_active=True).one()
+                ctx = SchoolContext(school_id=sid, user_id=reviewer, role=member.role, membership_id=member.id)
+                db.execute(text("SET LOCAL statement_timeout='4s'"))
+                lock_admins(db, school)
+                pending = pool.submit(browser.get, path, headers=headers)
+                wait_for_school_lock(db, pending)
+                assert unlink(link, db, ctx) == {"removed":True}
+            result = pending.result(timeout=6)
+            if path == statement:
+                assert result.status_code == 403 and b"%PDF-" not in result.content
+                assert "x-tutor-user-id" not in result.headers
+            else:
+                assert result.status_code == 200 and str(sibling) not in result.text
+                assert result.headers["cache-control"] == "private, no-store"
+                assert result.headers["x-tutor-user-id"] == str(uid)
+                body = result.json()
+                if path == access:
+                    assert body["active"] == [str(retained)] and body["scheduled"] == []
+                else:
+                    assert [row["student_id"] for row in body["children"]] == [str(retained)]
+            assert browser.get(statement, headers=headers).status_code == 403
+            kept = browser.get(f"/api/portal/family/{retained}/statement.pdf", headers=headers)
+            assert kept.status_code == 200 and kept.content.startswith(b"%PDF-")
+            with SessionLocal() as db:
+                admin_scope(db, "north")
+                events = db.execute(text("""SELECT actor_id, details->>'learner' FROM tutor_access_log
+                    WHERE school_id=:school AND subject_id=:uid AND action='family.remove'"""),
+                    dict(school=school, uid=uid)).all()
+                assert len(events) == count and set(events) == {(reviewer, str(sibling))}
+    print("PASS queued statement, family access and portal through TLS, sibling preserved, three reviewer audits")
 
 
 def check_other_guardian(client, trust, scope, school, child, former, term, stamp, south):
@@ -558,6 +657,11 @@ def check_other_guardian(client, trust, scope, school, child, former, term, stam
         check(other, mine, True)
         check(client, scope, False)
         check(other, mine, True)
+        check_browser_switch(client, other, scope, mine, child, term)
+        assert activity() == [saved]
+        check_queued_unlink(other, mine, school, uid, former, child)
+        check(other, mine, True)
+        check(client, scope, False)
         assert other.post("/api/auth/logout").status_code == 200
         assert other.get(base+"/receipt", params=version, headers=mine).status_code == 401
         assert other.get(statements, headers=mine).status_code == 401
