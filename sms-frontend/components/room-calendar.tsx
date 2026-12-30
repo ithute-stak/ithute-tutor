@@ -41,14 +41,33 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
   useEffect(()=>{
     if(!data&&error)retryCalendar.current?.focus()
     if(dialog?.kind!=="booking"||busy||!error)return
-    // The session dialog restores the submit control just before the form
-    // disables it. Wait for that blur and the enabled state to settle.
+    // The form disables the submit control after session verification.
+    // FocusScope can return focus to the dialog one paint after it is
+    // re-enabled. Repair only stranded focus, never a user's next choice.
     const target=pending?checkSlot.current:bookingError.current
     if(!target)return
-    const frame=requestAnimationFrame(()=>{
-      if(target.isConnected&&!document.hidden)target.focus()
-    })
-    return ()=>cancelAnimationFrame(frame)
+    const container=target.closest('[role="dialog"]')
+    const deadline=performance.now()+350
+    let frame=0,initial=true
+    function stop(){
+      cancelAnimationFrame(frame)
+      document.removeEventListener("keydown",stop,true)
+      document.removeEventListener("pointerdown",stop,true)
+    }
+    function restore(){
+      if(!target?.isConnected||document.hidden||document.querySelector("dialog[open]"))return stop()
+      const active=document.activeElement
+      if(initial||active===document.body||active===container){
+        initial=false
+        if(active!==target)target.focus()
+      }else if(active!==target)return stop()
+      if(performance.now()<deadline)frame=requestAnimationFrame(restore)
+      else stop()
+    }
+    document.addEventListener("keydown",stop,true)
+    document.addEventListener("pointerdown",stop,true)
+    frame=requestAnimationFrame(restore)
+    return stop
   },[pending,busy,data,error,dialog])
   const bookButton=useRef<HTMLButtonElement>(null)
   const dateField=useRef<HTMLInputElement>(null)

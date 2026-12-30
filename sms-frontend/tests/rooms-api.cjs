@@ -2279,11 +2279,26 @@ async function exercise(browser, name, width, other) {
         accepted = res.status()
         await route.abort("failed")
       }, {times: 1})
+      // Reproduce the late focus fallback observed in Chrome. The real
+      // booking component must restore the retry action, without a test click.
+      await dialog.evaluate(container => {
+        const observer = new MutationObserver(() => {
+          if (![...container.querySelectorAll("button")].some(el => el.textContent === "Check calendar")) return
+          observer.disconnect()
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            container.focus()
+            container.dataset.fallback = String(document.activeElement === container)
+          }))
+        })
+        observer.observe(container, {subtree:true, childList:true, characterData:true})
+      })
       await button("Save booking").click()
       await check.waitFor()
+      await page.waitForFunction(node => node.dataset.fallback === "true", await dialog.elementHandle(), {timeout:3000})
       assert.equal(accepted, 200)
       await interrupted()
       assert.equal((await checkDay()).status(), 503)
+      console.log("PASS booking focus recovered after late dialog fallback")
       await dialog.getByRole("status").filter({hasText: "Could not check the calendar"}).waitFor()
       assert.ok(await input("Purpose").isDisabled())
       assert.equal(await button("Save booking").count(), 0)
