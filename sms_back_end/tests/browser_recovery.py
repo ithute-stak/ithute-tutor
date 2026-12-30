@@ -66,6 +66,42 @@ def comparable(label, row):
     return row
 
 
+def policy_tree(expression):
+    """Parse the catalog expression without executing SQL or querying any rows."""
+    if expression is None:
+        return None
+    import json
+    from pglast.parser import parse_sql_json
+
+    def canonical(node):
+        if isinstance(node, list):
+            return [canonical(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        # Source byte offsets vary with whitespace and redundant parentheses.
+        result = {key: canonical(value) for key, value in node.items() if key != "location"}
+        boolean = result.get("BoolExpr")
+        if boolean and boolean["boolop"] in ("AND_EXPR", "OR_EXPR"):
+            # PostgreSQL can flatten (a OR b) OR c on import. Keep operand
+            # order and every predicate, including mixed AND, OR and NOT.
+            operands = []
+            for arg in boolean["args"]:
+                nested = arg.get("BoolExpr")
+                if nested and nested["boolop"] == boolean["boolop"]:
+                    operands.extend(nested["args"])
+                else:
+                    operands.append(arg)
+            boolean["args"] = operands
+        return result
+
+    return canonical(json.loads(parse_sql_json("SELECT (" + expression + ")")))
+
+
+def same_policy(left, right):
+    return left[:6] == right[:6] and all(
+        a == b or policy_tree(a) == policy_tree(b) for a, b in zip(left[6:], right[6:]))
+
+
 def check_comparator():
     source = "status = ANY ((ARRAY['under_review'::character varying, 'accepted'::character varying])::text[])"
     restored = "status = ANY (ARRAY[('under_review'::character varying)::text, ('accepted'::character varying)::text])"
@@ -85,6 +121,16 @@ def check_comparator():
                     restored.replace("::text", "::varchar"), restored + " OR true"):
         assert policy(source) != policy(altered)
         assert constraint(source) != constraint(altered)
+    lhs = ("public", "transfers", "scope", "PERMISSIVE", ["staff"], "UPDATE", None)
+    grouped = (*lhs, "((source = school OR destination = school) OR reviewer)")
+    assert same_policy(grouped, (*lhs, "source = school OR destination = school OR reviewer"))
+    assert not same_policy(grouped, (*lhs, "source = school OR destination = school"))
+    assert not same_policy(grouped, (*lhs, "source = school OR destination = school AND reviewer"))
+    assert not same_policy((*lhs, "(a OR b) AND c"), (*lhs, "a OR (b AND c)"))
+    assert not same_policy((*lhs, "a AND NOT b"), (*lhs, "a AND b"))
+    assert not same_policy((*lhs, "a AND b"), (*lhs, "b AND a"))
+    assert not same_policy((*lhs, "a AND b"), (*lhs, None))
+    print("PASS policy syntax controls preserve scope, mixed grouping, negation and order")
     print("PASS recovery comparator rejects altered grants, commands, predicates, casts and values")
 
 
@@ -141,6 +187,12 @@ def compare_definitions(src, dest):
             restored = [comparable(label, row) for row in restored]
             if original == restored:
                 print("PASS recovery equivalent varchar array casts", label, changed)
+        if label == "policies" and original != restored and len(original) == len(restored):
+            pairs = [(a, b) for a, b in zip(original, restored) if a != b]
+            if all(same_policy(a, b) for a, b in pairs):
+                print("PASS equivalent PostgreSQL policy syntax trees", len(pairs))
+                counts[label] = len(original)
+                continue
         if original != restored:
             differences.append(label)
             # Report only catalog identifiers and limited definition changes.
@@ -157,7 +209,7 @@ def compare_definitions(src, dest):
                         offset = next((n for n, pair in enumerate(zip(x, y)) if pair[0] != pair[1]),
                                       min(len(x), len(y)))
                         print("Definition column", i, "at", offset,
-                              repr(x[max(0, offset-45):offset+80]), repr(y[max(0, offset-45):offset+80]))
+                              repr(x[max(0, offset-45):offset+240]), repr(y[max(0, offset-45):offset+240]))
                 break
         if not original and label != "triggers":
             raise RuntimeError(f"No source {label} found")

@@ -92,7 +92,10 @@ jobs:
         timeout-minutes: 2
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
-        run: timeout -k 5s 95s python tests/browser_recovery.py --schema-only
+        run: |
+          # Test-only PostgreSQL 16 syntax parser. Never execute policy text.
+          timeout -k 3s 35s python -m pip install --only-binary=:all: "pglast>=6,<7"
+          timeout -k 5s 70s python tests/browser_recovery.py --schema-only
       - name: Check applicant and school workflows in Chrome
         timeout-minutes: 4
         run: |
