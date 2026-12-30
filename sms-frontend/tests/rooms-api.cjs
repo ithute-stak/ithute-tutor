@@ -166,6 +166,62 @@ async function attendance(browser, page, name, width, sid, other) {
   return {path, sid}
 }
 
+async function fillApplication(page, grade, first, last, email, answer) {
+  const button = label => page.getByRole("button", {name: label, exact: true})
+  const input = key => page.locator('[name="' + key + '"]')
+  await input("applicant_first_name").fill(first)
+  await input("applicant_last_name").fill(last)
+  await input("date_of_birth").fill("2020-01-02")
+  await input("gender").selectOption("female")
+  await input("nationality").fill("Mosotho")
+  await input("desired_grade_id").selectOption(grade.id)
+  await button("Continue").click()
+  await input("guardian_name").fill("Example Guardian")
+  await input("guardian_email").fill(email)
+  await input("guardian_phone").fill("50000000")
+  await button("Continue").click()
+  assert.equal(await input("extra0").evaluate(el => el.validity.valueMissing), true)
+  await input("extra0").selectOption(answer)
+  await button("Continue").click()
+  await button("Review application").waitFor()
+  const file = name => ({name, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 " + name)})
+  await input("documents").first().setInputFiles(file("record.pdf"))
+  await input("documents").last().setInputFiles(file("letter.pdf"))
+  await button("Review application").click()
+  await input("consent").check()
+}
+
+async function onlineApplication(page, name, width, {sid, grade, register}, other) {
+  const endpoint = "admissions/public/" + sid
+  const email = "applicant-" + name + "@example.org"
+  const url = origin + "/apply?school=" + sid + "&register=" + register
+  async function submit(answer, status) {
+    await page.goto(url)
+    await fillApplication(page, grade, "Online", "Learner", email, answer)
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + "/api/" + endpoint && r.request().method() === "POST"),
+      page.getByRole("button", {name: "Submit application", exact: true}).click()
+    ])
+    assert.equal(response.status(), status)
+    assert.equal(response.request().headers()["x-school-id"], undefined)
+    return response.json()
+  }
+  const blocked = await submit("Missing", 422)
+  assert.match(blocked.detail, /does not meet the admission requirement for Prerequisite/)
+  const receipt = await submit("Pending", 201)
+  await page.getByRole("heading", {name: "Application received"}).waitFor()
+  assert.equal(receipt.status, "submitted")
+  const key = {reference: receipt.reference, email}
+  const tracked = await request(page, endpoint + "/track", 200, null, key, "POST")
+  assert.equal(tracked.status, "submitted")
+  assert.equal(tracked.school, "Fixture " + name)
+  assert.equal(tracked.letter_available, false)
+  await request(page, endpoint + "/track", 404, null, {...key, email: "unrelated@example.org"}, "POST")
+  if (other) await request(page, "admissions/public/" + other.sid + "/track", 404, null, key, "POST")
+  await request(page, "admissions/file/" + key.reference, 401, sid)
+  console.log("PASS online admissions", width, name, "blocked answer, two documents, consent and scoped tracking after logout")
+}
+
 async function admissions(page, name, width, sid, other) {
   const path = "admissions/"
   const read = part => request(page, path + part, 200, sid)
@@ -189,7 +245,6 @@ async function admissions(page, name, width, sid, other) {
     await write(other.decision, {status: "accepted", eligibility_reviewed: true}, 404)
   }
   const button = label => page.getByRole("button", {name: label, exact: true})
-  const input = key => page.locator('[name="' + key + '"]')
   const dialog = page.getByRole("dialog")
   const onResponse = (part, method) => page.waitForResponse(response =>
     response.url() === origin + "/api/" + path + part && response.request().method() === method)
@@ -197,26 +252,7 @@ async function admissions(page, name, width, sid, other) {
   assert.equal(apps.headers()["cache-control"], "private, no-store")
   assert.deepEqual(await apps.json(), [])
   await button("New application").click()
-  await input("applicant_first_name").fill("Synthetic")
-  await input("applicant_last_name").fill("Applicant")
-  await input("date_of_birth").fill("2020-01-02")
-  await input("gender").selectOption("female")
-  await input("nationality").fill("Mosotho")
-  await input("desired_grade_id").selectOption(grade.id)
-  await button("Continue").click()
-  await input("guardian_name").fill("Example Guardian")
-  await input("guardian_email").fill("guardian-" + name + "@example.org")
-  await input("guardian_phone").fill("50000000")
-  await button("Continue").click()
-  assert.equal(await input("extra0").evaluate(el => el.validity.valueMissing), true)
-  await input("extra0").selectOption("Pending")
-  await button("Continue").click()
-  await button("Review application").waitFor()
-  const file = name => ({name, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 " + name)})
-  await input("documents").first().setInputFiles(file("record.pdf"))
-  await input("documents").last().setInputFiles(file("letter.pdf"))
-  await button("Review application").click()
-  await input("consent").check()
+  await fillApplication(page, grade, "Synthetic", "Applicant", "guardian-" + name + "@example.org", "Pending")
   const [created] = await Promise.all([onResponse("assisted/" + sid, "POST"), button("Submit application").click()])
   assert.equal(created.status(), 201)
   const aid = (await created.json()).reference
@@ -276,7 +312,7 @@ async function admissions(page, name, width, sid, other) {
   await button("Placement and guardian").waitFor()
   console.log("PASS authenticated admissions", width, name, "two uploads, eligibility, stale approval denial and recovery")
   if (other) console.log("PASS admissions cross-school denial")
-  return {sid, files, decision}
+  return {sid, files, decision, grade, register: options.registers[0].id}
 }
 
 async function boarding(page, name, width, sid, other) {
@@ -394,6 +430,9 @@ async function exercise(browser, name, width, other) {
   page.on("pageerror", e => errors.push(e.message))
   page.on("response", response => {
     const path = new URL(response.url()).pathname
+    if (path.startsWith("/api/admissions/applicant/") && path.endsWith("/options") && !response.ok()) {
+      errors.push("Applicant options returned " + response.status())
+    }
     if (response.status() >= 500 || (path.startsWith("/api/schools/") && !response.ok())) {
       errors.push(path + " returned " + response.status())
     }
@@ -513,6 +552,7 @@ async function exercise(browser, name, width, other) {
     const stay = await boarding(page, name, width, sid, other?.stay)
     await request(page, "auth/logout", 200, null, {}, "POST")
     await request(page, calendar, 401, sid)
+    await onlineApplication(page, name, width, application, other?.application)
     assert.deepEqual(errors, [])
     console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and logout")
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")

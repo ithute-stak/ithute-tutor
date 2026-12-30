@@ -12,6 +12,7 @@ on:
       - "sms_back_end/routes/learner_leave.py"
       - "sms_back_end/routes/register.py"
       - "sms_back_end/routes/admissions.py"
+      - "sms_back_end/routes/applicant.py"
       - "sms_back_end/routes/school_intake.py"
       - "sms_back_end/routes/service/admission_register.py"
 

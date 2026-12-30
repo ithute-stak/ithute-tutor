@@ -165,6 +165,18 @@ def check_records():
             assert replacement["replacement"] in ids and replacement["id"] not in ids
             print("PASS admissions audit", name, "replacement chain, reviewer, one eligibility and one decision event")
 
+            [online] = db.execute(text("""SELECT id, status, intake FROM admission_applications
+                WHERE school_id=:sid AND intake->>'source'='online'"""), {"sid": sid}).all()
+            assert online.status == "submitted" and online.intake["consent"] is True
+            assert online.intake["answers"] == ["Pending"] and online.intake["review_questions"] == [0]
+            pending = db.execute(text("""SELECT label, reviewer FROM application_evidence
+                WHERE school_id=:sid AND application_id=:aid ORDER BY label"""),
+                {"sid": sid, "aid": online.id}).all()
+            assert [tuple(r) for r in pending] == [("Record", None), ("Transfer letter", None)]
+            assert db.scalar(text("SELECT count(*) FROM application_evidence WHERE school_id=:sid"),
+                             {"sid": sid}) == 4
+            print("PASS online admissions audit", name, "one submission, one review flag, two unreviewed files")
+
             check_boarding(db, actor, sid)
             print("PASS boarding audit", name, "two stays retained, nine events, no remaining nights, invoices or payments")
 
@@ -178,7 +190,7 @@ def main():
 
     from database.session import SessionLocal, engine
     from database.multi_tenant_school_management.schemas.school import SchoolCreate
-    from routes import admissions, auth, boarding, learner_leave, register, rooms, school, school_intake
+    from routes import admissions, applicant, auth, boarding, learner_leave, register, rooms, school, school_intake
     from scripts.provision_local_school import provision
     from utils.auth.local_school import activate
 
@@ -211,6 +223,9 @@ def main():
     api.include_router(learner_leave.router)
     api.include_router(admissions.router)
     api.include_router(school_intake.router)
+    # The public form reads portal availability. Do not mount code delivery or account actions.
+    api.router.routes.extend(route for route in applicant.router.routes
+                             if route.path == "/admissions/applicant/{sid}/options" and "GET" in route.methods)
     app = FastAPI(openapi_url=None)
     app.mount("/api", api)
 
