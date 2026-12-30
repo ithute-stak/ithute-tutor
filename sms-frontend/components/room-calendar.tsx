@@ -1,6 +1,7 @@
 "use client"
 
 import {useEffect, useRef, useState, type FormEvent} from "react"
+import {isAxiosError} from "axios"
 import api from "@/lib/axios-setup"
 import {failure} from "./school-services"
 import {Button} from "./ui/button"
@@ -15,14 +16,25 @@ type Room={id:string,name:string,capacity:number|null,revision:number,facilities
 type Period={period?:string,original?:string,room:string|null,starts:string,ends:string,assignment:string|null}
 type Booking=Period & {assessment?:string,name:string,id:string,purpose:string,revision:number,size:number}
 type Calendar={rules:Rules,assessments:Exam[],interviews:Period[],changes:(Period & {moved_to:string|null})[],day:string,holiday:string|null,rooms:Room[],unconfirmed:string[],lessons:Period[],bookings:Booking[]}
+type PendingSlot={day:string,room:string,starts:string,ends:string}
+type BookingNotice={id:string}|{unconfirmed:true}
 type Dialog={kind:"rules"}|{kind:"skip"|"restore",lesson:Period}|{kind:"room",room?:Room,name?:string}|{kind:"booking",lesson?:Period,exam?:Exam,item?:Booking}|{kind:"cancel",item:Booking}
 const card="space-y-3 rounded-xl border bg-card p-4 text-sm min-w-0 [overflow-wrap:anywhere]"
 const field="block w-full min-w-0 rounded-lg border bg-background px-2 py-3"
 const root="/api/rooms"
+const wallTime=(time:string)=>time.length===5?time+":00":time
 
 export function RoomCalendar({school,assignments,label}:{school:string,assignments:TeachingAssignment[],label:(id:string)=>string}){
   const [day,select]=useState(""),[data,load]=useState<Calendar>(),[version,refresh]=useState(0)
   const [error,fail]=useState(""),[dialog,open]=useState<Dialog>(),[busy,wait]=useState(false)
+  const [pending,setPending]=useState<PendingSlot>()
+  const [notice,setNotice]=useState<BookingNotice>()
+  const retryCalendar=useRef<HTMLButtonElement>(null)
+  const checkSlot=useRef<HTMLButtonElement>(null)
+  useEffect(()=>{
+    if(!data&&error)retryCalendar.current?.focus()
+    if(pending&&!busy)checkSlot.current?.focus()
+  },[pending,busy,data,error])
   const bookButton=useRef<HTMLButtonElement>(null)
   const dateField=useRef<HTMLInputElement>(null)
   const restoreBookingFocus=useRef(false)
@@ -45,10 +57,15 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
       .catch(e=>{if(!ctl.signal.aborted)fail(failure(e))})
     return ()=>ctl.abort()
   },[school,day,version])
-  function change(date:string){
+  function change(date:string,result?:BookingNotice){
+    setNotice(result)
     load(undefined);select(date);fail("");refresh(v=>v+1)
   }
-  if(!data)return <div role="status">{error||"Loading school calendar…"}{error&&<Button onClick={()=>change(day)}>Retry</Button>}</div>
+  if(!data)return <div role="status" aria-atomic="true">
+    {notice&&("id" in notice?"Booking saved. ":"Booking status unknown. ")}
+    {error?(notice?"Could not refresh the calendar.":error):"Loading school calendar…"}
+    {error&&<Button ref={retryCalendar} onClick={()=>change(day,notice)}>Retry</Button>}
+  </div>
   const room=dialog?.kind==="room"?dialog.room:undefined
   const item=dialog&&"item" in dialog?dialog.item:undefined
   const lesson=dialog&&"lesson" in dialog?dialog.lesson:undefined
@@ -60,23 +77,53 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
   const save=async(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault()
     if(!dialog||busy)return
+    if(pending){
+      // A lost acknowledgement cannot prove who reserved a time slot.
+      // Read this school and day before allowing another submission.
+      wait(true)
+      try{
+        const {data:calendar}=await api.get<Calendar>(root,{
+          headers:{"X-School-ID":school,"Cache-Control":"no-cache"},params:{day:pending.day}
+        })
+        if(calendar.day!==pending.day)throw new Error("Unexpected calendar day")
+        const occupied=calendar.bookings.some(b=>b.room===pending.room&&
+          wallTime(b.starts)<pending.ends&&wallTime(b.ends)>pending.starts&&
+          (b.id!==item?.id||b.revision!==item?.revision))
+        setPending(undefined)
+        if(occupied){
+          open(undefined)
+          change(pending.day,{unconfirmed:true})
+        }else fail("No new reservation found for this slot. Review the details before saving again.")
+      }catch{
+        fail("Could not check the calendar. Check again before saving.")
+      }finally{wait(false)}
+      return
+    }
     const form=new FormData(e.currentTarget)
     const values=Object.fromEntries(form)
     const payload=dialog.kind==="room"?{...values,capacity:values.capacity||null,
       facilities:String(values.facilities).split(",").map(x=>x.trim()).filter(Boolean)}:
       dialog.kind==="booking"?{...values,assignment:lesson?.assignment||values.assignment||null,
         period:lesson?.period||item?.period,original:lesson?data.day:item?.original,assessment:exam?.id||item?.assessment}:{}
-    wait(true);fail("")
+    wait(true);fail("");setNotice(undefined)
     try{
-      await api.request({url:root+"/"+dialog.kind,method:["cancel","skip","restore"].includes(dialog.kind)?"post":"put",
+      const response=await api.request({url:root+"/"+dialog.kind,method:["cancel","skip","restore"].includes(dialog.kind)?"post":"put",
         headers:{"X-School-ID":school},data:dialog.kind==="rules"?{
           school_id:school,revision:cfg.revision,opens:values.opens||null,closes:values.closes||null,
           closed_days:form.getAll("closed").map(Number),confirmed_interviews:form.has("confirmed"),
           show_assessments:form.has("assessments"),show_bookings:form.has("bookings")}:
           dialog.kind==="skip"||dialog.kind==="restore"?{school_id:school,period:dialog.lesson.period,original:data.day}:
           {...payload,school_id:school,id:room?.id??item?.id,revision:room?.revision??item?.revision??0}})
-      open(undefined);change(String(values.day||day))
-    }catch(e){fail(failure(e))}finally{wait(false)}
+      open(undefined)
+      change(String(values.day||day),dialog.kind==="booking"?{id:response.data.id}:undefined)
+    }catch(e){
+      const status=isAxiosError(e)?e.response?.status:undefined
+      if(dialog.kind==="booking"&&isAxiosError(e)&&(!status||status===408||status>=500)){
+        setPending({day:String(values.day),room:String(values.room),
+          starts:wallTime(String(values.starts)),ends:wallTime(String(values.ends))})
+        fail("Could not confirm the booking. Check the calendar before saving again.")
+      }else fail(failure(e))
+    }finally{wait(false)}
   }
   const events=[...data.lessons,...data.bookings,...data.interviews].sort((a,b)=>a.starts.localeCompare(b.starts))
   return <section className={card}>
@@ -89,6 +136,11 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
         open({kind:"booking"})
       }}>Book room</Button>
     </div>
+    {notice&&!dialog&&<p role="status" aria-atomic="true">
+      {"id" in notice?data.bookings.some(b=>b.id===notice.id)
+        ?"Booking saved. Calendar updated.":"Booking saved but no longer listed on this date. Review the calendar."
+        :"Could not confirm the save. Review the calendar before reserving again."}
+    </p>}
     {data.holiday&&<p role="status">{data.holiday} · Holiday. Review any existing bookings.</p>}
     {!data.rooms.length&&<p>Add a room or confirm a timetable name before booking.</p>}
     {data.unconfirmed.length>0&&<details><summary className="cursor-pointer py-2">Unconfirmed room names ({data.unconfirmed.length})</summary>
@@ -126,7 +178,11 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
       </article>
     })}
     {dialog&&<FormDialog title={title}
-      onDismiss={()=>{open(undefined);fail("")}} busy={busy} feedback={error}>
+      onDismiss={()=>{
+        if(busy&&dialog.kind==="booking")return
+        if(pending)change(pending.day,{unconfirmed:true})
+        setPending(undefined);open(undefined);fail("")
+      }} busy={busy} feedback={error}>
       <form onSubmit={save} className="grid min-w-0 gap-4">
         {dialog.kind==="rules"?<>
           <p>Applies to new or changed periods, bookings and interviews. Leave times blank for no limits.</p>
@@ -146,7 +202,7 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
           <p>Use the same unique name on weekly periods. Names stay fixed once confirmed.</p>
           <label>Capacity (optional)<Input name="capacity" type="number" min={1} defaultValue={room?.capacity??""}/></label>
           <label>Facilities, separated by commas<Input name="facilities" defaultValue={room?.facilities.join(", ")}/></label>
-        </>:dialog.kind==="booking"?<>
+        </>:dialog.kind==="booking"?<fieldset disabled={!!pending} className="grid min-w-0 gap-4">
           <label>Room<select className={field} name="room" required defaultValue={item?.room??""}>
             <option value="">Select room</option>{data.rooms.map(r=><option key={r.id} value={r.id}>{r.name} {r.capacity?"· "+r.capacity+" seats":""}</option>)}</select></label>
           <label>Purpose<Input name="purpose" required maxLength={150} readOnly={!!(lesson||exam||item?.period||item?.assessment)}
@@ -162,8 +218,8 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
             <label>Start time<Input type="time" required name="starts" defaultValue={item?.starts??lesson?.starts}/></label>
             <label>End time<Input type="time" required name="ends" defaultValue={item?.ends??lesson?.ends}/></label>
           </div>
-        </>:<p>Cancel {item?.purpose} in {item?.name} on {data.day} at {item?.starts.slice(0,5)}? {item?.period&&"The original lesson remains skipped until restored."}</p>}
-        <Button>{dialog.kind==="rules"?"Save rules":dialog.kind==="skip"||dialog.kind==="restore"?"Confirm change":dialog.kind==="cancel"?"Confirm cancellation":dialog.kind==="room"?"Save room":"Save booking"}</Button>
+        </fieldset>:<p>Cancel {item?.purpose} in {item?.name} on {data.day} at {item?.starts.slice(0,5)}? {item?.period&&"The original lesson remains skipped until restored."}</p>}
+        <Button ref={checkSlot}>{pending?"Check calendar":dialog.kind==="rules"?"Save rules":dialog.kind==="skip"||dialog.kind==="restore"?"Confirm change":dialog.kind==="cancel"?"Confirm cancellation":dialog.kind==="room"?"Save room":"Save booking"}</Button>
       </form>
     </FormDialog>}
   </section>

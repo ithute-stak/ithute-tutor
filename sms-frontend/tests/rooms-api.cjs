@@ -1313,8 +1313,74 @@ async function exercise(browser, name, width, other) {
     await submit(409, "Room, teacher or class already reserved.")
     assert.equal((await request(page, calendar, 200, sid)).bookings.length, 1)
     await input("Start time").fill("09:00")
-    await submit(200)
+    const bookingUrl = origin + "/api/rooms/booking"
+    const check = button("Check calendar")
+    const commits = []
+    const capture = req => { if (req.url() === bookingUrl) commits.push(req.method()) }
+    const interrupted = () => page.route(origin + "/api/" + calendar,
+      route => route.fulfill({status: 503, json: {detail: "Calendar temporarily unavailable"}}), {times: 1})
+    async function focused(target) {
+      await page.waitForFunction(node => document.activeElement === node, await target.elementHandle(), {timeout: 4000})
+    }
+    async function checkDay() {
+      await focused(check)
+      const [checked] = await Promise.all([
+        page.waitForResponse(response => response.url() === origin + "/api/" + calendar),
+        page.keyboard.press("Enter")
+      ])
+      assert.equal(checked.request().headers()["x-school-id"], sid)
+      assert.equal(checked.request().headers()["cache-control"], "no-cache")
+      assert.equal(checked.request().method(), "GET")
+      return checked
+    }
+    page.on("request", capture)
+    if (name === "north") {
+      // No write reached the service. A GET must preserve the recoverable draft.
+      await page.route(bookingUrl, route => route.abort("internetdisconnected"), {times: 1})
+      await button("Save booking").click()
+      await check.waitFor()
+      assert.ok(await input("Purpose").isDisabled())
+      assert.equal((await (await checkDay()).json()).bookings.length, 1)
+      await dialog.getByRole("status").filter({hasText: "No new reservation found"}).waitFor()
+      assert.equal(await input("Purpose").inputValue(), "Lab practical")
+      assert.equal(await input("Start time").inputValue(), "09:00")
+      assert.ok(await input("Purpose").isEnabled())
+      assert.deepEqual(commits, ["PUT"])
+      commits.length = 0
+
+      // A confirmed save followed by a read outage needs only a read retry.
+      await interrupted()
+      await submit(200)
+      const problem = page.getByRole("status").filter({hasText: "Booking saved. Could not refresh the calendar."})
+      await problem.waitFor()
+      await focused(problem.getByRole("button", {name: "Retry"}))
+      await page.keyboard.press("Enter")
+      await page.getByRole("status").filter({hasText: "Booking saved. Calendar updated."}).waitFor()
+    } else {
+      // FastAPI accepts the PUT but the browser never receives its result.
+      let accepted
+      await page.route(bookingUrl, async route => {
+        const res = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+        accepted = res.status()
+        await route.abort("failed")
+      }, {times: 1})
+      await button("Save booking").click()
+      await check.waitFor()
+      assert.equal(accepted, 200)
+      await interrupted()
+      assert.equal((await checkDay()).status(), 503)
+      await dialog.getByRole("status").filter({hasText: "Could not check the calendar"}).waitFor()
+      assert.ok(await input("Purpose").isDisabled())
+      assert.equal(await button("Save booking").count(), 0)
+      assert.equal((await (await checkDay()).json()).bookings.length, 2)
+      await page.getByRole("status").filter({hasText: "Could not confirm the save. Review the calendar"}).waitFor()
+    }
     await dialog.waitFor({state: "hidden"})
+    await page.getByText("Lab practical · 12 attending").waitFor()
+    await focused(button("Book room"))
+    assert.deepEqual(commits, ["PUT"])
+    page.off("request", capture)
+    console.log("PASS booking recovery", name, "calendar checks, focus restored, one submitted write without replay")
     await openDay()
     await page.getByText("Lab practical · 12 attending").waitFor()
     const saved = await request(page, calendar, 200, sid)
