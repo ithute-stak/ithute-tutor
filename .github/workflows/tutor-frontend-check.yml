@@ -24,6 +24,7 @@ on:
       - "sms_back_end/routes/schedule.py"
       - "sms_back_end/routes/learner_leave.py"
       - "sms_back_end/routes/register.py"
+      - "sms_back_end/routes/lesson_register.py"
       - "sms_back_end/routes/admissions.py"
       - "sms_back_end/routes/applicant.py"
       - "sms_back_end/routes/school_intake.py"

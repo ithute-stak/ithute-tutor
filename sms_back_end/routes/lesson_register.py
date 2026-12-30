@@ -3,7 +3,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -12,6 +12,7 @@ from database.session import get_db
 from database.multi_tenant_school_management.models import Person, Student, Teacher, Subject, StudentEnrollment
 from database.multi_tenant_school_management.models.academic_core import TeachingAssignment
 from routes import learner_leave as leave, register, rooms
+from routes.service.school_actions import check_membership_after_lock
 from routes.workspace_access import record
 from utils.registration import excluded_placements
 from utils.school_context import SchoolContext
@@ -84,7 +85,10 @@ def sheet(db,ctx,room,day,item):
 
 @router.get("")
 def read(room: UUID, day: date, assignment: UUID | None=None, db: Session=Depends(get_db),
-         context: SchoolContext=Depends(register.readers)):
+         context: SchoolContext=Depends(register.readers), response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     if not leave.config(db,context.school_id).lessons:
         return None
     return [dict(item,rows=sheet(db,context,room,day,item))
@@ -94,6 +98,7 @@ def read(room: UUID, day: date, assignment: UUID | None=None, db: Session=Depend
 @router.post("")
 def save(p: Roll, db: Session=Depends(get_db), context: SchoolContext=Depends(register.readers)):
     leave.begin(db,context,p)
+    check_membership_after_lock(db,context)
     sid=p.school_id
     cfg=leave.config(db,sid)
     if not cfg.lessons:

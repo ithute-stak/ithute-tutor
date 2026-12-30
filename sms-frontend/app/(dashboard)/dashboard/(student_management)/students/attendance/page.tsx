@@ -82,6 +82,7 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
   }
   const headers = {"X-School-ID":id,"X-Tutor-Expected-Actor":actor}
   const roll = base+"/"+roomId+"/attendance"
+  const correction = base+"/"+roomId+"/correct"
 
   // A missing response cannot establish which staff member recorded the
   // marks. Read the authoritative roster and never replay a pending save.
@@ -111,13 +112,14 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
     setBusy(true);setNotice("");setError("")
     try {
       await api.request({method,url,data:body,headers,skipAuthRefresh:true})
+      if(url===correction){await checkRegister();return}
       toast.success("Saved")
       clear()
       refresh(n=>n+1)
     } catch(e) {
       const status=isAxiosError(e)?e.response?.status:undefined
       if(status===401||status===403){window.location.reload();return}
-      if(url===roll&&(!status||status===408||status>=500))await checkRegister()
+      if((url===roll||url===correction)&&(!status||status===408||status===409||status>=500))await checkRegister()
       else setError(failure(e))
     } finally {setBusy(false)}
   }
@@ -164,8 +166,8 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
             <div className="divide-y rounded-xl border">
               {list.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">
                 <div className="min-w-36 flex-1"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.number}</p></div>
-                {row.correctable&&row.status?<DailyCorrection key={row.status} school={id} room={room.id} day={day}
-                  student={row.id} previous={row.status} refresh={()=>refresh(n=>n+1)}/>:row.on_leave&&!row.status?<span>Approved leave · Excused</span>:(row.status||!row.current) ? <span className="capitalize">{row.status||"Historical · unmarked"}</span> :
+                {row.correctable&&row.status?<DailyCorrection key={row.status} name={row.name} previous={row.status} busy={busy}
+                  onCorrect={status=>save(correction,{school_id:id,student:row.id,day,previous:row.status,status})}/>:row.on_leave&&!row.status?<span>Approved leave · Excused</span>:(row.status||!row.current) ? <span className="capitalize">{row.status||"Historical · unmarked"}</span> :
                   <select aria-label={"Attendance for "+row.name} className={selectStyle} value={marks[row.id]||""}
                     onChange={e=>setMarks({...marks,[row.id]:e.target.value})}>
                     <option value="">Unmarked</option>{["present","absent","late","excused"].map(s=><option key={s}>{s}</option>)}</select>}

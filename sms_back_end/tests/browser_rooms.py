@@ -266,8 +266,8 @@ def check_records():
                     (reviewer, actor, "school_admin", "registrar"),
                     (reviewer, actor, "registrar", "school_admin"),
                 ]
-                # Booking and placement first, then warden, visible and background sessions.
-                assert [tuple(event) for event in access] == registrar * 2 + [
+                # Booking, daily correction and placement, then warden, visible and background sessions.
+                assert [tuple(event) for event in access] == registrar * 3 + [
                     (reviewer, actor, "school_admin", "hostel_master"),
                     (reviewer, actor, "hostel_master", "school_admin"),
                 ] + registrar * 2
@@ -300,6 +300,24 @@ def check_records():
             ]
             assert all((event.actor_id == actor) == (event.action != "learner_leave.request") for event in events)
             print("PASS attendance audit", name, "original marks restored, no fabricated marks, distinct actors")
+            learner = db.scalar(text("SELECT id FROM users WHERE school_id=:sid AND username=:user"),
+                                dict(sid=sid, user="Avery-"+name))
+            assert learner and next(m for m in marks if m.student_id == learner).status == "absent"
+            corrections = db.execute(text("""SELECT actor_id, subject_id, details FROM tutor_access_log
+                WHERE school_id=:sid AND action='attendance.correction' ORDER BY created_at, id"""),
+                dict(sid=sid)).all()
+            assert [(c.actor_id, c.subject_id, c.details["day"], c.details["previous"], c.details["status"])
+                    for c in corrections] == [(actor, learner, "2025-02-03", "absent", "present"),
+                                              (actor, learner, "2025-02-03", "present", "absent")]
+            lesson = db.execute(text("""SELECT actor,student,day,status,revision,period FROM lesson_attendance
+                WHERE school_id=:sid"""), dict(sid=sid)).one()
+            assert (lesson.actor, lesson.student, str(lesson.day), lesson.status, lesson.revision) == (
+                actor, learner, "2025-02-11", "late", 1)
+            event = db.execute(text("""SELECT actor_id, details FROM tutor_access_log
+                WHERE school_id=:sid AND action='attendance.lesson'"""), dict(sid=sid)).one()
+            assert event.actor_id == actor and event.details == dict(
+                day=str(lesson.day), period=str(lesson.period), changes={str(learner): [None, "late"]})
+            print("PASS correction audit", name, "two daily changes restored, one distinct lesson event, correct actors")
             actions = db.execute(text("""SELECT action, actor_id, subject_id, details FROM tutor_access_log
                 WHERE school_id=:sid AND action LIKE 'admissions.%'"""), {"sid": sid}).all()
             assert all(row.actor_id == actor for row in actions)
@@ -422,7 +440,7 @@ def main():
         raise RuntimeError("Unexpected browser fixture command")
 
     from database.multi_tenant_school_management.schemas.school import SchoolCreate
-    from routes import academic_core, admissions, applicant, auth, boarding, dashboards, learner_leave, portal, register, rooms, school, school_intake
+    from routes import academic_core, admissions, applicant, auth, boarding, dashboards, learner_leave, lesson_register, portal, register, rooms, school, school_intake
     from scripts.provision_local_school import provision
     from utils.auth.local_school import activate
 
@@ -461,6 +479,7 @@ def main():
     api.include_router(rooms.router)
     api.include_router(boarding.router)
     api.include_router(register.router)
+    api.include_router(lesson_register.router)
     api.include_router(learner_leave.router)
     api.include_router(admissions.router)
     api.include_router(school_intake.router)

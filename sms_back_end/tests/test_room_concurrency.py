@@ -83,7 +83,9 @@ def race_for_reservation(engine, schema, first, second, message, *, expected_sta
     return winner
 
 
-def test_role_change_while_booking_waits_for_school_lock(reservation_store):
+@pytest.mark.parametrize("operation", ["booking", "correction", "lesson"])
+def test_role_change_while_waiting_for_school_lock(reservation_store, operation):
+    from routes import lesson_register, register
     from database.multi_tenant_school_management.models import SchoolMembership, User
     from routes.workspace_access import AccessAction, change_access
 
@@ -117,6 +119,15 @@ def test_role_change_while_booking_waits_for_school_lock(reservation_store):
         # transaction commits. Keep this identity-map entry alive across the wait.
         member = db.get(SchoolMembership, previous.membership_id)
         assert member.is_active and member.role == "school_admin"
+        if operation == "correction":
+            correction = register.Correction(school_id=sid, day=date(2025, 2, 3), student=uuid4(),
+                                             previous="absent", status="late")
+            return register.correct(room_id, correction, db, previous)
+        if operation == "lesson":
+            roll = lesson_register.Roll(school_id=sid, room=room_id, day=date(2025, 2, 4),
+                                        original=date(2025, 2, 4), period=uuid4(), assignment=uuid4(),
+                                        marks={uuid4(): dict(status="present", revision=0)})
+            return lesson_register.save(roll, db, previous)
         rooms.book(draft, db, previous)
 
     race_for_reservation(engine, schema,
@@ -127,7 +138,8 @@ def test_role_change_while_booking_waits_for_school_lock(reservation_store):
         assert conn.scalar(text("SELECT role FROM school_memberships WHERE id=:id"),
                            {"id": previous.membership_id}) == "registrar"
         assert conn.scalar(text("SELECT count(*) FROM room_bookings")) == 0
-        assert conn.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 0
+        assert conn.scalar(text("""SELECT count(*) FROM tutor_access_log
+            WHERE action IN ('booking.save', 'attendance.correction', 'attendance.lesson')""")) == 0
         event = conn.execute(text("SELECT actor_id, subject_id FROM tutor_access_log WHERE action='staff.access'")).one()
         assert tuple(event) == (owner.user_id, previous.user_id)
 

@@ -252,7 +252,153 @@ async function attendance(browser, page, name, width, sid, other) {
   console.log("PASS leave queue", width, name, "fresh submission, manager access and private totals")
   console.log("PASS authenticated attendance", width, name, "opt-in, absences, leave, unmarked, cancellation and opt-out")
   if (other) console.log("PASS attendance school isolation, foreign class and settings denial")
-  return {path, sid}
+  const changes = await correctionChecks(page, name, sid, actor, room, initial, date, other)
+  assert.deepEqual(await report(), totals)
+  await close()
+  return {path, sid, ...changes}
+}
+
+async function correctionChecks(page, name, sid, actor, room, initial, date, other) {
+  const student = initial.find(r => r.name === "Avery " + name).id
+  const roster = "workspace/register/" + room
+  const daily = roster + "?day=" + date
+  const correct = roster + "/correct"
+  const lessonDay = "2025-02-11"
+  const lessons = "lesson-register?room=" + room + "&day=" + lessonDay
+  const uri = path => origin + "/api/" + path
+  const read = path => request(page, path, 200, sid, undefined, "GET", actor)
+  const rules = await read("learner-leave/rules")
+  assert.equal(rules.lessons, false)
+  assert.equal(await read(lessons), null)
+  const correction = {school_id:sid, student, day:date, previous:"absent", status:"present"}
+  await request(page, correct, 409, sid, correction, "POST", actor)
+  const through = new Date(Date.now() + 86400000).toISOString().slice(0,10)
+  const enabled = await request(page, "learner-leave/rules", 200, sid, {
+    ...rules, lessons:true, locked_through:date,
+    exceptions:[{room,day:date,scope:"daily",through,reason:"Synthetic correction",teachers:false}]
+  }, "PUT")
+  await request(page, correct, 403, sid, correction, "POST", room)
+  const [item] = await read(lessons)
+  assert.equal(item.rows.length, 3)
+  assert.ok(item.rows.every(r => r.status === null && r.revision === 0))
+  const roll = {school_id:sid,room,day:lessonDay,assignment:item.assignment,period:item.period,
+    original:item.original,marks:{[student]:{status:"late",revision:0}}}
+  await request(page, lessons, 403, sid, undefined, "GET", room)
+  await request(page, "lesson-register", 403, sid, roll, "POST", room)
+  if (other) {
+    await request(page, other.lessons, 403, other.sid, undefined, "GET", actor)
+    assert.deepEqual(await read(other.lessons), [])
+    await request(page, "lesson-register", 403, sid, other.roll, "POST", actor)
+    await request(page, other.correct, 403, sid, other.correction, "POST", actor)
+  }
+
+  const dialog = page.getByRole("dialog")
+  const button = label => page.getByRole("button", {name:label, exact:true})
+  const correctionSelect = dialog.getByRole("combobox", {name:"Daily correction for Avery " + name})
+  const submit = button("Correct attendance for Avery " + name)
+  async function openDaily() {
+    await page.goto(origin + "/dashboard/students/attendance")
+    await page.getByLabel("Register date").fill(date)
+    await page.getByText("3 learners · 25 seats").waitFor()
+    await button("Attendance").click()
+    await correctionSelect.selectOption("present")
+  }
+  await openDaily()
+  if (name === "north") {
+    const writes = []
+    const watch = req => {if (req.url() === uri(correct)) writes.push(req.method())}
+    page.on("request",watch)
+    northFixture("--restrict-north")
+    try {
+      const [workspace] = await Promise.all([
+        page.waitForEvent("framenavigated", frame => frame === page.mainFrame())
+          .then(() => page.waitForResponse(r => r.url() === uri("schools/workspace") && r.ok())),
+        submit.click()
+      ])
+      assert.equal((await workspace.json()).role,"registrar")
+      assert.deepEqual(writes, [])
+    } finally {
+      page.off("request",watch)
+      northFixture("--restore-north")
+    }
+    assert.equal((await read(daily)).find(r=>r.id===student).status,"absent")
+    await openDaily()
+    console.log("PASS pending correction discarded after role change, no POST")
+  }
+
+  async function focused(control) {
+    await control.waitFor()
+    await page.waitForFunction(el => document.activeElement === el, await control.elementHandle(), {timeout:3500})
+  }
+  async function lostReply(target, listing, trigger, retry, feedback, expectedBody, expectedResult) {
+    const seen = []
+    const track = req => {
+      if ([uri(target),uri(listing),uri("auth/refresh")].includes(req.url())) {
+        seen.push([req.method(), req.headers()["x-school-id"], req.headers()["x-tutor-expected-actor"]])
+      }
+    }
+    let accepted
+    await page.route(uri(target), async route => {
+      const res = await route.fetch({timeout:6500, maxRetries:0, maxRedirects:0})
+      accepted = [route.request().postDataJSON(), res.status(), await res.json()]
+      await route.abort("failed")
+    }, {times:1})
+    const disconnect = (target === correct) === (name === "north")
+    if (disconnect) await page.route(uri(listing), route => route.abort("internetdisconnected"), {times:1})
+    page.on("request", track)
+    const response = page.waitForResponse(r => r.url() === uri(listing) && r.ok())
+    await trigger.click()
+    if (disconnect) {
+      await focused(button(retry))
+      assert.equal(await trigger.count(), 0)
+      await page.keyboard.press("Enter")
+    }
+    const result = await response
+    assert.equal(result.headers()["cache-control"], "private, no-store")
+    assert.equal(result.headers()["x-tutor-user-id"], actor)
+    await focused(dialog.getByText(feedback))
+    page.off("request", track)
+    assert.deepEqual(accepted, [expectedBody, 200, expectedResult])
+    const methods = disconnect ? ["POST","GET","GET"] : ["POST","GET"]
+    assert.deepEqual(seen, methods.map(method => [method,sid,actor]))
+    await request(page, target, 409, sid, expectedBody, "POST", actor)
+  }
+  await lostReply(correct,daily,submit,"Check register",/^Register reloaded. Review the current marks/,
+    correction,{status:"present"})
+  assert.equal(await correctionSelect.inputValue(),"present")
+  assert.ok(await submit.isDisabled())
+  await correctionSelect.selectOption("absent")
+  const [restored] = await Promise.all([
+    page.waitForResponse(r => r.url() === uri(daily) && r.ok()), submit.click()
+  ])
+  assert.equal((await restored.json()).find(r=>r.id===student).status,"absent")
+  await correctionSelect.waitFor()
+  assert.equal(await correctionSelect.inputValue(),"absent")
+  await page.keyboard.press("Escape")
+  await dialog.waitFor({state:"hidden"})
+  console.log("PASS daily correction recovery", name, "single write, focused reload, stale replay denied, original mark restored")
+
+  await page.getByLabel("Register date").fill(lessonDay)
+  await button("Lesson attendance").click()
+  const mark = dialog.getByLabel("Lesson mark for Avery " + name)
+  await mark.selectOption("late")
+  const save = button("Save lesson marks")
+  await lostReply("lesson-register",lessons,save,"Check lesson register",/^Register reloaded. Review the current lesson marks/,
+    roll,{recorded:1})
+  assert.equal(await mark.inputValue(),"late")
+  assert.ok(await save.isDisabled())
+  const [after] = await read(lessons)
+  assert.deepEqual(after.rows.filter(row=>row.status).map(row=>[row.id,row.status,row.revision]),[[student,"late",1]])
+  await page.keyboard.press("Escape")
+  await dialog.waitFor({state:"hidden"})
+  await request(page, "learner-leave/rules", 200, sid, {...rules,revision:enabled.revision}, "PUT")
+  assert.equal(await read(lessons), null)
+  await request(page, "lesson-register", 409, sid, roll, "POST", actor)
+  await request(page, correct, 409, sid, correction, "POST", actor)
+  await page.getByLabel("Register date").fill(date)
+  await page.getByText("3 learners · 25 seats").waitFor()
+  console.log("PASS lesson recovery", name, "single write, focused reload, revision checked, opt-out honored")
+  return {correct,correction,lessons,roll}
 }
 
 async function fillApplication(page, grade, first, last, email, answer) {
@@ -1556,6 +1702,11 @@ async function changedAdministrator(page, history, firstLogin, north) {
     await request(page, "rooms/booking", 403, sid,
       {...north.seed, purpose:"Previous administrator draft", starts:"15:00", ends:"16:00"}, "PUT", north.actor)
     assert.deepEqual((await currentDay()).bookings, before.bookings)
+    const {lessons,roll,correct,correction} = north.reportScope
+    await request(page, lessons, 403, sid, undefined, "GET", north.actor)
+    await request(page, "lesson-register", 403, sid, roll, "POST", north.actor)
+    await request(page, correct, 403, sid, correction, "POST", north.actor)
+    console.log("PASS same-school attendance actor", "previous administrator rejected on lesson and correction")
     console.log("PASS same-school booking actor", "second administrator denied stale read and write, unchanged calendar")
     await verifyOtherAppearance(page, current)
     await verifyChangedAccountHistory(history, current, true)
