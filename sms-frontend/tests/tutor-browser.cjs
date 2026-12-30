@@ -73,12 +73,14 @@ async function scanScreen(page, screen) {
     await page.addScriptTag({path: require.resolve("axe-core/axe.min.js")})
   }
   const result = await page.evaluate(async () => {
-    const {passes, violations, incomplete} = await window.axe.run(document)
+    const {passes, violations, incomplete} = await window.axe.run(document, {elementRef: true})
     return {
       checked: passes.length,
       review: incomplete.map(rule => rule.id),
       issues: violations.map(rule => ({
-        impact: rule.impact, rule: rule.id, count: rule.nodes.length, example: rule.nodes[0].target
+        impact: rule.impact, rule: rule.id, count: rule.nodes.length, targets: rule.nodes.map(node => node.target),
+        containers: [...new Set(rule.nodes.map(node =>
+          node.element?.closest("aside,header,main,footer,nav,[data-sidebar]")?.tagName || "unscoped"))]
       }))
     }
   })
@@ -88,6 +90,10 @@ async function scanScreen(page, screen) {
   const blocked = result.issues.some(rule => ["critical", "serious"].includes(rule.impact))
   console.log("ACCESSIBILITY", screen, page.viewportSize().width, blocked ? "BLOCKED" : "REVIEW",
     JSON.stringify(result))
+  assert.ok(!blocked, screen + " has a serious or critical accessibility violation")
+  if (screen === "occupancy") {
+    assert.ok(!result.issues.some(rule => rule.rule === "heading-order"), "Room headings must follow the report hierarchy")
+  }
 }
 
 async function application(browser, width) {
@@ -379,6 +385,7 @@ async function occupancy(browser, width) {
     const report = page.locator("details").filter({hasText: "Occupancy by room"})
     await keyboardOpen(report.locator("summary"))
     await report.getByText("1 of 5 beds occupied · 20.00%").waitFor()
+    assert.equal(await report.getByRole("heading", {level: 3}).count(), await report.locator("article").count())
     await scanScreen(page, "occupancy")
     await report.getByRole("combobox", {name: /^Campus/}).selectOption({label: "No campus assigned"})
     await report.getByText("1 of 4 beds occupied · 25.00%").waitFor()

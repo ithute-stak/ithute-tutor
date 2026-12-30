@@ -80,7 +80,7 @@ export function RoomOccupancy({rows, today, download}: Props) {
         <p className="text-muted-foreground">Rates include beds under maintenance. A handover means a reserved bed is still occupied. It counts once under occupied.</p>
         {visible.map(row => <article key={row.id} className="space-y-2 border-t pt-3 [overflow-wrap:anywhere]">
           <div className="flex flex-wrap justify-between gap-2 font-medium">
-            <h4>{row.campus || "No campus assigned"} · {row.hostel} · {row.room}</h4>
+            <h3>{row.campus || "No campus assigned"} · {row.hostel} · {row.room}</h3>
             <span>{percent(row.occupied, row.beds)}%</span>
           </div>
           <progress className="block h-2 w-full accent-primary" max={row.beds} value={row.occupied}
