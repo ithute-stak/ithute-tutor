@@ -4,6 +4,9 @@ import {DailyCorrection,LessonRegister} from "@/components/lesson-register"
 
 import { LeaveBoard, MonthlyReport } from "@/components/learner-leave"
 
+import { CalendarDays } from "lucide-react"
+import { Dialog, DialogTrigger } from "@/components/ui/dialog"
+import { CustomDialogContent } from "@/components/ui/custom-dialog"
 import { TaskViews } from "@/components/task-views"
 import { useEffect, useState, type FormEvent } from "react"
 import Link from "next/link"
@@ -84,6 +87,15 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
         <label>Class<select className={selectStyle+" block"} value={roomId} onChange={e=>{clear();choose(e.target.value)}}>{options(data.rooms)}</select></label>
         <label>Register date<Input type="date" value={day} max={today} onChange={e=>{clear();setDay(e.target.value)}}/></label>
         <p className="py-2 text-sm">{list?.length ?? "…"} learners · {room.capacity} seats</p>
+        {/* This read-only view must fetch current marks and school permissions on every open. */}
+        {review && day && <Dialog>
+          <DialogTrigger asChild>
+            <Button type="button" variant="outline"><CalendarDays aria-hidden size={16}/>Monthly report</Button>
+          </DialogTrigger>
+          <CustomDialogContent title="Monthly report" bodyClassName="form-workspace">
+            <MonthlyReport key={room.id+day+revision} school={id} room={room.id} day={day}/>
+          </CustomDialogContent>
+        </Dialog>}
       </div>
       {data.lessons&&day&&<LessonRegister key={room.id+day} school={id} room={room.id} day={day}/>}
       <TaskViews key={room.id+"-"+room.capacity} label="Class tasks" tasks={[
@@ -106,8 +118,6 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
         </> },
         { label: "Leave requests", icon: "review", available: review, dialog: true, content:
           <LeaveBoard school={id} changed={()=>{clear();refresh(n=>n+1)}}/> },
-        { label: "Monthly report", icon: "calendar", available: review && !!day, dialog: true, content:
-          <MonthlyReport key={room.id+day+revision} school={id} room={room.id} day={day}/> },
         { label: "Move learners", icon: "people", dialog: true, busy, feedback: error, available: Boolean(manager && day===today && data.rooms.length>1 && pending.length), content: <>
           <div className="divide-y rounded-xl border">
           {pending.map(row=><div key={row.enrollment} className="flex flex-wrap items-center gap-3 p-4">

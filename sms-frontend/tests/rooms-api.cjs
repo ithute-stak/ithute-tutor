@@ -1,4 +1,4 @@
-// Real local login, workspace selection and booking routes. No remote traffic.
+// Real local login, workspace selection and school routes. No remote traffic.
 const assert = require("node:assert/strict")
 const {chromium} = require("playwright-core")
 const origin = "https://127.0.0.1:3218"
@@ -15,6 +15,130 @@ async function request(page, path, status, school, body, method = "GET") {
   }, {path, school, body, method})
   assert.equal(result.status, status, method + " " + path + " returned " + result.status)
   return result.data
+}
+
+async function attendance(browser, page, name, width, sid, other) {
+  const date = "2025-02-03"
+  const register = "workspace/register"
+  const options = await request(page, register, 200, sid)
+  assert.equal(options.rooms.length, 1)
+  const room = options.rooms[0].id
+  const path = "learner-leave/sheet?room=" + room + "&month=" + date
+  const rules = await request(page, "learner-leave/rules", 200, sid)
+  assert.equal(rules.attendance_detail, false)
+  const button = label => page.getByRole("button", {name: label, exact: true})
+  const dialog = page.getByRole("dialog")
+  async function close() {
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({state: "hidden"})
+  }
+  async function report() {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + "/api/" + path),
+      button("Monthly report").click()
+    ])
+    assert.equal(response.status(), 200)
+    assert.equal(response.request().headers()["x-school-id"], sid)
+    assert.equal(response.headers()["cache-control"], "private, no-store")
+    await dialog.getByText("Recorded days · 2025-02").waitFor()
+    const data = await response.json()
+    assert.equal(data.rows.length, 3)
+    assert.ok(data.rows.every(row => row.name.includes(" " + name + " · ")))
+    assert.ok(!JSON.stringify(data).includes("Private note"))
+    return data
+  }
+  await page.goto(origin + "/dashboard/students/attendance")
+  await page.getByLabel("Register date").fill(date)
+  await page.getByText("3 learners · 25 seats").waitFor()
+  await button("Attendance").click()
+  for (const first of ["Avery", "Blake", "Casey"]) {
+    await dialog.getByLabel("Attendance for " + first + " " + name).selectOption(first === "Casey" ? "late" : "absent")
+  }
+  const [saved] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + "/api/" + register + "/" + room + "/attendance"),
+    button("Save attendance").click()
+  ])
+  assert.equal(saved.status(), 200)
+  assert.equal((await saved.json()).recorded, 3)
+  await dialog.getByText("late", {exact: true}).waitFor()
+  await close()
+  const totals = await report()
+  assert.equal(totals.detail, false)
+  assert.deepEqual(totals.dates, [])
+  assert.ok(totals.rows.every(row => !("days" in row)))
+  assert.equal(await dialog.getByLabel("Show absences only").count(), 0)
+  await close()
+  const enabled = await request(page, "learner-leave/rules", 200, sid,
+    {...rules, attendance_detail: true, learners: true, categories: ["Trip"]}, "PUT")
+  const original = await report()
+  assert.ok(original.detail)
+  await dialog.getByText("2 absent · 0 unmarked · 3 on register").waitFor()
+  await close()
+  if (other) {
+    await request(page, other.path, 403, other.sid)
+    await request(page, other.path, 404, sid)
+    await request(page, "learner-leave/rules", 403, sid, {...enabled, school_id: other.sid}, "PUT")
+  }
+
+  const learner = await browser.newContext({ignoreHTTPSErrors: true, serviceWorkers: "block"})
+  try {
+    await learner.route("**/*", route => new URL(route.request().url()).origin === origin
+      ? route.continue() : route.abort())
+    const child = await learner.newPage()
+    await child.goto(origin + "/ready")
+    await request(child, "auth/school/login", 200, null,
+      {email: "learner-" + name + "@example.org", password: process.env.BROWSER_PASSWORD}, "POST")
+    const me = await request(child, "auth/me", 200)
+    await request(child, path, 403, sid)
+    await request(child, "learner-leave/request", 200, sid, {
+      school_id: sid, student: me.id, category: "Trip", reason: "Private note", starts: date, ends: date
+    }, "POST")
+    await request(child, "auth/logout", 200, null, {}, "POST")
+  } finally {
+    await learner.close()
+  }
+
+  async function decide(action, status) {
+    await button("Leave requests").click()
+    const row = dialog.locator("article").filter({hasText: "Blake " + name})
+    await row.getByText("Private note").waitFor()
+    page.once("dialog", prompt => prompt.accept())
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + "/api/learner-leave/" + action.toLowerCase()),
+      row.getByRole("button", {name: action, exact: true}).click()
+    ])
+    assert.equal(response.status(), 200)
+    await row.getByText(status, {exact: true}).waitFor()
+    await close()
+  }
+  await decide("Approve", "approved")
+  const approved = await report()
+  const blake = approved.rows.find(row => row.name.startsWith("Blake "))
+  assert.equal(blake.days[date], "leave_excused")
+  assert.deepEqual([blake.absent, blake.excused], [0, 1])
+  await dialog.getByText("1 absent · 0 unmarked · 3 on register").waitFor()
+  const list = dialog.locator("ul li")
+  assert.equal(await list.count(), 1)
+  assert.match(await list.first().innerText(), /Avery/)
+  await dialog.getByLabel("Show absences only").uncheck()
+  await list.filter({hasText: "Blake"}).getByText("Approved leave · Excused").waitFor()
+  const history = dialog.locator("details").filter({hasText: "Blake " + name})
+  await history.locator("summary").click()
+  await history.getByText("Present 0 · Late 0 · Absent 0 · Excused 1").waitFor()
+  await history.locator("dl div").filter({hasText: date}).getByText("Approved leave · Excused").waitFor()
+  await dialog.getByRole("combobox", {name: /^Register date/}).selectOption("2025-02-04")
+  await dialog.getByText("0 absent · 3 unmarked · 3 on register").waitFor()
+  assert.equal(await list.getByText("Unmarked", {exact: true}).count(), 3)
+  await close()
+  await decide("Cancel", "cancelled")
+  assert.deepEqual(await report(), original)
+  await close()
+  await request(page, "learner-leave/rules", 200, sid, {...rules, revision: enabled.revision}, "PUT")
+  assert.deepEqual(await report(), totals)
+  await close()
+  console.log("PASS authenticated attendance", width, name, "opt-in, absences, leave, unmarked, cancellation and opt-out")
+  if (other) console.log("PASS attendance school isolation, foreign class and settings denial")
+  return {path, sid}
 }
 
 async function exercise(browser, name, width, other) {
@@ -39,7 +163,7 @@ async function exercise(browser, name, width, other) {
     const url = new URL(req.url())
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
-    if (path === "/ready" || /^\/api\/(auth|schools|rooms)(\/|$)/.test(path)) return route.continue()
+    if (path === "/ready" || /^\/api\/(auth|schools|rooms|workspace\/register|learner-leave)(\/|$)/.test(path)) return route.continue()
     if (req.method() !== "GET") {
       errors.push("Unexpected write " + path)
       return route.abort()
@@ -80,10 +204,10 @@ async function exercise(browser, name, width, other) {
     const seed = {school_id: sid, room: room.id, purpose: name + " lesson", revision: 0,
       size: 10, day, starts: "08:00", ends: "09:00"}
     if (other) {
-      assert.notEqual(sid, other.school_id)
-      await request(page, calendar, 403, other.school_id)
-      await request(page, "rooms/booking", 403, sid, other, "PUT")
-      await request(page, "rooms/booking", 404, sid, {...seed, room: other.room}, "PUT")
+      assert.notEqual(sid, other.seed.school_id)
+      await request(page, calendar, 403, other.seed.school_id)
+      await request(page, "rooms/booking", 403, sid, other.seed, "PUT")
+      await request(page, "rooms/booking", 404, sid, {...seed, room: other.seed.room}, "PUT")
     }
     await request(page, "rooms/booking", 200, sid, seed, "PUT")
     const button = label => page.getByRole("button", {name: label, exact: true})
@@ -143,12 +267,13 @@ async function exercise(browser, name, width, other) {
     assert.equal(after.bookings[2].id, winner.data.id)
     assert.equal(after.bookings[2].purpose, winner.purpose)
     console.log("PASS concurrent requests", width, name, "one 200, one 409, one saved reservation")
+    const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
     await request(page, "auth/logout", 200, null, {}, "POST")
     await request(page, calendar, 401, sid)
     assert.deepEqual(errors, [])
     console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and logout")
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")
-    return seed
+    return {seed, reportScope}
   } catch (e) {
     console.error({name, errors, screen: (await page.locator("body").innerText()).slice(0, 500)})
     throw e

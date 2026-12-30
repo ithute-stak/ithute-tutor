@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -361,8 +361,10 @@ def monthly(room: UUID, month: date, db: Session=Depends(get_db), context: Schoo
 
 @router.get("/sheet")
 def sheet(room: UUID, month: date, db: Session = Depends(get_db),
-          context: SchoolContext = Depends(manage)):
+          context: SchoolContext = Depends(manage), response: Response = None):
     """Class history through the school-local date. Never create missing marks."""
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     sid = context.school_id
     if not config(db, sid).attendance_detail:
         return dict(detail=False, rows=monthly(room, month, db, context), dates=[])
