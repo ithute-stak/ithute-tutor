@@ -700,14 +700,22 @@ async function revokeWardenRoom(page, stay) {
     northFixture("--revoke-north-room")
     revoked = true
     // Check an already rendered, now stale export button before the timer polls.
-    const [check] = await Promise.all([
-      page.waitForResponse(r => r.url() === access),
+    // Capture the actual response before the guard replaces the old document.
+    // Chromium can evict the previous document's network body on navigation.
+    let snapshot
+    await page.route(access, async route => {
+      const response = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+      snapshot = [response.status(), response.headers()["cache-control"], await response.json()]
+      await route.fulfill({response})
+    }, {times: 1})
+    await Promise.all([
       page.waitForEvent("framenavigated", {predicate: frame => frame === page.mainFrame(), timeout: 9000}),
       exportNames.click()
     ])
-    assert.equal(check.status(), 200)
-    assert.equal(check.headers()["cache-control"], "private, no-store")
-    assert.deepEqual((await check.json()).assigned_rooms, [])
+    await page.waitForLoadState("load")
+    assert.deepEqual(snapshot, [200, "private, no-store", {
+      school_id: stay.sid, enabled: true, can_bill: false, assigned_rooms: []
+    }])
     await open.click()
     await page.getByText("No rooms available to this account.").waitFor()
     assert.equal(await exportNames.count(), 0)
@@ -1601,7 +1609,8 @@ async function exercise(browser, name, width, other) {
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")
     return {seed, reportScope, application, stay, linked, firstLogin}
   } catch (e) {
-    console.error({name, errors, screen: (await page.locator("body").innerText()).slice(0, 500)})
+    console.error({name, errors, cause: e.message, screen: (await page.locator("body").innerText()).slice(0, 500)})
+    await context.unrouteAll({behavior: "wait"})
     throw e
   } finally {
     await context.close()
