@@ -10,78 +10,68 @@ import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {Button} from "./ui/button"
 import {FormDialog} from "./ui/form-dialog"
 import {failure} from "./school-services"
-import {field,muted,panel,config,Load} from "./portal-controls"
+import {field,muted,panel,Load} from "./portal-controls"
 
 const base="/api/learner-leave"
 type WindowRule={room:string,day:string,scope:"daily"|"lesson",through:string,teachers:boolean,reason:string}
 type Rules={attendance_detail:boolean,lessons:boolean,exceptions:WindowRule[],revision:number,school_id:string,guardians:boolean,learners:boolean,categories:string[],maximum:number|null,backdate:number|null,reason_required:boolean,locked_through:string|null}
 type Entry={id:string,name?:string,category:string,reason:string,starts:string,ends:string,status:string,days:string[]}
-type Mine=Pick<Rules,"categories"|"maximum"|"reason_required">&{enabled:boolean,requests:Entry[]}
+type Mine=Pick<Rules,"categories"|"maximum"|"reason_required"|"revision">&{enabled:boolean,requests:Entry[]}
 
 function useLeave<T>(school:string,path:string,onDecision?:()=>void){
   const [data,set]=useState<T>()
   const actor=useAppSelector(state=>state.auth.user?.id)
   const {verifySchoolSession}=useSchoolWorkspace()
-  const review=path==="/review"
   const rules=path==="/rules"
-  const scopedRead=review||rules||path.startsWith("/sheet?")
+  const family=path.startsWith("/mine?")
   const [notice,announce]=useState("")
   const [error,fail]=useState("")
   const [busy,wait]=useState(false)
   const [version,refresh]=useState(0)
   useEffect(()=>{
     const controller=new AbortController()
-    if(scopedRead){
-      set(undefined);fail("")
-      if(!actor)return
-    }
-    const scope=scopedRead?{headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true}:config(school)
+    set(undefined);fail("")
+    if(!actor)return
+    const scope={headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true}
     api.get<T>(base+path,{...scope,signal:controller.signal}).then(res=>{
       if(controller.signal.aborted)return
-      if(scopedRead&&res.headers["x-tutor-user-id"]!==actor){fail("Could not verify the reviewer. Reload the workspace.");return}
+      if(res.headers["x-tutor-user-id"]!==actor){fail("Could not verify the account. Reload the workspace.");return}
       set(res.data);fail("")
     }).catch(e=>{
       if(controller.signal.aborted)return
-      if(scopedRead&&isAxiosError(e)&&[401,403].includes(e.response?.status??0)){window.location.reload();return}
+      if(!family&&isAxiosError(e)&&[401,403].includes(e.response?.status??0)){window.location.reload();return}
       set(undefined);fail(failure(e))
     })
     return ()=>controller.abort()
-  },[school,path,version,scopedRead,actor])
+  },[school,path,version,family,actor])
   function reload(){refresh(n=>n+1)}
   async function save(action:string,body:object,source?:HTMLButtonElement){
     if(busy)return false
-    if(review||rules){
-      if(!actor||!source||!(await verifySchoolSession(source))||!source.isConnected||document.hidden)return false
-      wait(true);announce("");fail("")
-      let confirmed=false
-      try{
-        await api.request({method:rules?"put":"post",url:base+"/"+action,data:{...body,school_id:school},
-          headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true
-        })
-        confirmed=true
-        announce(rules?"School settings saved.":"Decision saved. Review the updated requests.")
-      }catch(e){
-        const status=isAxiosError(e)?e.response?.status:undefined
-        if(status===401||status===403){window.location.reload();return false}
-        if(status&&status!==408&&status!==409&&status<500){fail(failure(e));return false}
-        if(rules)announce(status===409?"Settings changed elsewhere. Review the current version.":
-          "Save unconfirmed. Review the current settings before making another change.")
-        else announce(status===409?"The request changed. Review its current status.":
-          "Decision unconfirmed. Check the current status before taking further action.")
-      }finally{wait(false)}
-      // A lost reply can follow a committed decision. Invalidate both views
-      // and fetch current state without repeating the action.
-      set(undefined);reload();onDecision?.()
-      return confirmed
-    }
-    wait(true)
+    if(!actor||!source||!(await verifySchoolSession(source))||!source.isConnected||document.hidden)return false
+    wait(true);announce("");fail("")
+    let confirmed=false
     try{
-      await api.request({...config(school),method:"post",url:base+"/"+action,data:{...body,school_id:school}})
-      toast.success("Saved")
-      set(undefined);fail("");reload()
-      return true
-    }catch(e){fail(failure(e));return false}
-    finally{wait(false)}
+      await api.request({method:rules?"put":"post",url:base+"/"+action,data:{...body,school_id:school},
+        headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true
+      })
+      confirmed=true
+      if(family)announce(action==="request"?"Leave request submitted.":"Leave request withdrawn.")
+      else announce(rules?"School settings saved.":"Decision saved. Review the updated requests.")
+    }catch(e){
+      const status=isAxiosError(e)?e.response?.status:undefined
+      if(status===401||status===403){window.location.reload();return false}
+      if(status&&status!==408&&status!==409&&status<500){fail(failure(e));return false}
+      if(family)announce(status===409?"The request or policy changed. Review the latest details.":
+        "Change unconfirmed. Review your leave requests before trying again.")
+      else if(rules)announce(status===409?"Settings changed elsewhere. Review the current version.":
+        "Save unconfirmed. Review the current settings before making another change.")
+      else announce(status===409?"The request changed. Review its current status.":
+        "Decision unconfirmed. Check the current status before taking further action.")
+    }finally{wait(false)}
+    // A lost reply can follow a committed decision. Invalidate both views
+    // and fetch current state without repeating the action.
+    set(undefined);reload();onDecision?.()
+    return confirmed
   }
   return {data,error,busy,reload,save,notice}
 }
@@ -188,18 +178,22 @@ function SettingsBody({school,actor,onSaved}:SettingsProps&{actor:string}){
 
 export function FamilyLeave({student}:{student:string}){
   const {workspace}=useSchoolWorkspace()
-  return workspace&&<LeaveBoard key={workspace.school.id+student} school={workspace.school.id} student={student}/>
+  const actor=useAppSelector(state=>state.auth.user?.id)
+  return workspace&&actor?<LeaveBoard key={workspace.school.id+actor+student} school={workspace.school.id} student={student}/>:null
 }
 
 export function LeaveBoard({school,student,changed}:{school:string,student?:string,changed?:()=>void}){
-  const {data,error,busy,reload,save,notice}=useLeave<Mine|Entry[]>(school,student?"/mine?student="+student:"/review",changed)
+  const [open,show]=useState(false)
+  const {data,error,busy,reload,save,notice}=useLeave<Mine|Entry[]>(school,student?"/mine?student="+student:"/review",()=>{
+    show(false)
+    changed?.()
+  })
   const feedback=useRef<HTMLParagraphElement>(null)
   useEffect(()=>{
     if(!data||!notice)return
     const frame=requestAnimationFrame(()=>{if(!document.hidden)feedback.current?.focus()})
     return ()=>cancelAnimationFrame(frame)
   },[data,notice])
-  const [open,show]=useState(false)
   if(!data)return <Load error={error} reload={reload}/>
   const mine=Array.isArray(data)?null:data
   const rows=Array.isArray(data)?data:data.requests
@@ -211,7 +205,8 @@ export function LeaveBoard({school,student,changed}:{school:string,student?:stri
     {mine&&open&&<FormDialog title="Request leave" onDismiss={()=>show(false)} busy={busy} feedback={error}>
       <form className="space-y-4" onSubmit={async e=>{
         e.preventDefault()
-        if(await save("request",{student,...Object.fromEntries(new FormData(e.currentTarget))}))show(false)
+        await save("request",{student,policy_revision:mine.revision,...Object.fromEntries(new FormData(e.currentTarget))},
+          e.currentTarget.querySelector("button")??undefined)
       }}>
         <p className={muted}>Only school days count.{mine.maximum&&" Maximum school days per request is "+mine.maximum+"."}</p>
         <label className="block">Category<select required className={field} name="category"><option value="">Select category</option>
@@ -231,7 +226,7 @@ export function LeaveBoard({school,student,changed}:{school:string,student?:stri
       <div className="flex flex-wrap gap-2">{(r.status==="pending"?(student?["Withdraw"]:["Approve","Decline"]):!student&&r.status==="approved"?["Cancel"]:[]).map(action=>
         <Button key={action} variant={action==="Approve"?"default":"outline"} disabled={busy} onClick={async e=>{
           if(!window.confirm(action+" this leave request for "+r.starts+" – "+r.ends+"?"))return
-          if(await save(action.toLowerCase(),{id:r.id},e.currentTarget)&&student)changed?.()
+          await save(action.toLowerCase(),{id:r.id},e.currentTarget)
         }}>{action}</Button>)}</div>
     </article>)}
   </section>

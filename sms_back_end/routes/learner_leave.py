@@ -23,7 +23,7 @@ from utils.school_policy import rules_for
 router = APIRouter(prefix="/learner-leave", tags=["Learner leave"])
 REVIEWERS = ("school_admin","principal","vice_principal")
 manage = require_school_roles(*REVIEWERS)
-family = require_school_roles("parent","guardian","student","prefect")
+family = verified_roles("parent","guardian","student","prefect")
 
 
 class Scoped(BaseModel):
@@ -65,6 +65,7 @@ class Rules(Scoped):
 
 class Request(Scoped):
     student: UUID
+    policy_revision: int | None = Field(default=None, ge=0)
     starts: date
     ends: date
     category: str = Field(min_length=1,max_length=100)
@@ -234,21 +235,28 @@ def review(db: Session=Depends(get_db), context: SchoolContext=Depends(verified_
 
 
 @router.get("/mine")
-def mine(student: UUID, db: Session=Depends(get_db), context: SchoolContext=Depends(family)):
+def mine(student: UUID, db: Session=Depends(get_db), context: SchoolContext=Depends(family),
+         response: Response = None):
     access(db,context,student)
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-ID"] = str(context.user_id)
     cfg=config(db,context.school_id)
-    return dict(enabled=enabled(cfg,context),categories=cfg.categories,maximum=cfg.maximum,
+    return dict(enabled=enabled(cfg,context),revision=cfg.revision,categories=cfg.categories,maximum=cfg.maximum,
                 reason_required=cfg.reason_required,requests=history(db,context,student))
 
 
 @router.post("/request")
 def request(p: Request, db: Session=Depends(get_db), context: SchoolContext=Depends(family)):
     begin(db,context,p)
+    check_membership_after_lock(db,context)
     sid=context.school_id
     e=access(db,context,p.student)
     cfg=config(db,sid)
     if not enabled(cfg,context):
         raise HTTPException(403,"Leave requests are disabled.")
+    if p.policy_revision is not None and p.policy_revision != cfg.revision:
+        raise HTTPException(409,"Leave settings changed. Review the current policy before submitting.")
     if p.category not in cfg.categories or (cfg.reason_required and not p.reason):
         raise HTTPException(422,"Check the category and reason.")
     if cfg.backdate is not None and (school_today(db,sid)-p.starts).days>cfg.backdate:
@@ -261,7 +269,7 @@ def request(p: Request, db: Session=Depends(get_db), context: SchoolContext=Depe
     key=uuid4()
     db.execute(text("""INSERT INTO learner_leave(school_id,id,student,requester,category,reason,starts,ends,days,status)
         VALUES (:school_id,:id,:student,:actor,:category,:reason,:starts,:ends,:days,'pending')"""),
-        dict(**p.model_dump(),id=key,actor=context.user_id,days=days))
+        dict(**p.model_dump(exclude={"policy_revision"}),id=key,actor=context.user_id,days=days))
     return finish(db,context,"request",key)
 
 

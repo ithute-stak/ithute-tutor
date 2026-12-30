@@ -172,9 +172,7 @@ async function attendance(browser, page, name, width, sid, other) {
     await request(child, path, 403, sid)
     await request(child, "operations/boarding", 403, sid)
     await request(child, "learner-leave/review", 403, sid)
-    await request(child, "learner-leave/request", 200, sid, {
-      school_id: sid, student: me.id, category: "Trip", reason: "Private note", starts: date, ends: date
-    }, "POST")
+    await require("./register-moves.cjs").family(child,origin,request,sid,me.id,actor,date,name)
     await request(child, "auth/logout", 200, null, {}, "POST")
   } finally {
     await learner.close()

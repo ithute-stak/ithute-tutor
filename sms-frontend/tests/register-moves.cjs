@@ -333,3 +333,39 @@ module.exports.withdraw = async function withdraw(page, origin, request, fixture
   assert.deepEqual(await get(lessons),lesson)
   console.log("PASS teacher assignment withdrawal, restored page cleared, same role, daily and lesson writes refused, original records intact")
 }
+
+
+// Use the real signed-in learner from each school's attendance workflow.
+// Keep the original single submission and its later approval and cancellation.
+module.exports.family = async function family(page,origin,request,sid,student,previous,day,name) {
+  const mine = "learner-leave/mine?student=" + student
+  const path = "learner-leave/request"
+  const read = () => request(page,mine,200,sid,undefined,"GET",student)
+  const send = (status,body,who=student) => request(page,path,status,sid,body,"POST",who)
+  await request(page,mine,403,sid,undefined,"GET",previous)
+  await request(page,"learner-leave/mine?student="+previous,403,sid,undefined,"GET",student)
+  const [response,policy] = await Promise.all([
+    page.waitForResponse(r=>r.url()===origin+"/api/"+mine,{timeout:6000}), read()
+  ])
+  assert.equal(response.headers()["cache-control"],"private, no-store")
+  assert.equal(response.headers()["x-tutor-user-id"],student)
+  assert.ok(policy.enabled && policy.revision>0 && policy.categories.includes("Trip"))
+  assert.deepEqual(policy.requests,[])
+  const body = {school_id:sid,student,category:"Trip",reason:"Private note",starts:day,ends:day}
+  await send(403,body,previous)
+  const stale = await send(409,{...body,policy_revision:policy.revision-1})
+  assert.match(stale.detail,/Leave settings changed/)
+  assert.deepEqual(await read(),policy)
+  // Retain coverage of older clients that do not send the revision or actor.
+  const result = name==="north"
+    ? await send(200,{...body,policy_revision:policy.revision})
+    : await request(page,path,200,sid,body,"POST")
+  const current = await read()
+  assert.equal(current.requests.length,1)
+  const [row] = current.requests
+  assert.deepEqual([row.id,row.student,row.status],[result.id,student,"pending"])
+  await request(page,"learner-leave/withdraw",403,sid,{school_id:sid,id:row.id},"POST",previous)
+  await send(409,{...body,policy_revision:policy.revision})
+  assert.deepEqual(await read(),current)
+  console.log("PASS learner leave policy", name, "private history, wrong actor and stale policy refused, one pending request")
+}
