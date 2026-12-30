@@ -1,6 +1,6 @@
 "use client"
 
-import {useState} from "react"
+import {useId, useState} from "react"
 
 const labels = {
   present: "Present", late: "Late", absent: "Absent", excused: "Excused",
@@ -32,6 +32,12 @@ function DailyReport({report, day}: {report: Sheet, day: string}) {
   const absent = roster.filter(row => row.days?.[selected] === "absent")
   const unmarked = roster.filter(row => row.days?.[selected] === "unmarked").length
   const visible = onlyAbsent ? absent : roster
+  const results = useId()
+  const summary = !visible.length
+    ? (roster.length ? "No absences recorded for this date." : "No class records for this date.")
+    : onlyAbsent
+      ? "Showing " + absent.length + (absent.length === 1 ? " absence." : " absences.")
+      : "Showing all " + roster.length + (roster.length === 1 ? " learner." : " learners.")
   return <section className="min-w-0 space-y-3 rounded-xl border p-3">
     <label className="block text-sm font-medium">Register date
       <select value={selected} onChange={e => select(e.target.value)}
@@ -41,13 +47,11 @@ function DailyReport({report, day}: {report: Sheet, day: string}) {
     </label>
     <p role="status" className="text-sm">{absent.length} absent · {unmarked} unmarked · {roster.length} on register</p>
     <label className="flex items-center gap-2 text-sm">
-      <input type="checkbox" checked={onlyAbsent} onChange={e => filter(e.target.checked)}/>
+      <input type="checkbox" aria-controls={results} checked={onlyAbsent} onChange={e => filter(e.target.checked)}/>
       Show absences only
     </label>
-    {!visible.length && <p className="text-sm text-muted-foreground">
-      {roster.length ? "No absences recorded for this date." : "No class records for this date."}
-    </p>}
-    <ul className="divide-y text-sm">
+    <p role="status" aria-atomic="true" className="text-sm">{summary}</p>
+    <ul id={results} aria-label={onlyAbsent ? "Absent learners" : "Class register"} className="divide-y text-sm">
       {visible.map(row => {
         const status = row.days?.[selected]
         return status && <li key={row.id} className="flex flex-wrap justify-between gap-2 py-2">

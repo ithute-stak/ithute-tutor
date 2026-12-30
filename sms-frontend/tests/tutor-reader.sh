@@ -101,6 +101,23 @@ for line in trace:
         key = next((k for k, terms in categories.items() if any(t in item for t in terms)), "other")
         counts[key] += 1
 print("Orca diagnostic line groups", counts)
+# Distinguish an actual Python traceback from a trace keyword. Report
+# only fixed buckets. Never print speech, paths, exception text or stacks.
+for source, lines in (("debug", trace), ("console", Path(sys.argv[1]).with_name("console").read_text(errors="replace").splitlines())):
+    stacks = [n for n, line in enumerate(lines) if "Traceback (most recent call last):" in line]
+    kinds = dict.fromkeys(["defunct", "bus", "speech", "object", "focus", "other"], 0)
+    for n in stacks:
+        stack = []
+        for line in lines[n+1:n+31]:
+            if "Traceback (most recent call last):" in line:
+                break
+            stack.append(line.lower())
+            if "Error:" in line or "Exception:" in line:
+                break
+        excerpt = " ".join(stack)
+        key = next((k for k in kinds if k in categories and any(term in excerpt for term in categories[k])), "other")
+        kinds[key] += 1
+    print("Orca Python traceback markers", source, len(stacks), kinds)
 spoken = [line.split("SPEECH OUTPUT:", 1)[1].lower()
           for line in trace if "SPEECH OUTPUT:" in line]
 print("Orca speech events", len(spoken), "trace lines", len(trace))

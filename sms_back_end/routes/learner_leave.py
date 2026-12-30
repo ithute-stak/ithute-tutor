@@ -348,10 +348,11 @@ def decide(decision: Literal["approve","decline","cancel","withdraw"], p: Action
 
 
 @router.get("/report")
-def monthly(room: UUID, month: date, db: Session=Depends(get_db), context: SchoolContext=Depends(manage),
-            response: Response = None):
+def monthly(room: UUID, month: date, db: Session=Depends(get_db),
+            context: SchoolContext=Depends(verified_roles(*REVIEWERS)), response: Response = None):
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-ID"] = str(context.user_id)
     sid=context.school_id
     if not db.query(SchoolClass).filter_by(school_id=sid,class_id=room).first():
         raise HTTPException(404,"Class unavailable.")
@@ -371,10 +372,11 @@ def monthly(room: UUID, month: date, db: Session=Depends(get_db), context: Schoo
 
 @router.get("/sheet")
 def sheet(room: UUID, month: date, db: Session = Depends(get_db),
-          context: SchoolContext = Depends(manage), response: Response = None):
+          context: SchoolContext = Depends(verified_roles(*REVIEWERS)), response: Response = None):
     """Class history through the school-local date. Never create missing marks."""
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-ID"] = str(context.user_id)
     sid = context.school_id
     if not config(db, sid).attendance_detail:
         return dict(detail=False, rows=monthly(room, month, db, context), dates=[])

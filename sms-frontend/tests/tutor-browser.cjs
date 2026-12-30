@@ -56,7 +56,8 @@ async function fixture(browser, width, api, exercise) {
       if (data === undefined && request.method() !== "GET") {
         throw Error("Unexpected API write " + url.pathname)
       }
-      if (data instanceof Response) await route.fulfill({status: data.status, json: await data.json()})
+      if (data instanceof Response) await route.fulfill({status: data.status,
+        headers:Object.fromEntries(data.headers), json: await data.json()})
       else await route.fulfill({json: data ?? []})
     } catch (error) {
       errors.push(error.message)
@@ -571,10 +572,11 @@ async function attendance(browser, width, backgroundSwitch = false) {
       reports.push(sid)
       const day = url.searchParams.get("month")
       assert.match(day, /^\d{4}-\d{2}-\d{2}$/)
-      return {detail: true, dates: [day], rows: ["absent", "leave", "unmarked"].map((status,i) => ({
+      assert.equal(request.headers()["x-tutor-expected-actor"],id(99))
+      return Response.json({detail: true, dates: [day], rows: ["absent", "leave", "unmarked"].map((status,i) => ({
         id: id(30+i), name: "North pupil " + i, days: {[day]: status},
         present: 0, late: 0, excused: 0, absent: i === 0 ? 1 : 0
-      }))}
+      }))}, {headers:{"X-Tutor-User-ID":id(99), "Cache-Control":"private, no-store"}})
     }
   }, async page => {
     await page.goto(origin + "/dashboard/students/attendance")
@@ -588,8 +590,16 @@ async function attendance(browser, width, backgroundSwitch = false) {
     const filter = dialog.getByLabel("Show absences only")
     await filter.focus()
     if (readerMode) await page.waitForTimeout(750)
+    const visibleRows = dialog.getByRole("status").filter({hasText:/^Showing /})
+    assert.equal(await visibleRows.innerText(), "Showing 1 absence.")
+    assert.equal(await filter.getAttribute("aria-controls"),await dialog.getByRole("list",{name:"Absent learners"}).getAttribute("id"))
+    const filterSpeech = speechProbe()
     await page.keyboard.press("Space")
     assert.equal(await filter.isChecked(), false)
+    assert.equal(await visibleRows.innerText(), "Showing all 3 learners.")
+    assert.equal(await dialog.getByRole("list",{name:"Class register"}).getByRole("listitem").count(),3)
+    assert.ok(await filter.evaluate(el=>el===document.activeElement))
+    await filterSpeech("attendance filter", "showing all")
     assert.equal(await list.count(), 3)
     assert.match(await list.nth(1).textContent(), /Approved leave/)
     if (!backgroundSwitch) await scanScreen(page, "attendance")

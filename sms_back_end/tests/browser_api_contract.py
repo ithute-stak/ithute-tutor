@@ -63,6 +63,7 @@ async def verify():
         assert not actor.get("required")
     print("PASS expected actor header on all seven room management operations")
     for endpoint, method in (("/workspace/register", "get"),
+                             ("/learner-leave/report", "get"), ("/learner-leave/sheet", "get"),
                              ("/school-classes/{school_class_id}/capacity", "patch"),
                              ("/academic/assignments", "get"), ("/academic/assignments", "post"),
                              ("/workspace/register/{room}", "get"),
@@ -73,7 +74,7 @@ async def verify():
         parameters = paths[endpoint][method]["parameters"]
         assert any(p["in"] == "header" and p["name"].lower() == "x-tutor-expected-actor"
                    and not p.get("required") for p in parameters)
-    print("PASS roster, daily correction, class move, capacity, assignment and lesson actor headers")
+    print("PASS roster, reports, daily correction, class move, capacity, assignment and lesson actor headers")
     # Updated clients bind each placement to the reviewer and renew only the
     # invitation they saw. Older clients can still omit the new headers.
     placement = "/admissions/placement/{aid}"

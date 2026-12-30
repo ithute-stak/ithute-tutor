@@ -170,6 +170,51 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   const saved = await read(assignments+"?class_id="+to.id)
   assert.equal(saved.length,1)
   for (const [k,v] of Object.entries(course)) assert.equal(saved[0][k],v)
-  assert.deepEqual(errors,[])
   console.log("PASS capacity and assignment, stale year, stale seats, cross-school and actor denial, read-only recovery")
+  await page.keyboard.press("Escape")
+  await dialog.waitFor({state:"hidden"})
+  await select.selectOption(from.id)
+  const when = "2025-02-03"
+  await page.getByLabel("Register date").fill(when)
+  await page.getByText("3 learners · 24 seats").waitFor()
+  const query = "?room=" + from.id + "&month=" + when
+  const report = "learner-leave/report" + query
+  const sheet = "learner-leave/sheet" + query
+  for (const path of [report,sheet]) {
+    await request(page,path,403,sid,undefined,"GET",previous)
+    await request(page,path,403,south.sid,undefined,"GET",actor)
+  }
+  const totals = await read(report)
+  assert.equal(totals.length,3)
+  assert.ok(totals.some(r=>r.name.startsWith("Casey north") && r.late===1))
+  // Substitute a stale identity on a real response. No private rows may render.
+  const calls = []
+  const monitor = req => {
+    if ([uri(sheet),uri("auth/refresh")].includes(req.url())) {
+      calls.push([req.url(),req.method(),req.headers()["x-tutor-expected-actor"]])
+    }
+  }
+  page.on("request",monitor)
+  await page.route(uri(sheet),async r=>{
+    const res = await r.fetch({timeout:6500,maxRetries:0,maxRedirects:0})
+    assert.equal(res.status(),200)
+    assert.equal(res.headers()["x-tutor-user-id"],actor)
+    await r.fulfill({response:res,headers:{...res.headers(),"x-tutor-user-id":previous}})
+  },{times:1})
+  await button("Monthly report").click()
+  const error = dialog.getByRole("alert")
+  await error.waitFor()
+  assert.match(await error.innerText(),/Could not verify/)
+  assert.doesNotMatch(await dialog.innerText(),/Avery|Blake|Casey|Recorded days/)
+  const retry = button("Retry report")
+  assert.equal(await retry.getAttribute("aria-describedby"),await error.getAttribute("id"))
+  await focused(retry)
+  await page.keyboard.press("Enter")
+  await focused(dialog.getByRole("region",{name:"Attendance report for 2025-02"}))
+  await dialog.getByText("Recorded days · 2025-02").waitFor()
+  assert.match(await dialog.innerText(),/Casey north/)
+  page.off("request",monitor)
+  assert.deepEqual(calls,[[uri(sheet),"GET",actor],[uri(sheet),"GET",actor]])
+  assert.deepEqual(errors,[])
+  console.log("PASS reports, previous actor denied, wrong reply concealed, explicit read-only retry and dated totals")
 }

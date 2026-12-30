@@ -1,7 +1,7 @@
 "use client"
 
 import {AttendanceSheet, type Sheet} from "./attendance-sheet"
-import {useEffect,useRef,useState} from "react"
+import {useEffect,useId,useRef,useState} from "react"
 import {isAxiosError} from "axios"
 import {useAppSelector} from "@/store/hooks"
 import {toast} from "sonner"
@@ -23,28 +23,29 @@ function useLeave<T>(school:string,path:string,onDecision?:()=>void){
   const actor=useAppSelector(state=>state.auth.user?.id)
   const {verifySchoolSession}=useSchoolWorkspace()
   const review=path==="/review"
+  const scopedRead=review||path.startsWith("/sheet?")
   const [notice,announce]=useState("")
   const [error,fail]=useState("")
   const [busy,wait]=useState(false)
   const [version,refresh]=useState(0)
   useEffect(()=>{
     const controller=new AbortController()
-    if(review){
-      set(undefined)
+    if(scopedRead){
+      set(undefined);fail("")
       if(!actor)return
     }
-    const scope=review?{headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true}:config(school)
+    const scope=scopedRead?{headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true}:config(school)
     api.get<T>(base+path,{...scope,signal:controller.signal}).then(res=>{
       if(controller.signal.aborted)return
-      if(review&&res.headers["x-tutor-user-id"]!==actor){fail("Could not verify the reviewer. Reload the workspace.");return}
+      if(scopedRead&&res.headers["x-tutor-user-id"]!==actor){fail("Could not verify the reviewer. Reload the workspace.");return}
       set(res.data);fail("")
     }).catch(e=>{
       if(controller.signal.aborted)return
-      if(review&&isAxiosError(e)&&[401,403].includes(e.response?.status??0)){window.location.reload();return}
+      if(scopedRead&&isAxiosError(e)&&[401,403].includes(e.response?.status??0)){window.location.reload();return}
       set(undefined);fail(failure(e))
     })
     return ()=>controller.abort()
-  },[school,path,version,review,actor])
+  },[school,path,version,scopedRead,actor])
   function reload(){refresh(n=>n+1)}
   async function save(action:string,body:object,source?:HTMLButtonElement){
     if(busy)return false
@@ -204,7 +205,33 @@ export function LeaveBoard({school,student,changed}:{school:string,student?:stri
 }
 
 export function MonthlyReport({school,room,day}:{school:string,room:string,day:string}){
+  const actor=useAppSelector(state=>state.auth.user?.id)
+  if(!actor)return null
+  return <ReportBody key={actor+school+room+day} school={school} room={room} day={day}/>
+}
+
+function ReportBody({school,room,day}:{school:string,room:string,day:string}){
   const {data,error,reload}=useLeave<Sheet>(school,"/sheet?room="+room+"&month="+day)
-  if(!data)return <Load error={error} reload={reload}/>
-  return <AttendanceSheet report={data} day={day}/>
+  const retry=useRef<HTMLButtonElement>(null)
+  const result=useRef<HTMLDivElement>(null)
+  const retried=useRef(false)
+  const message=useId()
+  useEffect(()=>{
+    const target=error?retry.current:retried.current&&data?result.current:null
+    if(!target)return
+    const frame=requestAnimationFrame(()=>{
+      if(target.isConnected&&!document.hidden&&!target.closest('[inert],[aria-hidden="true"]'))target.focus()
+    })
+    return ()=>cancelAnimationFrame(frame)
+  },[data,error])
+  if(error)return <div className="space-y-2">
+    <p role="alert" id={message}>{error}</p>
+    <Button ref={retry} variant="outline" aria-describedby={message}
+      onClick={()=>{retried.current=true;reload()}}>Retry report</Button>
+  </div>
+  if(!data)return <p role="status">Loading report…</p>
+  return <div role="region" ref={result} tabIndex={-1} aria-label={"Attendance report for "+day.slice(0,7)}
+    className="rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
+    <AttendanceSheet report={data} day={day}/>
+  </div>
 }

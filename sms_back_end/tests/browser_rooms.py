@@ -489,7 +489,8 @@ def main():
             years.update({AcademicYear.is_current:False})
             assert years.filter_by(name="Boarding fixture").update({AcademicYear.is_current:True}) == 1
             subject = db.query(Subject).filter_by(name="Science north").one()
-            db.add(SchoolGradeSubject(school_id=sid, grade_id=source.grade_id, subject_id=subject.id))
+            db.add(SchoolGradeSubject(school_id=sid, grade_id=source.grade_id, subject_id=subject.id,
+                                      daily_credit_hours=1, weekly_credit_hours=5, is_core=True))
             db.commit()
         return
     if sys.argv[1:] == ["--expire-north"]:
