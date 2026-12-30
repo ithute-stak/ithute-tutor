@@ -10,6 +10,9 @@ on:
       - "sms_back_end/routes/schedule.py"
       - "sms_back_end/routes/learner_leave.py"
       - "sms_back_end/routes/register.py"
+      - "sms_back_end/routes/admissions.py"
+      - "sms_back_end/routes/school_intake.py"
+      - "sms_back_end/routes/service/admission_register.py"
 
 permissions:
   contents: read
@@ -70,7 +73,7 @@ jobs:
           trap 'kill "$web" 2>/dev/null || true' EXIT
           curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:3217/apply >/dev/null
           timeout 150 node tests/tutor-browser.cjs
-      - name: Exercise authenticated bookings and attendance through FastAPI and PostgreSQL
+      - name: Exercise authenticated bookings, attendance and admissions through FastAPI and PostgreSQL
         timeout-minutes: 3
         run: |
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"

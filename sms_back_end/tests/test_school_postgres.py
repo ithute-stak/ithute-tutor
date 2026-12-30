@@ -3295,7 +3295,12 @@ def test_register_eligibility_and_required_documents(workspace, monkeypatch):
         blocked = client.put(decision, headers=admin, json={"status": "accepted"})
         assert blocked.status_code == 409 and "flagged" in blocked.text
         assert client.put(decision, headers=admin, json=dict(accept, eligibility_reviewed="yes")).status_code == 422
-        assert client.put(decision, headers=admin, json=accept).json()["status"] == "accepted"
+        ids = [entry["id"] for entry in records]
+        for stale_ids in [ids[:1], [ids[0], ids[0]], [ids[0], str(uuid4())]]:
+            stale = client.put(decision, headers=admin, json=dict(accept, reviewed_document_ids=stale_ids))
+            assert stale.status_code == 409 and "documents changed" in stale.text
+        reviewed = dict(accept, reviewed_document_ids=ids[::-1])
+        assert client.put(decision, headers=admin, json=reviewed).json()["status"] == "accepted"
         assert db.scalar(text("""SELECT count(*) FROM tutor_access_log
             WHERE school_id=:sid AND action='admissions.eligibility'
               AND details->>'application'=:aid"""), dict(sid=school.id, aid=aid)) == 1

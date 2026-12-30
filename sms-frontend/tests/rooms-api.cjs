@@ -165,6 +165,116 @@ async function attendance(browser, page, name, width, sid, other) {
   return {path, sid}
 }
 
+async function admissions(page, name, width, sid, other) {
+  const path = "admissions/"
+  const read = part => request(page, path + part, 200, sid)
+  const write = (part, body, status = 200) => request(page, path + part, status, sid, body, "PUT")
+  const intake = await read("intake")
+  const grade = intake.grades.find(g => g.name === "Grade " + name)
+  const year = intake.years.find(y => y.name === "Admissions fixture")
+  const config = {
+    school_id: sid, revision: 0, academic_year_id: year.id, grade_ids: [grade.id],
+    name: "First intake", enabled: true, checklist: ["Record", "Transfer letter"],
+    questions: [{label: "Prerequisite", kind: "choice", required: true,
+      choices: ["Complete", "Pending", "Missing"], eligibility: {Pending: "review", Missing: "block"}}]
+  }
+  await write("registers", config)
+  const options = await read("public/" + sid)
+  assert.equal(options.registers.length, 1)
+  assert.ok(!("eligibility" in options.registers[0].questions[0]))
+  if (other) {
+    await request(page, path + other.files, 403, other.sid)
+    await request(page, path + other.files, 404, sid)
+    await write(other.decision, {status: "accepted", eligibility_reviewed: true}, 404)
+  }
+  const button = label => page.getByRole("button", {name: label, exact: true})
+  const input = key => page.locator('[name="' + key + '"]')
+  const dialog = page.getByRole("dialog")
+  const onResponse = (part, method) => page.waitForResponse(response =>
+    response.url() === origin + "/api/" + path + part && response.request().method() === method)
+  const [apps] = await Promise.all([onResponse("applications", "GET"), page.goto(origin + "/dashboard/admissions")])
+  assert.equal(apps.headers()["cache-control"], "private, no-store")
+  assert.deepEqual(await apps.json(), [])
+  await button("New application").click()
+  await input("applicant_first_name").fill("Synthetic")
+  await input("applicant_last_name").fill("Applicant")
+  await input("date_of_birth").fill("2020-01-02")
+  await input("gender").selectOption("female")
+  await input("nationality").fill("Mosotho")
+  await input("desired_grade_id").selectOption(grade.id)
+  await button("Continue").click()
+  await input("guardian_name").fill("Example Guardian")
+  await input("guardian_email").fill("guardian-" + name + "@example.org")
+  await input("guardian_phone").fill("50000000")
+  await button("Continue").click()
+  await input("extra0").selectOption("Pending")
+  const file = name => ({name, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 " + name)})
+  await input("documents").first().setInputFiles(file("record.pdf"))
+  await input("documents").last().setInputFiles(file("letter.pdf"))
+  await button("Review application").click()
+  await input("consent").check()
+  const [created] = await Promise.all([onResponse("assisted/" + sid, "POST"), button("Submit application").click()])
+  assert.equal(created.status(), 201)
+  const aid = (await created.json()).reference
+  const files = "file/" + aid
+  const decision = "applications/" + aid + "/decision"
+  const accept = {status: "accepted", eligibility_reviewed: true}
+  await dialog.getByText("Flagged for review").waitFor()
+  assert.ok(await button("Approve").isDisabled())
+  const original = await read(files)
+  assert.equal(original.length, 2)
+  await write(decision, accept, 409)
+  for (const item of original) await write(files + "/" + item.id, {status: "verified"})
+  await write(decision, {status: "accepted"}, 409)
+
+  await page.reload()
+  const [evidence] = await Promise.all([
+    onResponse(files, "GET"), page.getByRole("button", {name: /Synthetic Applicant/}).click()
+  ])
+  assert.equal(evidence.headers()["cache-control"], "private, no-store")
+  const eligibility = dialog.getByRole("checkbox", {name: /I reviewed the flagged answers/})
+  await eligibility.check()
+  await dialog.getByRole("checkbox", {name: /I verified the learner/}).waitFor()
+
+  // A second review replaces and verifies the letter while the original tab stays open.
+  const old = files + "/" + original[1].id
+  await write(old, {status: "rejected", reason: "Illegible"})
+  const replaced = await page.evaluate(async ({url, sid}) => {
+    const form = new FormData()
+    form.append("document", new File(["%PDF-1.4 new letter"], "new.pdf", {type: "application/pdf"}))
+    const response = await fetch(url, {method: "POST", headers: {"X-School-ID": sid}, body: form})
+    return {status: response.status, body: await response.json()}
+  }, {url: "/api/" + path + old, sid})
+  assert.equal(replaced.status, 200)
+  assert.notEqual(replaced.body.id, original[1].id)
+  assert.equal(replaced.body.status, "pending")
+  await write(old, {status: "verified"}, 404)
+  await write(decision, accept, 409)
+  await write(files + "/" + replaced.body.id, {status: "verified"})
+  const [stale] = await Promise.all([onResponse(decision, "PUT"), button("Approve").click()])
+  assert.equal(stale.status(), 409)
+  assert.deepEqual(stale.request().postDataJSON().reviewed_document_ids, original.map(d => d.id))
+  await dialog.getByText(/Supporting documents changed/).waitFor()
+  assert.ok(await button("Approve").isDisabled())
+  assert.equal(await eligibility.isChecked(), false)
+  const [fresh] = await Promise.all([onResponse(files, "GET"), button("Reload documents").click()])
+  const current = await fresh.json()
+  assert.equal(current[1].id, replaced.body.id)
+  await button("Documents").click()
+  await dialog.getByText("Transfer letter · verified", {exact: true}).waitFor()
+  await button("Decision").click()
+  assert.ok(await button("Approve").isDisabled())
+  await eligibility.check()
+  const [accepted] = await Promise.all([onResponse(decision, "PUT"), button("Approve").click()])
+  assert.equal(accepted.status(), 200)
+  assert.deepEqual(accepted.request().postDataJSON().reviewed_document_ids, current.map(d => d.id))
+  assert.equal((await accepted.json()).status, "accepted")
+  await button("Placement and guardian").waitFor()
+  console.log("PASS authenticated admissions", width, name, "two uploads, eligibility, stale approval denial and recovery")
+  if (other) console.log("PASS admissions cross-school denial")
+  return {sid, files, decision}
+}
+
 async function exercise(browser, name, width, other) {
   // The CI certificate is valid only for this short-lived loopback server.
   const context = await browser.newContext({
@@ -187,7 +297,7 @@ async function exercise(browser, name, width, other) {
     const url = new URL(req.url())
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
-    if (path === "/ready" || /^\/api\/(auth|schools|rooms|workspace\/register|learner-leave)(\/|$)/.test(path)) return route.continue()
+    if (path === "/ready" || /^\/api\/(auth|schools|admissions|rooms|workspace\/register|learner-leave)(\/|$)/.test(path)) return route.continue()
     if (req.method() !== "GET") {
       errors.push("Unexpected write " + path)
       return route.abort()
@@ -292,12 +402,13 @@ async function exercise(browser, name, width, other) {
     assert.equal(after.bookings[2].purpose, winner.purpose)
     console.log("PASS concurrent requests", width, name, "one 200, one 409, one saved reservation")
     const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
+    const application = await admissions(page, name, width, sid, other?.application)
     await request(page, "auth/logout", 200, null, {}, "POST")
     await request(page, calendar, 401, sid)
     assert.deepEqual(errors, [])
     console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and logout")
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")
-    return {seed, reportScope}
+    return {seed, reportScope, application}
   } catch (e) {
     console.error({name, errors, screen: (await page.locator("body").innerText()).slice(0, 500)})
     throw e

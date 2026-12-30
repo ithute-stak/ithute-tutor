@@ -2,7 +2,7 @@ from datetime import date, datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -32,6 +32,7 @@ class AdmissionCreate(BaseModel):
 
 
 class AdmissionDecision(BaseModel):
+    reviewed_document_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=4)
     eligibility_reviewed: bool = Field(default=False, strict=True)
     verified_guardian: bool = False
     status: Literal["under_review", "accepted", "waitlisted", "rejected", "enrolled"]
@@ -94,7 +95,11 @@ def validate_admission_transition(current: str, target: str) -> None:
         raise HTTPException(409, "Invalid admission status transition")
 
 
-@router.get("/applications")
+def private_applications(response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+@router.get("/applications", dependencies=[Depends(private_applications)])
 def list_applications(
     status: str | None = None,
     db: Session = Depends(get_db),
@@ -106,7 +111,7 @@ def list_applications(
     return query.order_by(AdmissionApplication.created_at.desc()).all()
 
 
-@router.get("/applications/page")
+@router.get("/applications/page", dependencies=[Depends(private_applications)])
 def page_applications(
     status: Literal["draft", "submitted", "under_review", "accepted", "waitlisted", "rejected", "declined", "withdrawn", "expired", "enrolled"] | None = None,
     offset: int = Query(0, ge=0, le=1000000),
@@ -122,7 +127,7 @@ def page_applications(
     return {"items": items, "total": total, "offset": offset, "limit": limit}
 
 
-@router.get("/applications/{application_id}")
+@router.get("/applications/{application_id}", dependencies=[Depends(private_applications)])
 def get_application(
     application_id: UUID,
     db: Session = Depends(get_db),
@@ -191,7 +196,7 @@ def decide_application(
         if flags and not payload.eligibility_reviewed:
             raise HTTPException(409, "Review the flagged eligibility answers before approval.")
         require_interview(db,application)
-        target = approval(db, application)
+        target = approval(db, application, payload.reviewed_document_ids)
         if flags:
             record(db, context.school_id, context.user_id, "admissions.eligibility",
                    dict(application=str(application.id), revision=application.intake.get("revision"),

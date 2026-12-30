@@ -241,7 +241,7 @@ async function review(browser, width) {
     }
     assert.equal(path, root + "/applications/" + app.id + "/decision")
     assert.equal(letter.status, "verified")
-    assert.deepEqual(request.postDataJSON(), {status: "accepted", eligibility_reviewed: true, verified_guardian: false})
+    assert.deepEqual(request.postDataJSON(), {status: "accepted", reviewed_document_ids: [id(7), id(9)], eligibility_reviewed: true, verified_guardian: false})
     app.status = "accepted"
     return app
   }, async page => {

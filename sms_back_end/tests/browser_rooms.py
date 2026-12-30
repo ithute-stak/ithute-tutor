@@ -28,7 +28,7 @@ def seed_register(name):
     from sqlalchemy import text
     from database.session import SessionLocal
     from database.multi_tenant_school_management.models import (
-        Class, Grade, Person, SchoolClass, SchoolMembership, Student, StudentEnrollment, User,
+        Class, Grade, Person, School, SchoolClass, SchoolMembership, Student, StudentEnrollment, User,
     )
     from database.multi_tenant_school_management.models.academic_core import AcademicTerm, AcademicYear
     from utils.auth.local_school import activate, digest
@@ -37,6 +37,15 @@ def seed_register(name):
     invite = token_urlsafe(32)
     with SessionLocal() as db:
         _, sid = admin_scope(db, name)
+        from utils.school_date import school_today
+        db.get(School, sid).is_registered = True
+        next_year = school_today(db, sid).year + 1
+        intake = AcademicYear(school_id=sid, name="Admissions fixture",
+                              start_date=date(next_year, 1, 1), end_date=date(next_year, 12, 31))
+        db.add(intake)
+        db.flush()
+        db.add(AcademicTerm(school_id=sid, academic_year_id=intake.id, name="Intake term",
+                            start_date=intake.start_date, end_date=intake.end_date))
         dates = dict(start_date=date(2025, 2, 1), end_date=date(2025, 2, 28))
         year = AcademicYear(school_id=sid, name="Fixture year", **dates)
         grade = Grade(name=f"Grade {name}")
@@ -100,6 +109,24 @@ def check_records():
             ]
             assert all((event.actor_id == actor) == (event.action != "learner_leave.request") for event in events)
             print("PASS attendance audit", name, "original marks restored, no fabricated marks, distinct actors")
+            actions = db.execute(text("""SELECT action, actor_id, details FROM tutor_access_log
+                WHERE school_id=:sid AND action LIKE 'admissions.%'"""), {"sid": sid}).all()
+            assert all(row.actor_id == actor for row in actions)
+            def single(action):
+                [item] = [row.details for row in actions if row.action == "admissions." + action]
+                return item
+
+            aid = single("received")["application"]
+            replacement = single("replaced")
+            assert replacement["application"] == aid and replacement["id"] != replacement["replacement"]
+            assert single("eligibility") == dict(application=aid, revision=1, questions=[0], outcome="accepted")
+            assert single("decision")["to"] == "accepted"
+            files = db.execute(text("""SELECT id, status, reviewer FROM application_evidence
+                WHERE school_id=:sid AND application_id=:aid"""), {"sid": sid, "aid": aid}).all()
+            assert len(files) == 2 and all(f.status == "verified" and f.reviewer == actor for f in files)
+            ids = {str(f.id) for f in files}
+            assert replacement["replacement"] in ids and replacement["id"] not in ids
+            print("PASS admissions audit", name, "replacement chain, reviewer, one eligibility and one decision event")
 
 
 def main():
@@ -111,7 +138,7 @@ def main():
 
     from database.session import SessionLocal, engine
     from database.multi_tenant_school_management.schemas.school import SchoolCreate
-    from routes import auth, learner_leave, register, rooms, school
+    from routes import admissions, auth, learner_leave, register, rooms, school, school_intake
     from scripts.provision_local_school import provision
     from utils.auth.local_school import activate
 
@@ -130,7 +157,7 @@ def main():
 
         seed_register(name)
 
-    # Only serve the local login, workspace and tested school endpoints. Use the actual
+    # Run only selected routers, without any mail worker. Use the actual
     # router paths under a mount so module-level school checks see /rooms.
     api = FastAPI(openapi_url=None)
     allowed = {"/auth/school/login", "/auth/me", "/auth/logout",
@@ -141,6 +168,8 @@ def main():
     api.include_router(rooms.router)
     api.include_router(register.router)
     api.include_router(learner_leave.router)
+    api.include_router(admissions.router)
+    api.include_router(school_intake.router)
     app = FastAPI(openapi_url=None)
     app.mount("/api", api)
 

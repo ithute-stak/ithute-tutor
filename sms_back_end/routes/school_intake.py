@@ -20,7 +20,7 @@ from database.multi_tenant_school_management.models import (
     Student, StudentEnrollment, User,
 )
 from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication as Application
-from routes.admissions import MANAGERS
+from routes.admissions import MANAGERS, private_applications
 from routes.service.admission_register import Register, registers
 from routes.service.student_number import StudentAdmissionNumberService as Numbers
 from routes.service.intake_calendar import years, target_year, period
@@ -313,13 +313,18 @@ def _files(db,app):
         WHERE school_id=:s AND application_id=:a ORDER BY label"""),dict(s=app.school_id,a=app.id)).mappings().all()
 
 
-def verified(db,app):
-    files=_files(db,app)
-    if not files or {f["label"] for f in files if f["status"]=="verified"}!=set(app.intake["checklist"]):
+def verified(db, app, reviewed_document_ids=None):
+    files = _files(db, app)
+    # The decision holds the same application row lock as review and replacement.
+    # A replaced file may already have been verified again in another tab.
+    if reviewed_document_ids is not None and sorted(reviewed_document_ids) != sorted(f["id"] for f in files):
+        raise HTTPException(409, "Supporting documents changed. Reload and review them before approval.")
+    if (not files or any(f["status"] != "verified" for f in files)
+            or sorted(f["label"] for f in files) != sorted(app.intake["checklist"])):
         raise HTTPException(409,"Verify every document before approval.")
 
 
-@router.get("/file/{aid}")
+@router.get("/file/{aid}", dependencies=[Depends(private_applications)])
 def evidence(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
     return _files(db,_app(db,context.school_id,aid))
 
@@ -395,15 +400,15 @@ def _available(db,app):
     return sorted(available,key=lambda r:(r["used"],r["name"],str(r["id"])))
 
 
-def approval(db,app):
-    verified(db,app)
+def approval(db, app, reviewed_document_ids=None):
+    verified(db, app, reviewed_document_ids)
     if not app.intake.get("academic_year_id"):
         year=_application_year(db,app)
         app.intake={**app.intake,"academic_year_id":str(year.id),"academic_year":year.name}
     return "accepted" if _available(db,app) else "waitlisted"
 
 
-@router.get("/placement/{aid}")
+@router.get("/placement/{aid}", dependencies=[Depends(private_applications)])
 def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
     app=_app(db,context.school_id,aid)
     if app.enrolled_student_id:

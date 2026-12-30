@@ -13,6 +13,7 @@ import {AdmissionForm,control,panel,root,type Intake} from "@/components/admissi
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {failure} from "@/components/school-services"
 import api from "@/lib/axios-setup"
+import {isAxiosError} from "axios"
 import type {AdmissionApplication} from "@/api/admissions"
 
 type Application=AdmissionApplication & {intake?:{review_questions?:number[],interview?:Meeting,offer_until?:string,register_name?:string,definition?:{questions:{label:string}[]},answers?:string[],academic_year?:string,source:string,nationality:string,gender:string}}
@@ -185,7 +186,14 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
   async function run(fn:()=>Promise<string>){
     setBusy(true);setError("")
     try{const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setEligibilityReviewed(false);setRoom("")}}
-    catch(e){setError(failure(e))}finally{setBusy(false)}
+    catch(e){
+      if(app.intake && isAxiosError(e) && [404,409].includes(e.response?.status ?? 0)){
+        setDocs([])
+        confirm(false)
+        setEligibilityReviewed(false)
+      }
+      setError(failure(e))
+    }finally{setBusy(false)}
   }
   const config={headers:headers(school)}
   async function download(d:Evidence){
@@ -196,7 +204,14 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     return ""
   }
   async function decide(status:string){
-    const {data}=await api.put(root+"/applications/"+app.id+"/decision",{status,eligibility_reviewed:status==="accepted"&&eligibilityReviewed,verified_guardian:status==="accepted"&&admin&&verified,...(reason?{notes:reason}:{})},config)
+    const accepting = status === "accepted"
+    const {data}=await api.put(root+"/applications/"+app.id+"/decision",{
+      status,
+      reviewed_document_ids: accepting && app.intake ? docs.map(doc => doc.id) : undefined,
+      eligibility_reviewed: accepting && eligibilityReviewed,
+      verified_guardian: accepting && admin && verified,
+      ...(reason?{notes:reason}:{})
+    },config)
     return data.status==="waitlisted"?"Added to the waiting list. Review again when a place opens.":"Application "+title(data.status)+"."
   }
   async function enrol(){
@@ -276,6 +291,10 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     ]}/>
         {setup&&<label className="block rounded-lg bg-muted p-3">Private guardian setup link · expires in 24 hours. Copy now and deliver only to the verified guardian.
       <Input readOnly value={setup} onClick={e=>e.currentTarget.select()}/></label>}
-    {error&&<p role="alert" className="text-destructive">{error}</p>}
+    {error&&<p role="alert" className="text-destructive">{error}
+      {app.intake && <Button type="button" variant="link" onClick={()=>{
+        setDocs([]);confirm(false);setEligibilityReviewed(false);setError("");reload(i=>i+1)
+      }}>Reload documents</Button>}
+    </p>}
   </fieldset>
 }
