@@ -189,6 +189,21 @@ async function attendance(browser, width, backgroundSwitch = false) {
       // Keep the report open while a second tab changes this user's active school.
       await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
       assert.equal(await list.first().isVisible(), false)
+      // The retry must remain accessible even with the report's focus trap active.
+      await page.route(origin + "/api/auth/me", route => route.abort("internetdisconnected"), {times: 1})
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true})))
+      const guard = page.getByRole("dialog", {name: "School session"})
+      const retry = guard.getByRole("button", {name: "Try again"})
+      await retry.waitFor()
+      assert.equal(await page.getByText(/North pupil/).first().isVisible(), false)
+      await retry.click()
+      await guard.waitFor({state: "hidden"})
+      await dialog.getByText("1 absent · 1 unmarked · 3 on register").waitFor()
+      assert.equal(await list.count(), 3)
+      assert.equal(await dialog.getByLabel("Show absences only").isChecked(), false)
+      console.log("PASS restored report", width, "private retry available and absence filter preserved")
+
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
       const peer = await page.context().newPage()
       await peer.goto(origin + "/api/auth/me")
       const status = await peer.evaluate(async sid => (await fetch("/api/schools/" + sid + "/activate",

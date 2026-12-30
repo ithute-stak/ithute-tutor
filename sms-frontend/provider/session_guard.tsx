@@ -21,8 +21,8 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
   const [failed, setFailed] = useState(false)
 
   useLayoutEffect(() => {
+    if (!dialog.current || !userId) return
     const cover = dialog.current
-    if (!cover || !userId) return
     let active: AbortController | undefined
     let title: string | undefined
 
@@ -33,11 +33,11 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
       document.body.classList.add(styles.locked)
       title ??= document.title
       document.title = "Ithute Tutor"
-      if (!cover!.open) cover!.showModal()
+      if (!cover.open) cover.showModal()
     }
 
     function reveal() {
-      cover!.close()
+      cover.close()
       document.body.classList.remove(styles.locked)
       if (title !== undefined && document.title === "Ithute Tutor") document.title = title
       title = undefined
@@ -99,9 +99,11 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
   }, [scope, userId])
 
   return createPortal(
-    <dialog ref={dialog} className={styles.cover} aria-label="School session"
+    <dialog ref={dialog} className={styles.cover} aria-label="School session" aria-live="polite"
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => event.stopPropagation()}
       onCancel={event => event.preventDefault()}>
-      <p role="status">{failed ? "Could not verify your school session. Check your connection and try again."
+      <p>{failed ? "Could not verify your school session. Check your connection and try again."
         : "Checking your school session…"}</p>
       {failed && <button type="button" className="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground"
         onClick={() => retry.current()}>Try again</button>}
