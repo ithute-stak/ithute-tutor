@@ -1078,7 +1078,7 @@ async function appearance(context, name, sid, other, errors) {
       assert.equal(data.personal_theme, allowed)
       assert.equal(data.override, expected)
       await palette(expected ?? school)
-      if (allowed) await control.waitFor()
+      if (allowed) await tab.locator('header button[aria-label="Appearance"]:enabled').waitFor()
       else assert.equal(await control.count(), 0)
     }
     async function reload(expected, allowed = true) {
@@ -1095,11 +1095,78 @@ async function appearance(context, name, sid, other, errors) {
       assert.deepEqual(saved.request().postDataJSON(), {school_id: sid, revision: enabled.revision, theme: expected})
       await verify(refreshed, expected, true)
     }
+    const retryRead = tab.getByRole("button", {name: "Retry loading settings"})
+    const closeNotice = tab.getByRole("button", {name: "Dismiss", exact: true})
+    async function recoverSave(interruption) {
+      const readOutage = interruption === "read outage"
+      const beforeSend = interruption === "before send"
+      const before = await tab.evaluate(() => performance.timeOrigin)
+      const traffic = []
+      const count = req => {
+        if (req.url() === api + "/theme" || new URL(req.url()).pathname === "/api/" + path) {
+          traffic.push(req.method())
+        }
+      }
+      await control.press("Enter")
+      const item = readOutage ? option : tab.getByRole("menuitem", {name: /^School default/})
+      let committed
+      if (beforeSend) {
+        await tab.route(api + "/theme", route => route.abort("internetdisconnected"), {times: 1})
+      } else if (!readOutage) {
+        // Send exactly one write to the isolated API, then lose its confirmation.
+        await tab.route(api + "/theme", async route => {
+          const res = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+          committed = res.status()
+          if (name === "north") return route.abort("failed")
+          return route.fulfill({status: 503, json: {detail: "Confirmation unavailable"}})
+        }, {times: 1})
+      } else {
+        await tab.route(url => url.origin + url.pathname === api,
+          route => route.fulfill({status: 503, json: {detail: "Read interrupted"}}), {times: 1})
+      }
+      tab.on("request", count)
+      const [write, result] = await Promise.all([
+        tab.waitForRequest(r => r.url() === api + "/theme"),
+        tab.waitForResponse(r => new URL(r.url()).pathname === "/api/" + path),
+        item.press("Enter")
+      ])
+      assert.equal(write.headers()["x-school-id"], sid)
+      assert.deepEqual(write.postDataJSON(), {
+        school_id: sid, revision: enabled.revision, theme: readOutage ? personal : null
+      })
+      const notice = tab.getByRole("alert").filter({hasText: readOutage ? /Appearance saved/ : /Could not confirm the save/})
+      await notice.waitFor()
+      if (!readOutage) {
+        if (beforeSend) assert.equal(await write.response(), null)
+        else assert.equal(committed, 200)
+        assert.equal(result.status(), 200)
+        await verify(result, beforeSend ? personal : null, true)
+        assert.equal(await retryRead.count(), 0)
+        await closeNotice.press("Enter")
+      } else {
+        assert.equal((await write.response()).status(), 200)
+        assert.equal(result.status(), 503)
+        assert.match(await notice.innerText(), /Dashboard preferences unavailable/)
+        assert.equal(await control.count(), 0)
+        const [recovered] = await Promise.all([read(), retryRead.press("Enter")])
+        await verify(recovered, personal, true)
+        await retryRead.waitFor({state: "hidden"})
+        assert.ok(await closeNotice.evaluate(el => document.activeElement === el))
+        await tab.keyboard.press("Enter")
+      }
+      await notice.waitFor({state: "hidden"})
+      assert.ok(await control.evaluate(el => document.activeElement === el))
+      assert.equal(await tab.evaluate(() => performance.timeOrigin), before)
+      tab.off("request", count)
+      assert.deepEqual(traffic, readOutage ? ["PUT", "GET", "GET"] : ["PUT", "GET"])
+      console.log("PASS preference recovery", name, interruption, "no replay, server state and keyboard focus verified")
+    }
     const [first] = await Promise.all([read(), tab.goto(origin + "/dashboard/timetable")])
     await verify(first, null, true)
-    await save(personal)
+    await recoverSave("read outage")
     await reload(personal)
-    await save(null)
+    await recoverSave("before send")
+    await recoverSave("lost acknowledgement")
     await reload(null)
     await save(personal)
     if (other) {
