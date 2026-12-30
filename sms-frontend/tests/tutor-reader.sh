@@ -65,8 +65,20 @@ for label in ("monthly report", "show absences only", "try again", "review appli
               "could not verify", "check out", "checkout saved", "refresh the stay",
               "reload", "checked out"):
     print("Orca match", label, sum(label in line for line in spoken))
-if not any(label in line for line in spoken for label in ("try again", "occupancy by room", "book room", "check out", "review application", "show absences only", "save booking")):
-    print("INCONCLUSIVE Orca did not announce a verified Tutor control")
-if not spoken:
-    raise SystemExit("No speech output captured")
+# Startup messages alone must never satisfy the control check. Keep individual
+# phrase counts above for manual review, including interrupted announcements.
+workflows = {
+    "attendance": ("monthly report", "show absences only", "could not verify", "try again"),
+    "admissions": ("review application", "flagged answers", "application accepted"),
+    "boarding": ("occupancy by room", "check out", "checkout saved", "refresh the stay"),
+    "booking": ("book room", "save booking", "weekly period already uses"),
+}
+missing = []
+for name, phrases in workflows.items():
+    matches = sum(any(phrase in line for phrase in phrases) for line in spoken)
+    print("Orca workflow", name, matches)
+    if not matches:
+        missing.append(name)
+if missing:
+    raise SystemExit("No verified Tutor speech for " + ", ".join(missing))
 PY

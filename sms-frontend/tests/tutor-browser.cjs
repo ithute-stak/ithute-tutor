@@ -618,6 +618,7 @@ async function occupancy(browser, width) {
     await page.waitForFunction(el => document.activeElement === el, await result.elementHandle(), {timeout: 3000})
     assert.equal(await checkout.count(), 0)
     assert.equal(attempts, 2)
+    if (readerMode) await page.waitForTimeout(1800)
     console.log("PASS checkout recovery", width, "cancel, conflict, saved once, read-only reload and focus on checked-out stay")
   })
 }
