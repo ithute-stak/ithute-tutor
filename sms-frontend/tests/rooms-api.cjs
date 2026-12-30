@@ -2169,6 +2169,10 @@ async function exercise(browser, name, width, other) {
         northFixture("--restore-north")
       }
       assert.deepEqual((await request(page, calendar, 200, sid)).bookings, after.bookings)
+      // The permission change replaced the entire workspace. Re-enter the
+      // calendar as the restored administrator before the assessment flow.
+      await openDay()
+      await page.getByText("Lab practical · 12 attending").waitFor()
       console.log("PASS visible booking permission change", "registrar recovered, no draft sent, same bookings")
     }
     const linked = await linkedBookings(page, seed, other?.linked)
