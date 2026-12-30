@@ -18,32 +18,6 @@ def fingerprint(value):
     return hashlib.sha256(raw).hexdigest()
 
 
-def report_changes(before, after):
-    """Print changed schema keys only. Never print field defaults or example data."""
-    def walk(old, new, path):
-        if old == new:
-            return
-        if isinstance(old, dict) and isinstance(new, dict):
-            for key in sorted(old.keys() | new.keys()):
-                child = path + "/" + key
-                if key not in old:
-                    yield "added", child
-                elif key not in new:
-                    yield "removed", child
-                else:
-                    yield from walk(old[key], new[key], child)
-        elif isinstance(old, list) and isinstance(new, list) and sorted(map(fingerprint, old)) == sorted(map(fingerprint, new)):
-            yield "reordered", path
-        else:
-            yield "changed", path
-
-    changes = list(walk(before, after, ""))
-    print("API contract differences", len(changes))
-    for kind, path in changes[:40]:
-        print("API contract", kind, path[:180])
-    assert before["paths"] == after["paths"], "API operation descriptions changed"
-
-
 async def verify():
     import httpx
     from main import app
@@ -78,26 +52,30 @@ async def verify():
     for path, methods in required.items():
         assert methods <= paths[path].keys(), path
     assert "201" in paths["/admissions/assisted/{school_id}"]["post"]["responses"]
+    # Inspect the specification only. Do not enable Community or send uploads.
+    uploads = {
+        "/admissions/public/{school_id}": "documents",
+        "/admissions/assisted/{school_id}": "documents",
+        "/admissions/file/{aid}/{fid}": "document",
+        "/community/files": "file",
+    }
+    for path, field in uploads.items():
+        content = paths[path]["post"]["requestBody"]["content"]
+        ref = content["multipart/form-data"]["schema"]["$ref"]
+        schema = spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]
+        assert field in schema["required"], path
+        node = schema["properties"][field]
+        if field == "documents":
+            assert node["type"] == "array", path
+            node = node["items"]
+        assert node.get("format") == "binary", (path, node.get("format"))
+    print("PASS binary multipart declarations", len(uploads))
     operations = {path: sorted(methods) for path, methods in paths.items()}
     print("API contract", len(paths), "paths", sum(map(len, operations.values())), "operations")
     for label, value in (("methods", operations), ("paths", paths), ("components", spec["components"]),
                          ("document", spec)):
         print("API contract", label, fingerprint(value))
     print("PASS in-process health and admission size guards")
-    # Optional offline comparison with an earlier framework in the same CI job.
-    if sys.argv[1:]:
-        from pathlib import Path
-        directory = Path(os.environ["TUTOR_API_DIR"]).resolve()
-        assert directory.parent == Path(os.environ["RUNNER_TEMP"]).resolve()
-        assert directory.name.startswith("tutor-framework.")
-        snapshot = directory / "tutor-api-reference.json"
-        if sys.argv[1:] == ["--snapshot"]:
-            with snapshot.open("x") as output:
-                json.dump(spec, output, sort_keys=True)
-        elif sys.argv[1:] == ["--compare"]:
-            report_changes(json.loads(snapshot.read_text()), spec)
-        else:
-            raise ValueError("Expected --snapshot or --compare")
 
 
 if __name__ == "__main__":

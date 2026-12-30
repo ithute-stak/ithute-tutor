@@ -57,7 +57,7 @@ jobs:
           timeout -k 5s 200s python -m pip install -r requirements-test.txt
           timeout 15 python -m pip check
       - run: timeout 45 python -m alembic heads
-      - run: timeout -k 5s 120s python -m unittest discover -s tests -p 'test_market_research*.py' -v
+      - run: timeout -k 5s 120s python -W error::DeprecationWarning -m unittest discover -s tests -p 'test_market_research*.py' -v
       - name: Verify school installation, restart and tenant isolation
         timeout-minutes: 7
         env:
@@ -82,12 +82,5 @@ jobs:
           TUTOR_MIGRATION_DATABASE_URL="$DATABASE_URL" TUTOR_RUNTIME_ROLE=school_runtime \
             DATABASE_URL=postgresql+psycopg2://school_runtime:ci_only_runtime@127.0.0.1:5432/tutor_school_test \
             ./docker-entrypoint.sh python -c 'import main; from utils.startup_seed import run_startup_seed; run_startup_seed()'
-          # One-off dependency comparison on the identical app and test installation.
-          umask 077
-          prior=$(mktemp -d "$RUNNER_TEMP/tutor-framework.XXXXXXXX")
-          export TUTOR_API_DIR="$prior"
-          trap 'rm -rf -- "$prior"' EXIT
-          timeout -k 5s 55s python -m pip install --target "$prior" --no-deps --only-binary=:all: fastapi==0.163.2 starlette==0.52.1
-          PYTHONPATH="$prior:." timeout -k 5s 35s python -u tests/browser_api_contract.py --snapshot
-          PYTHONPATH=. timeout -k 5s 35s python -u tests/browser_api_contract.py --compare
-          timeout -k 5s 240s python -m pytest -q tests --ignore=tests/test_market_research_postgres.py
+          PYTHONPATH=. timeout -k 5s 35s python -W error::DeprecationWarning -u tests/browser_api_contract.py
+          timeout -k 5s 240s python -m pytest -W error -q tests --ignore=tests/test_market_research_postgres.py
