@@ -213,7 +213,12 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
         const result = check()
         // check() masks synchronously, before the first network read.
         if (returnTo && cover.open) actionFocus = returnTo
-        return (await result) === true
+        const verified = (await result) === true
+        // A successful preflight hands focus to the pending write. Its
+        // refreshed form can contain a replacement with the same button ID.
+        // A later keyboard retry still restores the original action normally.
+        if (verified && returnTo) cancelAnimationFrame(focusFrame)
+        return verified
       },
       begin() {
         if (switching || cover.open) return false

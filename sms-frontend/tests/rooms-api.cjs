@@ -530,7 +530,15 @@ async function boarding(page, name, width, sid, other) {
   const status = text => page.getByRole("status").filter({hasText: text})
   async function focused(target) {
     await target.waitFor()
-    await page.waitForFunction(el => document.activeElement === el, await target.elementHandle(), {timeout: 4000})
+    try {
+      await page.waitForFunction(el => document.activeElement === el, await target.elementHandle(), {timeout: 4000})
+    } catch (error) {
+      console.error("Boarding focus mismatch", await target.evaluate(el => ({
+        wanted: el.tagName, active: document.activeElement?.tagName,
+        action: document.activeElement?.id.split("-").at(-1), visible: el.checkVisibility()
+      })))
+      throw error
+    }
   }
   async function transition(id, learner, action, label, result, message) {
     const url = registerUrl + "/stays/" + id

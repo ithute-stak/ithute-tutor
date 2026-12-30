@@ -44,12 +44,22 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the codec for the synthetic video regression
-        timeout-minutes: 4
+        timeout-minutes: 5
         run: |
           if ! command -v ffmpeg >/dev/null; then
-            # Only binary package indexes are needed on this disposable runner.
-            timeout -k 5s 105s sudo apt-get -o Acquire::Languages=none -o Acquire::Retries=2 update
-            timeout -k 5s 105s sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends ffmpeg
+            # Retry only downloads. Preserve verified packages across attempts
+            # and never interrupt dpkg to retry a stalled network transfer.
+            apt=(sudo apt-get -o Acquire::Languages=none -o Acquire::Retries=2
+                 -o Acquire::http::Timeout=12 -o Acquire::https::Timeout=12)
+            timeout -k 5s 65s "${apt[@]}" update --error-on=any
+            fetch_codec() {
+              timeout -k 5s 75s "${apt[@]}" install -y --download-only --no-install-recommends ffmpeg
+            }
+            if ! fetch_codec; then
+              echo "Retrying FFmpeg download using cached packages"
+              fetch_codec
+            fi
+            timeout -k 5s 45s sudo apt-get install -y --no-download --no-install-recommends ffmpeg
           fi
           timeout 10 ffmpeg -version
       - name: Install application and test dependencies

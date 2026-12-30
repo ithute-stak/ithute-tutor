@@ -124,7 +124,7 @@ def test_contending_room_writers_recheck_after_commit(reservation_store):
         assert conn.scalar(text("SELECT count(*) FROM room_bookings")) == 2
 
 
-@pytest.mark.parametrize("conflict", ["bed", "learner"])
+@pytest.mark.parametrize("conflict", ["bed", "learner", "reference"])
 def test_concurrent_boarding_reservations(reservation_store, monkeypatch, conflict):
     from database.multi_tenant_school_management.models import Person, Student, StudentEnrollment
     from database.multi_tenant_school_management.models.academic_core import AcademicYear, AcademicTerm
@@ -169,15 +169,20 @@ def test_concurrent_boarding_reservations(reservation_store, monkeypatch, confli
                 policy_revision=rules.revision, room_revision=room.revision,
             )
 
-    # Only one night overlaps. The unsuccessful attempt cannot keep its other nights.
+    # The reference case uses different learners AND beds. Only the shared
+    # request reference can prevent a second commit once the school lock clears.
+    if conflict == "reference":
+        request.reservation_ref = uuid4()
+        request.expected_actor = ctx.user_id
     contender = request.model_copy(update=dict(
-        student=ids[1] if conflict == "bed" else ids[0],
+        student=ids[0] if conflict == "learner" else ids[1],
         bed="A" if conflict == "bed" else "B",
         arrival=date(2027, 1, 6), departure=date(2027, 1, 9),
     ))
     winner = race_for_reservation(
         engine, schema, lambda db: boarding.reserve(request, db, ctx)["id"],
-        lambda db: boarding.reserve(contender, db, ctx), "already has a reservation",
+        lambda db: boarding.reserve(contender, db, ctx),
+        "already processed" if conflict == "reference" else "already has a reservation",
     )
     with engine.begin() as conn:
         scope(conn, schema)

@@ -4,7 +4,9 @@ import math
 import os
 from collections import defaultdict
 from contextlib import AsyncExitStack
+from datetime import date, timedelta
 from time import perf_counter
+from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI
@@ -49,12 +51,94 @@ def slot(index):
     return f"{11 + index // 60:02}:{index % 60:02}"
 
 
+async def exercise_receipts(clients, ids):
+    """Race the same reference across two schools on the restored fixture."""
+    from database.session import SessionLocal
+
+    url = "/api/operations/boarding"
+    reference = str(uuid4())
+
+    async def race(index, name):
+        group = clients[index * 4:index * 4 + 4]
+        sid = ids[name]
+        headers = {"X-School-ID": sid}
+
+        async def register():
+            result = await group[0].get(url, headers=headers, params={"reservation_ref": reference})
+            assert result.status_code == 200 and result.headers["cache-control"] == "private, no-store"
+            assert result.headers["x-tutor-user-id"] == str(actor)
+            return result.json()
+
+        with SessionLocal() as db:
+            actor, school = admin_scope(db, name)
+            assert str(school) == sid
+        before = await register()
+        assert before["confirmed_stay"] is None and before["policy"]["billing"] == "estimate"
+        assert len(before["stays"]) == 2 and before["summary"]["reserved"] == 0
+        [term] = [t for t in before["terms"] if t["name"] == "Boarding term"]
+        [room] = [r for r in before["rooms"] if r["hostel"] == "West" and r["room"] == "Suite"]
+        learners = [s["id"] for s in before["students"] if s["year"] == term["year"]]
+        assert len(set(learners)) == len(learners) == 2
+        day = date.fromisoformat(before["today"])
+        # Four combinations include independently valid learner and bed pairs.
+        attempts = [dict(school_id=sid, expected_actor=str(actor), reservation_ref=reference,
+                         student=learner, room=room["id"], term=term["id"], bed=bed,
+                         arrival=str(day), departure=str(day + timedelta(days=2)),
+                         currency=before["currency"], policy_revision=before["policy"]["revision"],
+                         room_revision=room["revision"])
+                    for learner in learners for bed in ("A", "B")]
+        responses = await asyncio.gather(*(client.post(url + "/stays", headers=headers, json=payload)
+                                           for client, payload in zip(group, attempts)))
+        assert sorted(r.status_code for r in responses) == [200, 409, 409, 409]
+        assert all("already processed" in r.json()["detail"] for r in responses if r.status_code == 409)
+        [(key, sent)] = [(r.json()["id"], payload) for r, payload in zip(responses, attempts)
+                         if r.status_code == 200]
+        saved = await register()
+        assert saved["confirmed_stay"] == key and saved["summary"]["reserved"] == 1
+        assert len(saved["stays"]) == 3
+        foreign = await group[1].get(url, headers={"X-School-ID": ids[SCHOOLS[1 - index]]},
+                                     params={"reservation_ref": reference})
+        assert foreign.status_code == 403 and "confirmed_stay" not in foreign.json()
+        with SessionLocal() as db:
+            admin_scope(db, name)
+            rows = db.execute(text("""SELECT student, bed, night FROM boarding_nights
+                WHERE school_id=:sid AND stay=:key ORDER BY night"""), {"sid": school, "key": key}).all()
+            assert [(str(r.student), r.bed, r.night) for r in rows] == [
+                (sent["student"], sent["bed"], day + timedelta(days=i)) for i in (0, 1)]
+        cancel = await group[2].post(url + "/stays/" + key, headers=headers, json={
+            "school_id": sid, "action": "cancel", "expected_actor": str(actor),
+            "policy_revision": before["policy"]["revision"]})
+        assert cancel.status_code == 200
+        replay = await group[3].post(url + "/stays", headers=headers, json=sent)
+        assert replay.status_code == 409 and "already processed" in replay.json()["detail"]
+        after = await register()
+        assert after["confirmed_stay"] == key and after["summary"] == before["summary"]
+        assert [row for row in after["stays"] if row["id"] != key] == before["stays"]
+        assert [row["status"] for row in after["stays"] if row["id"] == key] == ["cancelled"]
+        with SessionLocal() as db:
+            admin_scope(db, name)
+            events = db.execute(text("""SELECT actor_id, action, details FROM tutor_access_log
+                WHERE school_id=:sid AND details->>'id'=:key ORDER BY action"""),
+                {"sid": school, "key": key}).all()
+            assert [r.action for r in events] == ["boarding.cancel", "boarding.reserve"]
+            assert all(r.actor_id == actor for r in events)
+            assert events[1].details["reservation_ref"] == reference
+            assert not db.scalar(text("SELECT count(*) FROM boarding_nights WHERE school_id=:sid"), {"sid": school})
+        return key
+
+    async with asyncio.timeout(15):
+        keys = await asyncio.gather(*(race(i, name) for i, name in enumerate(SCHOOLS)))
+    assert len(set(keys)) == 2
+    print("PASS restored reservation races 8 writers, one shared reference, one winner per school, cancellation and audit matched")
+
+
 async def exercise(stack):
-    from routes import auth, rooms, register
+    from routes import auth, boarding, rooms, register
 
     api = FastAPI(openapi_url=None)
     api.router.routes.extend(r for r in auth.router.routes if r.path == "/auth/school/login")
     api.include_router(rooms.router)
+    api.include_router(boarding.router)
     api.include_router(register.router)
     app = FastAPI(openapi_url=None)
     app.mount("/api", api)
@@ -152,6 +236,7 @@ async def exercise(stack):
             assert [t.isoformat(timespec="minutes") for t in (row.starts, row.ends)] == [
                 sent["starts"], sent["ends"]]
     print(f"PASS mixed {8 * ROUNDS} requests in {elapsed:.1f}s, {2 * ROUNDS} races, records and audit matched")
+    await exercise_receipts(clients, ids)
 
 
 async def main():
