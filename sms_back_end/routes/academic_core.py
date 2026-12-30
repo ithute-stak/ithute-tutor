@@ -1042,8 +1042,10 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
         lines.append((card["report_note"], ""))
     if card["signature"]:
         lines.append((card["signature"], "_____________________"))
-    return document(db.get(School, context.school_id), card["report_title"], f'{year.name} / {card["term"]}',
-                    lines, f"report-{student_id}-{term_id}")
+    pdf = document(db.get(School, context.school_id), card["report_title"], f'{year.name} / {card["term"]}',
+                   lines, f"report-{student_id}-{term_id}")
+    pdf.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return pdf
 
 
 @router.delete("/timetable/{entry_id}")

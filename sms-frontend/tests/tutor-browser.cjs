@@ -361,6 +361,10 @@ async function scanScreen(page, screen) {
   }
   const result = await auditScreen(page, screen)
   const dark = await withDarkPalette(page, () => auditScreen(page, screen + "-dark"))
+  if (screen === "receipt-retry") {
+    assert.equal(await page.getByRole("main").count(),1)
+    assert.ok(![...result.issues,...dark.issues].some(rule=>rule.rule.startsWith("landmark-")))
+  }
   if (screen === "occupancy") {
     if (page.viewportSize().width >= 1024) {
       const sidebar = page.getByRole("navigation", {name: "Tutor workspace", exact: true})
@@ -1345,6 +1349,77 @@ async function wardenAccess(browser, width) {
   })
 }
 
+async function guardianDocuments(browser,width) {
+  const first=id(80), second=id(81), invoice=id(82)
+  const profile=(student_id,name)=>({
+    student_id,name,year:"2027",currency:"LSL",attendance_days:[],assignments:[],schedule:[],reports:[],
+    statement:{balance:"0",payments:[],invoices:[{number:"Synthetic copy",year:"2027",pdf_id:invoice,
+      status:"paid",due:"2027-01-04",billed:"0",paid:"0",balance:"0"}]}
+  })
+  let children=[profile(first,"First Learner"),profile(second,"Second Learner")]
+  const headers={"X-Tutor-User-Id":id(99),"Cache-Control":"private, no-store"}
+  const events=[]
+  await staff(browser,width,"parent",async (url,req)=>{
+    if(url.pathname==="/api/portal/me")return Response.json({portal:"parent",children,scheduled:[]},{headers})
+    if(url.pathname==="/api/portal/family/access"){
+      events.push("verify")
+      return Response.json({school_id:north.id,active:children.map(c=>c.student_id),scheduled:[]},{headers})
+    }
+  },async page=>{
+    const downloads=[]
+    page.on("download",d=>downloads.push(d.suggestedFilename()))
+    const statement=page.getByRole("button",{name:"Download statement (PDF)"})
+    const bill=page.getByRole("button",{name:"Invoice PDF"})
+    const choose=page.getByLabel("Choose learner")
+    const base=origin+"/api/portal/family/"
+    const valid=async (route,action,owner=id(99))=>{
+      const req=route.request()
+      assert.equal(req.method(),"GET")
+      assert.equal(req.headers()["x-school-id"],north.id)
+      assert.equal(req.headers()["x-tutor-expected-actor"],id(99))
+      events.push(action)
+      await route.fulfill({headers:{...headers,"X-Tutor-User-Id":owner},contentType:"application/pdf",body:"%PDF-1.4 synthetic"})
+    }
+    await page.goto(origin+"/dashboard?family=fees")
+    await statement.waitFor()
+    await page.route(base+first+"/statement.pdf",r=>valid(r,"wrong",id(66)),{times:1})
+    await statement.click()
+    await page.getByText("This document is unavailable. Check your access and try again.",{exact:true}).first().waitFor()
+    assert.deepEqual(events,["verify","wrong"])
+    const delayed=base+first+"/statement.pdf"
+    let release
+    const held=new Promise(resolve=>{release=resolve})
+    await page.route(delayed,async r=>{
+      const timer=setTimeout(release,7500)
+      await held
+      clearTimeout(timer)
+      await valid(r,"delayed")
+    },{times:1})
+    await Promise.all([page.waitForRequest(delayed),statement.click()])
+    const response=page.waitForResponse(delayed)
+    try {
+      await choose.selectOption(second)
+      await page.getByRole("heading",{name:"Second Learner"}).waitFor()
+    } finally {release()}
+    await (await response).finished()
+    await page.route(base+second+"/invoices/"+invoice+".pdf",r=>valid(r,"invoice"),{times:1})
+    const [saved]=await Promise.all([page.waitForEvent("download",{timeout:7000}),bill.click()])
+    assert.equal(saved.suggestedFilename(),"fee-invoice-"+invoice+".pdf")
+    await saved.delete()
+    assert.deepEqual(events,["verify","wrong","verify","delayed","verify","invoice","verify"])
+    await page.route(base+second+"/statement.pdf",async r=>{
+      children=children.slice(0,1)
+      await valid(r,"revoked")
+    },{times:1})
+    await Promise.all([page.waitForResponse(origin+"/api/portal/me",{timeout:8000}),statement.click()])
+    await page.getByRole("heading",{name:"First Learner"}).waitFor()
+    assert.deepEqual(events.slice(-3),["verify","revoked","verify"])
+    assert.deepEqual(downloads,["fee-invoice-"+invoice+".pdf"])
+    assert.equal(await choose.count(),0)
+    console.log("PASS guardian documents simulation",width,"wrong actor, late sibling and revoked downloads refused, authorized blob saved")
+  })
+}
+
 async function guardianReceipt(browser,width,recovery=false) {
   const child = id(83), term = id(84), stamp = "2027-01-12T14:05:06.123456+02:00"
   const profile = {student_id:child,name:"Sample Learner",year:"2027",admission_number:"R1",
@@ -1426,7 +1501,7 @@ async function guardianReceipt(browser,width,recovery=false) {
       ])
       assert.equal(download.suggestedFilename(),"report-"+term+".pdf")
       await download.delete()
-      assert.deepEqual(events,["verify","open","verify","download"])
+      assert.deepEqual(events,["verify","open","verify","download","verify"])
       events.length=0
     }
     await keyboardOpen(button("Confirm receipt"))
@@ -1441,7 +1516,9 @@ async function guardianReceipt(browser,width,recovery=false) {
       }
       await keyboardOpen(confirm)
       for(let i=0;i<3;i++){
-        await focused(retry)
+        await page.waitForFunction(()=>document.activeElement?.textContent==="Check receipt status" &&
+          document.activeElement.getAttribute("aria-disabled")!=="true",null,{timeout:4000})
+        assert.ok(await retry.evaluate(el=>document.activeElement===el))
         assert.deepEqual(events,expected)
         assert.equal(await button("Confirm receipt").count(),0)
         assert.equal(await page.getByText("Receipt confirmed",{exact:true}).count(),0)
@@ -1713,6 +1790,7 @@ async function main() {
       await parentRestoration(browser, width)
       await guardianReceipt(browser,width)
       await guardianReceipt(browser,width,true)
+      await guardianDocuments(browser,width)
     }
   } finally {
     await browser.close()

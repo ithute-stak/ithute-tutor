@@ -123,7 +123,7 @@ export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:stri
 }
 
 function Records({child,tab}:{child:Active,tab:string}){
-  if(tab==="fees")return <StatementView child={child}/>
+  if(tab==="fees")return <StatementView key={child.student_id} child={child}/>
   if(tab!=="classwork")return <AcademicView child={child} tab={tab} learner={child.name}/>
   return <TaskViews key={child.student_id} label="Classwork tasks" tasks={[
     { label: "Lessons", icon: "list", content: <>
@@ -200,7 +200,7 @@ function FamilyView({id,actor}:{id:string,actor:string}){
   const profile=children.find(c=>c.student_id===choice)??children[0]
   const active=family?.children.find(c=>c.student_id===profile?.student_id)
   const unread=family?.notices?.filter(n=>!n.is_read).length??0
-  return <main className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
+  return <div className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
     <Cover title="Parent portal" refresh={()=>refresh(n=>n+1)}/>
     {failed?<p role="alert">Unable to load school records. Please refresh.</p>:!family?<p role="status">Loading family records…</p>:<>
       {tab!=="notices"&&profile&&<section className={panel}>
@@ -227,7 +227,7 @@ function FamilyView({id,actor}:{id:string,actor:string}){
         {family.notices?.length?<Notices id={id} manage={false} items={family.notices} refresh={()=>refresh(n=>n+1)}/>:<p className={panel}>No school announcements yet.</p>}
       </>:active&&<section className={panel}><h2 className="mb-3 text-xl font-bold">{title}</h2><Records child={active} tab={tab}/></section>}
     </>}
-  </main>
+  </div>
 }
 
 function ParentReport({student,term,stamp,confirmed,period}:{period:string;student:string;term:string;stamp:string;confirmed:boolean}){
@@ -246,6 +246,7 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
   const [checking,checkOnly]=useState(false)
   const [attempt,resetDialog]=useState(0)
   const [message,explain]=useState("")
+  const [outcome,finishCheck]=useState(0)
   const messageId=useId()
   const retry=useRef<HTMLButtonElement>(null)
   const feedback=useRef<HTMLParagraphElement>(null)
@@ -255,7 +256,7 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
       if(!document.hidden)(checking?retry:feedback).current?.focus()
     })
     return ()=>cancelAnimationFrame(frame)
-  },[checking,busy,message])
+  },[checking,busy,message,outcome])
   useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url])
   async function act(action:"open"|"confirm"|"check",source:HTMLButtonElement){
     if(!workspace||!actor||busy||!(await verifySchoolSession(source))||!source.isConnected||document.hidden)return
@@ -269,16 +270,16 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
         const {data,headers:reply}=await api.get<Blob>(path+"/pdf",{...options,
           responseType:"blob",params:{term_id:term,inline:true,publication:stamp}})
         if(data.type!=="application/pdf"||reply["x-tutor-user-id"]!==actor)throw Error()
-        if(!source.isConnected||document.hidden)return
+        if(!source.isConnected||document.hidden||!(await verifySchoolSession(source))||
+          !source.isConnected||document.hidden)return
         setUrl(URL.createObjectURL(data))
         return
       }
-      explain("")
       if(action==="confirm"&&!checking){
         try{
           const result=await api.post(version+"/confirm",{publication:stamp},options)
           if(result.headers["x-tutor-user-id"]===actor&&result.data?.confirmed===true){
-            ack(true)
+            explain("");ack(true)
             return
           }
         }catch(e){
@@ -290,7 +291,7 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
       if(reply["x-tutor-user-id"]!==actor||data.school_id!==workspace.school.id||
         data.student!==student||data.term!==term||data.publication!==stamp||typeof data.confirmed!=="boolean")throw Error()
       checkOnly(false)
-      if(data.confirmed)ack(true)
+      if(data.confirmed){explain("");ack(true)}
       else{
         resetDialog(n=>n+1)
         explain("No receipt is recorded for this report. You can confirm it now.")
@@ -306,14 +307,19 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
         checkOnly(true)
         explain("Receipt status unavailable. Check again without resending your confirmation.")
       }
-    }finally{block(false)}
+    }finally{
+      block(false)
+      // Consecutive failures can carry identical text, even when React
+      // batches the intermediate loading state. Restore focus each time.
+      if(action!=="open")finishCheck(n=>n+1)
+    }
   }
   return <div className="space-y-3">
     <p className={muted}>The school records report opens, downloads and receipt confirmations. Any of these stops reminders for this copy.</p>
     <div className="flex flex-wrap items-center gap-2">
       <Button disabled={busy} onClick={e=>url?setUrl(""):act("open",e.currentTarget)}>{url?"Close report":"Open report"}</Button>
       {received?<span ref={receipt} role="status" tabIndex={-1} className="rounded-sm focus-visible:ring-2">Receipt confirmed</span>:
-        checking?<Button ref={retry} disabled={busy} aria-describedby={messageId}
+        checking?<Button ref={retry} aria-disabled={busy} aria-describedby={messageId}
           onClick={e=>act("check",e.currentTarget)}>Check receipt status</Button>:
         <FormDialog key={attempt} title="Confirm receipt" busy={busy}>
         <p>Confirm that you received the {period} report card. This stops reminders for this copy.</p>

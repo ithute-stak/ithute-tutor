@@ -233,7 +233,7 @@ def _require_family(db, context, student_id):
 
 @router.get("/family/{student_id}/invoices/{invoice_id}.pdf")
 def family_invoice(student_id: UUID, invoice_id: UUID, db: Session = Depends(get_db),
-                   context: SchoolContext = Depends(get_school_context)):
+                   context: SchoolContext = Depends(verified_roles("parent", "guardian"))):
     _require_family(db, context, student_id)
     sid = context.school_id
     invoice = db.query(FeeInvoice).filter_by(school_id=sid, student_id=student_id, id=invoice_id).first()
@@ -242,13 +242,15 @@ def family_invoice(student_id: UUID, invoice_id: UUID, db: Session = Depends(get
         raise HTTPException(404, "Invoice unavailable")
     person = db.get(Person, student_id)
     name = f"{person.first_name} {person.last_name}" if person else "Learner"
-    return family_invoices.render(db, db.get(School, sid), invoice, name,
-                                  db.get(Student, student_id).admission_number, access)
+    pdf = family_invoices.render(db, db.get(School, sid), invoice, name,
+                                 db.get(Student, student_id).admission_number, access)
+    pdf.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return pdf
 
 
 @router.get("/family/{student_id}/statement.pdf")
 def family_statement(student_id: UUID, db: Session = Depends(get_db),
-                     context: SchoolContext = Depends(get_school_context)):
+                     context: SchoolContext = Depends(verified_roles("parent", "guardian"))):
     sid = context.school_id
     enrollment = _require_family(db, context, student_id)
     school = db.get(School, sid)
@@ -263,7 +265,9 @@ def family_statement(student_id: UUID, db: Session = Depends(get_db),
     for payment in statement["payments"]:
         lines.append((f"Payment {payment['number']}   |   {payment['date']}", payment["amount"]))
     name = f"{person.first_name} {person.last_name}" if person else "Learner"
-    return document(school, "Fee statement", name, lines, "fee-statement")
+    pdf = document(school, "Fee statement", name, lines, "fee-statement")
+    pdf.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return pdf
 
 
 @router.get("/me")

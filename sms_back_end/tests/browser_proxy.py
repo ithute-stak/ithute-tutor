@@ -436,7 +436,22 @@ def check_other_guardian(client, trust, scope, school, child, former, term, stam
         assert login.status_code == 200
         check(client, scope, False)
         check(other, mine, False)
+        # Both cookies are valid for this learner. The prior account's
+        # identifier must still be rejected, even with the same role.
+        statements = f"/api/portal/family/{child}/statement.pdf"
+        absent = f"/api/portal/family/{child}/invoices/{uuid4()}.pdf"
+        for browser, headers in ((client, scope), (other, mine)):
+            doc = browser.get(statements, headers=headers)
+            assert doc.status_code == 200 and doc.content.startswith(b"%PDF-")
+            assert doc.headers["cache-control"] == "private, no-store"
+            assert doc.headers["x-tutor-user-id"] == headers["X-Tutor-Expected-Actor"]
+            assert browser.get(absent, headers=headers).status_code == 404
+            assert browser.get(f"/api/portal/family/{former}/statement.pdf", headers=headers).status_code == 403
         for browser, wrong in ((client, mine), (other, scope), (other, {**mine,"X-School-ID":str(south)})):
+            for target in (statements, absent):
+                rejected = browser.get(target, headers=wrong)
+                assert rejected.status_code == 403 and "x-tutor-user-id" not in rejected.headers
+                assert not rejected.content.startswith(b"%PDF-")
             denied = browser.get(base+"/receipt", params=version, headers=wrong)
             assert denied.status_code == 403 and "confirmed" not in denied.json()
             assert browser.post(base+"/confirm", json=version, headers=wrong).status_code == 403
@@ -459,6 +474,8 @@ def check_other_guardian(client, trust, scope, school, child, former, term, stam
         check(other, mine, True)
         assert other.post("/api/auth/logout").status_code == 200
         assert other.get(base+"/receipt", params=version, headers=mine).status_code == 401
+        assert other.get(statements, headers=mine).status_code == 401
+        print("PASS private family PDFs through TLS, same-learner actor mismatch, foreign school, removed link and logout refused")
         assert activity() == [saved]
     print("PASS two guardians through TLS, dropped committed response, scoped reads only, unchanged timestamp and other guardian")
 

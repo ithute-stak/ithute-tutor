@@ -68,6 +68,8 @@ async def verify():
                              ("/academic/report-cards/{student_id}/pdf", "get"),
                              ("/academic/report-cards/{student}/{term}/confirm", "post"),
                              ("/academic/report-cards/{student}/{term}/receipt", "get"),
+                             ("/portal/family/{student_id}/statement.pdf", "get"),
+                             ("/portal/family/{student_id}/invoices/{invoice_id}.pdf", "get"),
                              ("/portal/me", "get"), ("/portal/family/access", "get"),
                              ("/learner-leave/mine", "get"), ("/learner-leave/request", "post"),
                              ("/learner-leave/report", "get"), ("/learner-leave/sheet", "get"),
