@@ -1,0 +1,68 @@
+"""Room booking through the HTTP boundary, with disposable school memberships."""
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from database.session import get_db
+from routes import rooms
+from test_school_postgres import workspace
+from utils.auth.tokens import get_current_user
+
+
+def test_room_booking_http_membership_capacity_and_revision(workspace):
+    db, user, (other, school), _ = workspace
+    app = FastAPI()
+    app.include_router(rooms.router)
+    # Only the identity and test database are substituted. School membership,
+    # authorization, request validation, locks and persistence run normally.
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user
+    sid = str(school.id)
+    teacher = {"X-School-ID": str(other.id)}
+    day = "2027-01-18"
+    room = dict(school_id=sid, name="Science lab", capacity=12, revision=0)
+    with TestClient(app) as client:
+        assert client.get("/rooms").status_code == 409
+        assert client.get("/rooms", headers=teacher).status_code == 403
+        client.headers["X-School-ID"] = sid
+        created = client.put("/rooms/room", json=room)
+        assert created.status_code == 200, created.text
+        room_id = created.json()["id"]
+        booking = dict(school_id=sid, room=room_id, purpose="Revision", size="12",
+                       revision=0, day=day, starts="09:00", ends="10:00")
+
+        def save(status, **changes):
+            response = client.put("/rooms/booking", json={**booking, **changes})
+            assert response.status_code == status, response.text
+            return response.json()
+
+        def calendar():
+            response = client.get("/rooms", params={"day": day})
+            assert response.status_code == 200, response.text
+            return response.json()["bookings"]
+
+        assert client.put("/rooms/booking", headers=teacher, json=booking).status_code == 403
+        save(403, school_id=str(other.id))
+        save(422, ends="09:00")
+        save(422, ends="08:59")
+        save(422, starts="09:00:00+02:00")
+        save(422, size="13")
+        assert calendar() == []
+
+        first = save(200)["id"]
+        save(409, starts="09:59", ends="11:00")
+        second = save(200, starts="10:00", ends="11:00")["id"]
+        assert [entry["id"] for entry in calendar()] == [first, second]
+        reduction = dict(room, id=room_id, revision=1, capacity=11)
+        assert client.put("/rooms/room", json=reduction).status_code == 409
+
+        save(409, id=first, revision=1, ends="10:01")
+        save(200, id=first, revision=1, purpose="Lab practical")
+        save(409, id=first, revision=1, purpose="Outdated tab")
+        cancel = dict(school_id=sid, id=first, revision=1)
+        assert client.post("/rooms/cancel", json=cancel).status_code == 409
+        rows = calendar()
+        assert [(row["purpose"], row["revision"]) for row in rows] == [
+            ("Lab practical", 2), ("Revision", 1)
+        ]
+        assert client.post("/rooms/cancel", json=dict(cancel, revision=2)).status_code == 200
+        assert [entry["id"] for entry in calendar()] == [second]

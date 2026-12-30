@@ -44,7 +44,8 @@ async function fixture(browser, width, api, exercise) {
       if (data === undefined && request.method() !== "GET") {
         throw Error("Unexpected API write " + url.pathname)
       }
-      await route.fulfill({json: data ?? []})
+      if (data instanceof Response) await route.fulfill({status: data.status, json: await data.json()})
+      else await route.fulfill({json: data ?? []})
     } catch (error) {
       errors.push(error.message)
       await route.abort()
@@ -312,9 +313,9 @@ async function occupancy(browser, width) {
     const report = page.locator("details").filter({hasText: "Occupancy by room"})
     await report.locator("summary").click()
     await report.getByText("1 of 5 beds occupied · 20.00%").waitFor()
-    await report.getByLabel("Campus", {exact: true}).selectOption({label: "No campus assigned"})
+    await report.getByRole("combobox", {name: /^Campus/}).selectOption({label: "No campus assigned"})
     await report.getByText("1 of 4 beds occupied · 25.00%").waitFor()
-    await report.getByLabel("Hostel", {exact: true}).selectOption({label: "West"})
+    await report.getByRole("combobox", {name: /^Hostel/}).selectOption({label: "West"})
     await report.getByText("1 of 3 beds occupied · 33.33%").waitFor()
     assert.equal(await report.locator("article").count(), 1)
     const [file] = await Promise.all([
@@ -331,6 +332,54 @@ async function occupancy(browser, width) {
   })
 }
 
+async function booking(browser, width) {
+  const day = "2027-01-18"
+  const room = {id: id(60), name: "Science lab", capacity: 12, facilities: [], revision: 1}
+  const bookings = []
+  const conflict = "Weekly period already uses this room, teacher or class."
+  const attempts = []
+  await staff(browser, width, "school_admin", async (url, request) => {
+    if (!url.pathname.startsWith("/api/rooms")) return
+    assert.equal(request.headers()["x-school-id"], north.id)
+    if (url.pathname === "/api/rooms") {
+      assert.equal(request.method(), "GET")
+      if (bookings.length) assert.equal(url.searchParams.get("day"), day)
+      return {day, rooms: [room], bookings, interviews: [], assessments: [], changes: [],
+        rules: {closed_days: []}, holiday: null, unconfirmed: [],
+        lessons: [{period: id(61), assignment: id(62), room: room.name, starts: "08:00:00", ends: "09:00:00"}]}
+    }
+    assert.equal(url.pathname, "/api/rooms/booking")
+    assert.equal(request.method(), "PUT")
+    const body = request.postDataJSON()
+    assert.deepEqual(body, {school_id: north.id, room: room.id, size: "12", assignment: null,
+      purpose: "Lab practical", day, starts: attempts.length ? "09:00" : "08:59", ends: "10:00", revision: 0})
+    attempts.push(body.starts)
+    if (body.starts === "08:59") return Response.json({detail: conflict}, {status: 409})
+    bookings.push({...body, id: id(63), name: room.name, size: 12, revision: 1})
+    return {id: id(63)}
+  }, async page => {
+    const button = name => page.getByRole("button", {name, exact: true})
+    await page.goto(origin + "/dashboard/timetable")
+    await button("Rooms and bookings").click()
+    await page.getByText("Weekly period", {exact: true}).waitFor()
+    await button("Book room").click()
+    const dialog = page.getByRole("dialog")
+    await dialog.locator('select[name="room"]').selectOption(room.id)
+    await dialog.getByLabel("Purpose").fill("Lab practical")
+    await dialog.getByLabel("People attending").fill("12")
+    await dialog.getByLabel("Start time").fill("08:59")
+    await dialog.getByLabel("End time").fill("10:00")
+    await button("Save booking").click()
+    await dialog.getByText(conflict).waitFor()
+    await dialog.getByLabel("Start time").fill("09:00")
+    await button("Save booking").click()
+    await page.getByText("Lab practical · 12 attending").waitFor()
+    assert.deepEqual(attempts, ["08:59", "09:00"])
+    assert.equal(await button("Reschedule").count(), 1)
+    console.log("PASS room booking", width, "weekly conflict feedback, retry, adjacent booking and reload")
+  })
+}
+
 async function main() {
   const browser = await chromium.launch({channel: "chrome", headless: true})
   try {
@@ -339,6 +388,7 @@ async function main() {
       await attendance(browser, width)
       await review(browser, width)
       await occupancy(browser, width)
+      await booking(browser, width)
     }
   } finally {
     await browser.close()
