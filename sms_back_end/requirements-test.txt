@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8,<10
+# Starlette TestClient uses HTTPX2. Tutor runtime clients still use HTTPX.
+httpx2>=2,<3
