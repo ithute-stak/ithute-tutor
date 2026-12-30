@@ -8,7 +8,7 @@ import {SharedRecord} from "./school-records"
 
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
-import {useEffect,useLayoutEffect,useState} from "react"
+import {useEffect,useLayoutEffect,useRef,useState} from "react"
 import {useAppSelector} from "@/store/hooks"
 
 import {Widgets} from "./portal-experience"
@@ -97,9 +97,9 @@ export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:stri
           <span>{s.subject}</span><b>{s.percentage==null?"Incomplete":s.percentage+"%"} {s.grade}</b>
         </div>)}
         {t.available===false?<p className={muted}>Report awaiting publication</p>:<SchoolDownload
-        url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id}
+        url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id} publication={t.publication}
         label={(t.publication?"Download ":"")+t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>}
-        {t.publication&&<ParentReport period={[learner,t.name,t.start.slice(0,4)].filter(Boolean).join(" · ")} key={child.student_id+t.publication} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
+        {t.publication&&<ParentReport period={[learner,t.name,t.start.slice(0,4)].filter(Boolean).join(" · ")} key={child.student_id+t.id+t.publication+String(!!t.confirmed)} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
       </section>)}
     </> },
     { label: "Assessment results", icon: "review", content: <>
@@ -230,36 +230,46 @@ function FamilyView({id,actor}:{id:string,actor:string}){
 }
 
 function ParentReport({student,term,stamp,confirmed,period}:{period:string;student:string;term:string;stamp:string;confirmed:boolean}){
-  const {workspace}=useSchoolWorkspace()
+  const {workspace,verifySchoolSession}=useSchoolWorkspace()
+  const actor=useAppSelector(state=>state.auth.user?.id)
   const [url,setUrl]=useState("")
   const [received,ack]=useState(confirmed)
+  const receipt=useRef<HTMLSpanElement>(null)
+  useEffect(()=>{
+    if(!received||confirmed)return
+    const frame=requestAnimationFrame(()=>{if(!document.hidden)receipt.current?.focus()})
+    return ()=>cancelAnimationFrame(frame)
+  },[received,confirmed])
   const [busy,block]=useState(false)
   const [error,notify]=useState("")
   useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url])
-  async function act(open:boolean){
-    if(!workspace)return
-    const headers={"X-School-ID":workspace.school.id}
+  async function act(open:boolean,source:HTMLButtonElement){
+    if(!workspace||!actor||busy||!(await verifySchoolSession(source))||!source.isConnected||document.hidden)return
+    const headers={"X-School-ID":workspace.school.id,"X-Tutor-Expected-Actor":actor}
     const path="/api/academic/report-cards/"+student
     block(true);notify("")
     try{
       if(open){
-        const {data}=await api.get<Blob>(path+"/pdf",{headers,responseType:"blob",params:{term_id:term,inline:true}})
-        if(data.type!=="application/pdf")throw Error()
+        const {data,headers:reply}=await api.get<Blob>(path+"/pdf",{headers,skipAuthRefresh:true,
+          responseType:"blob",params:{term_id:term,inline:true,publication:stamp}})
+        if(data.type!=="application/pdf"||reply["x-tutor-user-id"]!==actor)throw Error()
+        if(!source.isConnected||document.hidden)return
         setUrl(URL.createObjectURL(data))
       }else{
-        await api.post(path+"/"+term+"/confirm",{publication:stamp},{headers})
+        const result=await api.post(path+"/"+term+"/confirm",{publication:stamp},{headers,skipAuthRefresh:true})
+        if(result.data?.confirmed!==true)throw Error()
         ack(true)
       }
-    }catch{notify("Refresh the report list and try again.")}
+    }catch{notify(open?"Report unavailable. Refresh the report list.":"Receipt unconfirmed. Refresh the report list to check its status.")}
     finally{block(false)}
   }
   return <div className="space-y-3">
     <p className={muted}>The school records report opens, downloads and receipt confirmations. Any of these stops reminders for this copy.</p>
     <div className="flex flex-wrap items-center gap-2">
-      <Button disabled={busy} onClick={()=>url?setUrl(""):act(true)}>{url?"Close report":"Open report"}</Button>
-      {received?<span role="status">Receipt confirmed</span>:<FormDialog title="Confirm receipt" feedback={error}>
+      <Button disabled={busy} onClick={e=>url?setUrl(""):act(true,e.currentTarget)}>{url?"Close report":"Open report"}</Button>
+      {received?<span ref={receipt} role="status" tabIndex={-1} className="rounded-sm focus-visible:ring-2">Receipt confirmed</span>:<FormDialog title="Confirm receipt" feedback={error}>
         <p>Confirm that you received the {period} report card. This stops reminders for this copy.</p>
-        <Button disabled={busy} onClick={()=>act(false)}>Confirm receipt</Button>
+        <Button disabled={busy} onClick={e=>act(false,e.currentTarget)}>Confirm receipt</Button>
       </FormDialog>}
     </div>
     {error&&<p role="alert">{error}</p>}

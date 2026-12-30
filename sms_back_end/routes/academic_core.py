@@ -1,6 +1,6 @@
 from utils.registration import includes, excluded_placements
 from collections import defaultdict
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -996,15 +996,25 @@ def mark_sheet(assessment_id: UUID, db: Session = Depends(get_db),
 
 @router.get("/report-cards/{student_id}/pdf")
 def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
-               context: SchoolContext = Depends(get_school_context), school_id: UUID | None = None, inline: bool = False):
+               context: SchoolContext = Depends(get_school_context), school_id: UUID | None = None, inline: bool = False,
+               expected: Annotated[UUID | None, Header(alias="X-Tutor-Expected-Actor")] = None,
+               publication: datetime | None = None):
     from utils.school_pdf import document
     from database.multi_tenant_school_management.models import Person
     if school_id is not None and school_id != context.school_id:
         raise HTTPException(409, "School changed. Reopen the selected school.")
+    if expected is not None and expected != context.user_id:
+        raise HTTPException(403, "Account changed. Reload the workspace.")
+    from routes.report_review import download, lock_school
+    if context.role in ("parent", "guardian"):
+        # A tracked open or download can stop reminders. Recheck access
+        # after waiting for any concurrent unlink or publication.
+        lock_school(db, context.school_id)
+        check_membership_after_lock(db, context)
     card = report_card(student_id, term_id, db, context)
-    from routes.report_review import download
-    published = download(db, context, student_id, term_id, inline)
+    published = download(db, context, student_id, term_id, inline, publication)
     if published is not None:
+        published.headers["X-Tutor-User-Id"] = str(context.user_id)
         return published
     person = db.get(Person, student_id)
     name = f"{person.first_name} {person.last_name}" if person else card["student"]

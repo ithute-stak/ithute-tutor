@@ -248,12 +248,83 @@ def check_restored_family(client):
                 starts="2025-02-04", ends="2025-02-04")
     denied = client.post("/api/learner-leave/request", headers=scope, json=body)
     assert denied.status_code == 403 and denied.json()["detail"] == "Select a linked learner."
+    check_report_receipt(client, scope, school, admin, parent, retained, removed, south)
     assert client.post("/api/auth/logout").status_code == 200
     for path in (access, portal, mine+str(retained)):
         expired = client.get(path, headers=scope)
         assert expired.status_code == 401 and "x-tutor-user-id" not in expired.headers
     assert snapshot() == original
     print("PASS restored family through TLS, stale actor and foreign scope refused, unlink retained, no duplicate leave or audit")
+
+
+def check_report_receipt(client, scope, school, admin, parent, child, former, south):
+    """Use an inert PDF fixture only on the disposable restored copy. No mail or worker."""
+    from datetime import timedelta
+    from hashlib import sha256
+    from sqlalchemy import text
+    from browser_rooms import admin_scope
+    from database.session import SessionLocal
+    from database.multi_tenant_school_management.models.academic_core import AcademicTerm
+    from routes import report_review as review
+    from utils.school_context import SchoolContext
+
+    ctx = SchoolContext(school_id=school, role="school_admin", user_id=admin)
+    with SessionLocal() as db:
+        assert admin_scope(db, "north") == (admin, school)
+        term = db.query(AcademicTerm).filter_by(school_id=school, name="First").one().id
+        previous = review.get_style(db, ctx)
+        assert not previous.reviewed and not previous.automatic
+        saved = review.save_style(previous.model_copy(update={"reviewed":True}), db, ctx)
+    data = b"%PDF-1.4\n% Synthetic report receipt only\n%%EOF"
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        review.lock_school(db, school)
+        assert not review.get_style(db, ctx).automatic
+        stamp = review.save_pdf(db, ctx, child, term, data, sha256(data).hexdigest())
+        db.commit()
+
+    def activity():
+        with SessionLocal() as db:
+            admin_scope(db, "north")
+            return db.execute(text("""SELECT student_id, published_at, opened_at, downloaded_at, confirmed_at
+                FROM tutor_report_activity WHERE guardian_id=:parent AND school_id=:school"""),
+                dict(parent=parent, school=school)).all()
+
+    def probe(expected, headers=scope, publication=stamp, student=child):
+        path = f"/api/academic/report-cards/{student}"
+        version = dict(publication=publication.isoformat())
+        for inline in (True, False):
+            response = client.get(path+"/pdf", headers=headers, params=dict(**version,term_id=str(term),inline=inline))
+            assert response.status_code == expected, ("report read", response.status_code, expected)
+            if expected == 200:
+                assert response.content == data and response.headers["x-tutor-user-id"] == str(parent)
+                assert response.headers["cache-control"] == "private, no-store"
+                assert response.headers["content-disposition"].startswith("inline" if inline else "attachment")
+            else:
+                assert data not in response.content
+        receipt = client.post(f"{path}/{term}/confirm", headers=headers, json=version)
+        assert receipt.status_code == expected, ("report receipt", receipt.status_code, expected)
+        if expected == 200:
+            assert receipt.json() == {"confirmed":True}
+
+    assert not activity()
+    probe(403, headers={**scope,"X-Tutor-Expected-Actor":str(admin)})
+    probe(403, headers={**scope,"X-School-ID":str(south)})
+    probe(403, student=former)
+    probe(409, publication=stamp-timedelta(seconds=1))
+    assert not activity()
+    probe(200)
+    [first] = activity()
+    assert first.student_id == child and first.published_at == stamp
+    assert first.opened_at and first.downloaded_at and first.confirmed_at
+    probe(200)
+    assert activity() == [first]
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        review.save_style(previous.model_copy(update={"revision":saved.revision}), db, ctx)
+    probe(409)
+    assert activity() == [first]
+    print("PASS report through TLS, stale account, school, link, publication and disabled review refused, one receipt")
 
 
 def check_shared_session(client, trust):

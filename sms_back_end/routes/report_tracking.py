@@ -12,7 +12,8 @@ from routes import report_review as rr
 from routes.workspace_access import record
 from utils.report_activity import mark
 from utils.report_mail import digest, recipients
-from utils.school_context import SchoolContext, require_school_roles
+from routes.service.school_actions import check_membership_after_lock, verified_roles
+from utils.school_context import SchoolContext
 
 router = APIRouter(prefix="/academic",tags=["Report review"])
 
@@ -23,10 +24,13 @@ class Receipt(rr.Fields):
 
 @router.post("/report-cards/{student}/{term}/confirm")
 def confirm(student: UUID,term: UUID,payload: Receipt,db: Session = Depends(get_db),
-            context: SchoolContext = Depends(require_school_roles("parent","guardian"))):
+            context: SchoolContext = Depends(verified_roles("parent","guardian"))):
     sid = context.school_id
     if context.role not in ("guardian","parent") or context.is_platform_admin:
         raise HTTPException(403,"Only linked guardians can confirm receipt.")
+    # Publication, guardian unlink and membership changes take the same school lock.
+    rr.lock_school(db, sid)
+    check_membership_after_lock(db, context)
     rr.ac.report_card(student,term,db,context)
     stamp = db.scalar(text(f"""SELECT published_at FROM tutor_report_review
         WHERE {rr.WHERE} AND published IS NOT NULL"""),rr.keys(sid,student,term))

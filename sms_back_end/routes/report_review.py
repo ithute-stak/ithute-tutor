@@ -277,8 +277,10 @@ def save_pdf(db, context, student, term, pdf, token):
     return stamp
 
 
-def download(db, ctx, student, term, inline=False):
+def download(db, ctx, student, term, inline=False, publication=None):
     if not enabled(db, ctx.school_id):
+        if publication is not None:
+            raise HTTPException(409, "Report settings changed. Refresh the report list.")
         return None
     if not ctx.is_platform_admin and ctx.role not in (*ac.ACADEMIC_MANAGERS, "student", "prefect", "parent", "guardian"):
         raise HTTPException(403, "Published reports are restricted to families and academic managers.")
@@ -286,6 +288,8 @@ def download(db, ctx, student, term, inline=False):
     pdf = row.published if row else None
     if not pdf:
         raise HTTPException(404, "Report awaiting publication")
+    if publication is not None and row.published_at != publication:
+        raise HTTPException(409, "Report changed. Refresh the report list.")
     if ctx.role in ("parent","guardian") and not ctx.is_platform_admin:
         from utils.report_activity import mark
         mark(db,ctx,student,term,row.published_at,"open" if inline else "download")

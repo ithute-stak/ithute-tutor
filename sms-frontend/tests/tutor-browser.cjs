@@ -1345,6 +1345,89 @@ async function wardenAccess(browser, width) {
   })
 }
 
+async function guardianReceipt(browser,width) {
+  const child = id(83), term = id(84), stamp = "2027-01-12T14:05:06.123456+02:00"
+  const profile = {student_id:child,name:"Sample Learner",year:"2027",admission_number:"R1",
+    grade:"Grade-6",classroom:"A",start:"2027-01-01",attendance:{},attendance_days:[],
+    statement:{balance:"0"},assignments:[],schedule:[],results:[],currency:"LSL",
+    reports:[{id:term,name:"First",start:"2027-01-01",average:null,subjects:[],publication:stamp}]}
+  const base = "/api/academic/report-cards/"+child
+  const headers = {"X-Tutor-User-Id":id(99),"Cache-Control":"private, no-store"}
+  const events = []
+  let linked = true
+  function scoped(req) {
+    assert.equal(req.headers()["x-school-id"],north.id)
+    assert.equal(req.headers()["x-tutor-expected-actor"],id(99))
+  }
+  await staff(browser,width,"parent",async (url,req)=>{
+    if(url.pathname==="/api/portal/me"){
+      scoped(req)
+      return Response.json({portal:"parent",children:linked?[profile]:[],scheduled:[]},{headers})
+    }
+    if(url.pathname==="/api/portal/family/access"){
+      scoped(req)
+      events.push("verify")
+      return Response.json({school_id:north.id,active:linked?[child]:[],scheduled:[]},{headers})
+    }
+    if(url.pathname===base+"/"+term+"/confirm"){
+      scoped(req)
+      assert.equal(req.method(),"POST")
+      assert.deepEqual(req.postDataJSON(),{publication:stamp})
+      events.push("confirm")
+      return {confirmed:true}
+    }
+  },async page=>{
+    await page.goto(origin+"/dashboard?family=results")
+    const button = name=>page.getByRole("button",{name,exact:true})
+    const dialog = page.getByRole("dialog",{name:"Confirm receipt"})
+    if(width===390) {
+      // Check inline and attachment parameters using an inert failed read,
+      // then an isolated blob. Never render or open an external document.
+      await page.route(origin+base+"/pdf?*",async route=>{
+        const req=route.request()
+        const query=new URL(req.url()).searchParams
+        scoped(req)
+        assert.equal(req.method(),"GET")
+        assert.equal(query.get("publication"),stamp)
+        assert.equal(query.get("term_id"),term)
+        if(query.get("inline")==="true"){
+          events.push("open")
+          return route.fulfill({status:409,json:{detail:"Replaced"}})
+        }
+        events.push("download")
+        return route.fulfill({headers,contentType:"application/pdf",body:"%PDF-1.4 synthetic"})
+      })
+      await button("Open report").click()
+      await page.getByRole("alert").filter({hasText:"Report unavailable."}).waitFor()
+      assert.equal(await page.locator("iframe").count(),0)
+      const [download] = await Promise.all([
+        page.waitForEvent("download",{timeout:7500}),button("Download First · 2027 report").click()
+      ])
+      assert.equal(download.suggestedFilename(),"report-"+term+".pdf")
+      await download.delete()
+      assert.deepEqual(events,["verify","open","verify","download"])
+      events.length=0
+    }
+    await keyboardOpen(button("Confirm receipt"))
+    const confirm=dialog.getByRole("button",{name:"Confirm receipt",exact:true})
+    await confirm.waitFor()
+    if(width===1280) {
+      linked=false
+      await keyboardOpen(confirm)
+      await page.getByText(/^No learners linked to this school account/).waitFor()
+      assert.equal(await dialog.count(),0)
+      assert.deepEqual(events,["verify"])
+    } else {
+      await keyboardOpen(confirm)
+      const done=page.getByText("Receipt confirmed",{exact:true})
+      await done.waitFor()
+      await page.waitForFunction(el=>document.activeElement===el,await done.elementHandle(),{timeout:3500})
+      assert.deepEqual(events,["verify","confirm"])
+    }
+    console.log("PASS guardian report simulation",width,linked?"versioned PDF reads and focused receipt":"revoked before confirmation")
+  })
+}
+
 // Mocked guardian responses in a real Next build. A reserved place
 // can be lost without a change to the selected learner or school role.
 async function parentRestoration(browser, width) {
@@ -1577,6 +1660,7 @@ async function main() {
       await visibleBookingSwitch(browser, width)
       await teacherCorrection(browser, width)
       await parentRestoration(browser, width)
+      await guardianReceipt(browser,width)
     }
   } finally {
     await browser.close()
