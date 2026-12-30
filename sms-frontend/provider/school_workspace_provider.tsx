@@ -100,7 +100,8 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
   )
 
   return <SchoolWorkspaceContext.Provider value={value}>
-    {workspace && <SchoolSessionGuard workspace={workspace}/>}
+    {workspace && <SchoolSessionGuard workspace={workspace} memberships={memberships}
+      onMemberships={setMemberships}/>}
     {children}
   </SchoolWorkspaceContext.Provider>
 }

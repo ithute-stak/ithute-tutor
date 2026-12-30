@@ -444,6 +444,69 @@ async function staff(browser, width, role, api, exercise, switchable = false) {
   }, exercise)
 }
 
+// Keep South active while North is revoked. Finish a stale list read
+// after a newer restoration has already removed the school switcher.
+async function inactiveMembershipLoss(page, width) {
+  const switcher = page.getByRole("button", {name: "Switch school workspace"})
+  await switcher.waitFor()
+  const heading = page.getByRole("heading", {name: "South Fixture · Class register"})
+  const original = await heading.elementHandle()
+  const path = origin + "/api/schools/mine"
+  let reads = 0
+  await page.route(path, route => {
+    reads++
+    if (reads === 1) return route.fallback()
+    if (reads === 2 || reads === 3) return route.fulfill({status: 503, json: {detail: "Offline"}})
+    return route.fulfill({headers: {"X-Tutor-User-Id": id(99)}, json: [
+      {id: id(11), school_id: south.id, school: south, role: "registrar", is_default: false}
+    ]})
+  })
+  await page.evaluate(url => {
+    // Delay only consumption of an already delivered, synthetic response.
+    const originalFetch = window.fetch
+    window.fetch = async (...args) => {
+      const response = await originalFetch(...args)
+      if (response.url === url) {
+        window.fetch = originalFetch
+        const data = await response.json()
+        response.json = () => new Promise(resolve => {
+          window.finishOldRead = () => resolve(data)
+        })
+      }
+      return response
+    }
+  }, path)
+  const restore = () => page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}))
+    window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}))
+  })
+  await restore()
+  await page.waitForFunction(() => typeof window.finishOldRead === "function", null, {timeout: 5000})
+  assert.equal(await heading.isVisible(), false)
+  await restore()
+  const cover = page.getByRole("dialog", {name: "School session"})
+  const retry = cover.getByRole("button", {name: "Try again"})
+  for (const status of [503, 200]) {
+    await retry.waitFor()
+    assert.equal(await switcher.isVisible(), false)
+    await page.waitForFunction(el => document.activeElement === el, await retry.elementHandle(), {timeout: 3000})
+    const [answer] = await Promise.all([page.waitForResponse(r => r.url() === path), page.keyboard.press("Enter")])
+    assert.equal(answer.status(), status)
+  }
+  await cover.waitFor({state: "hidden"})
+  await heading.waitFor()
+  assert.equal(await switcher.count(), 0)
+  await page.evaluate(async () => {
+    window.finishOldRead()
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  assert.equal(reads, 4)
+  assert.ok(await original.evaluate(el => el.isConnected))
+  assert.equal(await switcher.count(), 0)
+  assert.ok(await heading.isVisible())
+  console.log("PASS inactive school revoked", width, "two failed checks, keyboard retry, late list ignored, active view retained")
+}
+
 async function attendance(browser, width, backgroundSwitch = false) {
   const reports = []
   const rosters = []
@@ -532,6 +595,7 @@ async function attendance(browser, width, backgroundSwitch = false) {
     assert.equal(await page.getByText(/North pupil/).count(), 0)
     assert.ok(rosters.includes(north.id) && rosters.includes(south.id))
     assert.deepEqual(reports, [north.id])
+    if (backgroundSwitch && !readerMode) await inactiveMembershipLoss(page, width)
     console.log("PASS attendance", width, backgroundSwitch ? "open report cleared on restored tab after school switch" : "absence filter, school headers and registrar switch")
   }, true)
 }

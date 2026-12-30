@@ -257,6 +257,8 @@ def check_shared_session(client, trust):
     check_denied_workspace(client, 409)
     memberships = client.get("/api/schools/mine")
     assert memberships.status_code == 200
+    assert memberships.headers["cache-control"] == "private, no-store"
+    assert memberships.headers["x-tutor-user-id"] == str(uid)
     assert {(m["school_id"], m["role"]) for m in memberships.json()} == {
         (str(north), "principal"), (str(south), "registrar")}
     select(south, "registrar")
@@ -290,7 +292,11 @@ def check_shared_session(client, trust):
     assert client.get(calendar, headers=stale).status_code == 403
     assert client.put("/api/rooms/booking", json=edit, headers=stale).status_code == 403
     assert booking_state() == before
-    assert [m["school_id"] for m in client.get("/api/schools/mine").json()] == [str(south)]
+    remaining = client.get("/api/schools/mine")
+    assert remaining.status_code == 200
+    assert remaining.headers["cache-control"] == "private, no-store"
+    assert remaining.headers["x-tutor-user-id"] == str(uid)
+    assert [m["school_id"] for m in remaining.json()] == [str(south)]
     with SessionLocal() as db:
         admin_scope(db, "north")
         assert db.scalar(text("SELECT count(*) FROM room_bookings")) == 5
@@ -316,6 +322,9 @@ def check_shared_session(client, trust):
     assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 401
     assert client.put("/api/rooms/booking", json=edit, headers=stale).status_code == 401
     assert booking_state() == before
+    denied = client.get("/api/schools/mine")
+    assert denied.status_code == 401 and "x-tutor-user-id" not in denied.headers
+    print("PASS private membership responses before revocation, after removal and at expiry")
     print("PASS stale reschedules after revocation, switch and expiry left ten bookings and ten audit events intact")
     print("PASS workspace identity through TLS for both school roles, absent on 401/403/409")
     print("PASS two-school proxy selection, role isolation, scoped revocation, denied stale save, audit and expiry")

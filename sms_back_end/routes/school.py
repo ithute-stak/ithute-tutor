@@ -55,9 +55,13 @@ def create_school(
 
 @router.get("/mine", response_model=list[SchoolMembershipResponse])
 def my_school_workspaces(
+    response: Response,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    # Never reuse another session's school choices or a revoked membership.
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Tutor-User-Id"] = str(user.id)
     if _role_value(user) == "super_admin":
         return [
             SchoolMembershipResponse(

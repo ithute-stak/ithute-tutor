@@ -1,10 +1,10 @@
 "use client"
 
 import { useLayoutEffect, useRef, useState } from "react"
-import { createPortal } from "react-dom"
+import { createPortal, flushSync } from "react-dom"
 import { AUTH_ENDPOINTS } from "@/api/auth/endpoint"
 import { useAppSelector } from "@/store/hooks"
-import type { SchoolWorkspace } from "@/types/school-workspace"
+import type { SchoolMembership, SchoolWorkspace } from "@/types/school-workspace"
 import styles from "./session_guard.module.css"
 
 function permissions(workspace: SchoolWorkspace) {
@@ -13,7 +13,13 @@ function permissions(workspace: SchoolWorkspace) {
 }
 
 // Mounted only after the client has established a school workspace.
-export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }) {
+export function SchoolSessionGuard({ workspace, memberships, onMemberships }: {
+  workspace: SchoolWorkspace
+  memberships: SchoolMembership[]
+  onMemberships: (memberships: SchoolMembership[]) => void
+}) {
+  const choices = useRef(memberships)
+  useLayoutEffect(() => { choices.current = memberships }, [memberships])
   const userId = useAppSelector(state => state.auth.user?.id)
   const scope = permissions(workspace)
   const dialog = useRef<HTMLDialogElement>(null)
@@ -103,6 +109,26 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
         const verified = actor === null ? await sameAccount() : actor === userId
         if (active !== attempt || document.hidden) return
         if (!verified) return resetWorkspace()
+
+        // A different membership may have been revoked while the current
+        // school and its capabilities stayed unchanged. Preserve this draft.
+        if (choices.current.length > 1) {
+          const list = await fetch("/api/schools/mine", options)
+          if (active !== attempt || document.hidden) return
+          if (list.status === 401 || list.status === 403) return resetWorkspace()
+          if (!list.ok) throw new Error()
+          const available: SchoolMembership[] = await list.json()
+          if (active !== attempt || document.hidden) return
+          const owner = list.headers.get("X-Tutor-User-Id")
+          const matchesOwner = owner === null ? await sameAccount() : owner === userId
+          if (active !== attempt || document.hidden) return
+          if (!matchesOwner || !available.some(item =>
+            item.school_id === current.school.id && item.role === current.role)) return resetWorkspace()
+          if (JSON.stringify(available) !== JSON.stringify(choices.current)) {
+            // Replace the choices before removing the session cover.
+            flushSync(() => onMemberships(available))
+          }
+        }
         if (!background) reveal(true)
       } catch {
         // A transient error keeps the draft mounted and concealed, without logging out.
@@ -141,7 +167,7 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
       active = undefined
       reveal()
     }
-  }, [scope, userId])
+  }, [scope, userId, onMemberships])
 
   return createPortal(
     <dialog ref={dialog} className={styles.cover} aria-label="School session" aria-live="polite"
