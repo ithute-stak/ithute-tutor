@@ -962,6 +962,54 @@ async function booking(browser, width) {
   })
 }
 
+// Interrupt a focused school menu with a workspace change in a peer tab.
+async function openSchoolMenu(browser, width) {
+  await staff(browser, width, "school_admin", async (url, request, active) => {
+    if (url.pathname === "/api/workspace/register") {
+      assert.equal(request.headers()["x-school-id"], active.school_id)
+      return {year: year.id, rooms: [], teachers: [], subjects: [], lessons: false}
+    }
+  }, async page => {
+    const switcher = page.getByRole("button", {name: "Switch school workspace"})
+    const activations = []
+    page.on("request", request => {
+      if (request.url().endsWith("/activate")) activations.push(request.method())
+    })
+    await page.goto(origin + "/dashboard/students/attendance")
+    await page.getByRole("heading", {name: "North Fixture · Class register"}).waitFor()
+    await keyboardOpen(switcher)
+    const target = page.getByRole("menuitem", {name: /South Fixture/})
+    await target.focus()
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
+    assert.equal(await target.isVisible(), false)
+    const peer = await page.context().newPage()
+    try {
+      peer.setDefaultTimeout(8000)
+      await peer.goto(origin + "/api/auth/me")
+      const code = await peer.evaluate(async value => (await fetch("/api/schools/" + value + "/activate",
+        {method: "POST"})).status, south.id)
+      assert.equal(code, 200)
+    } finally {
+      await peer.close()
+    }
+    await page.route(origin + "/api/auth/me", route => route.abort("internetdisconnected"), {times: 1})
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true})))
+    const retry = page.getByRole("dialog", {name:"School session"}).getByRole("button", {name:"Try again"})
+    await retry.waitFor({timeout: 5000})
+    await page.waitForFunction(el => document.activeElement === el, await retry.elementHandle(), {timeout: 3000})
+    assert.equal(await target.isVisible(), false)
+    await page.keyboard.press("Enter")
+    await page.getByRole("heading", {name: "South Fixture · Class register"}).waitFor()
+    assert.equal(await page.getByRole("menu").count(), 0)
+    assert.deepEqual(activations, [])
+    await keyboardOpen(switcher)
+    await page.getByRole("menuitem", {name: /North Fixture/}).waitFor()
+    await page.keyboard.press("Escape")
+    await page.waitForFunction(el => document.activeElement === el, await switcher.elementHandle(), {timeout: 3000})
+    console.log("PASS open school menu", width, "peer switch, offline retry, no stale activation, focus restored")
+  }, true)
+}
+
 async function main() {
   if (readerMode) {
     const browser = await chromium.launch({channel: "chrome", headless: false, slowMo: 90,
@@ -980,6 +1028,7 @@ async function main() {
     const engine = await webkit.launch({headless: true})
     try {
       await attendance(engine, 390, true)
+      await openSchoolMenu(engine, 390)
       console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
     } finally {
       await engine.close()
@@ -992,6 +1041,7 @@ async function main() {
       await application(browser, width)
       await attendance(browser, width)
       await attendance(browser, width, true)
+      await openSchoolMenu(browser, width)
       await review(browser, width)
       await occupancy(browser, width)
       await booking(browser, width)

@@ -182,6 +182,22 @@ def check_records():
                 {"uid": actor}).one()
             assert (session.revoked, session.expired) == ((False, True) if name == "north" else (True, None))
             print("PASS session audit", name, "expired" if name == "north" else "revoked")
+            appearance = db.execute(text("""
+                SELECT actor_id, details FROM tutor_access_log
+                WHERE school_id=:sid AND action='dashboard.theme' ORDER BY created_at, id
+            """), {"sid": sid}).all()
+            chosen = "dark" if name == "north" else "light"
+            assert [tuple(row) for row in appearance] == [
+                (actor, {"theme": chosen}), (actor, {"theme": None}), (actor, {"theme": chosen})
+            ]
+            settings = db.execute(text("""
+                SELECT actor_id, details->>'revision', details->>'personal_theme' FROM tutor_access_log
+                WHERE school_id=:sid AND action='dashboard.settings' ORDER BY created_at, id
+            """), {"sid": sid}).all()
+            assert [tuple(row) for row in settings] == [
+                (actor, "1", "true"), (actor, "2", "false"), (actor, "3", "true")
+            ]
+            print("PASS appearance audit", name, "three preferences, three policy versions, no denied writes")
             access = db.execute(text("""
                 SELECT actor_id, subject_id, details->>'expected_role', details->>'role'
                 FROM tutor_access_log WHERE school_id=:sid AND action='staff.access'
@@ -322,7 +338,7 @@ def main():
         raise RuntimeError("Unexpected browser fixture command")
 
     from database.multi_tenant_school_management.schemas.school import SchoolCreate
-    from routes import academic_core, admissions, applicant, auth, boarding, learner_leave, portal, register, rooms, school, school_intake
+    from routes import academic_core, admissions, applicant, auth, boarding, dashboards, learner_leave, portal, register, rooms, school, school_intake
     from scripts.provision_local_school import provision
     from utils.auth.local_school import activate
 
@@ -354,6 +370,10 @@ def main():
                              if route.path == "/academic/assignments" and "GET" in route.methods)
     api.router.routes.extend(route for route in portal.router.routes
                              if route.path == "/portal/me" and "GET" in route.methods)
+    # Only the settings and appearance endpoints. No inbox or notification actions.
+    api.router.routes.extend(route for route in dashboards.router.routes
+                             if route.path in {"/workspace/dashboard", "/workspace/dashboard/theme",
+                                               "/workspace/dashboard/settings"})
     api.include_router(rooms.router)
     api.include_router(boarding.router)
     api.include_router(register.router)

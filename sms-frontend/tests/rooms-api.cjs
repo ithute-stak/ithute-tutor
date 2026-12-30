@@ -1023,6 +1023,90 @@ async function historyAfterSession(page, name, errors, endSession, chrome = fals
   }
 }
 
+// Scope real dashboard traffic to this isolated tab, keeping the other
+// workflow fixtures independent. The tab shares the local sign-in cookie.
+async function appearance(context, name, sid, other, errors) {
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(12000)
+  tab.on("pageerror", error => errors.push(error.message))
+  const path = "workspace/dashboard"
+  const api = origin + "/api/" + path
+  const school = name === "north" ? "light" : "dark"
+  const personal = school === "light" ? "dark" : "light"
+  try {
+    await tab.route(url => url.origin === origin &&
+      [api, api + "/theme", api + "/settings"].includes(url.origin + url.pathname), route => route.continue())
+    await tab.goto(origin + "/ready")
+    const initial = await request(tab, path + "/settings", 200, sid)
+    assert.equal(initial.revision, 0)
+    assert.equal(initial.school_id, sid)
+    const layouts = Object.fromEntries(Object.keys(initial.layouts).map(role =>
+      [role, {...initial.layouts[role], mobile: false, notifications: false}]))
+    const configure = (policy, enabled) => request(tab, path + "/settings", 200, sid,
+      {...policy, layouts, theme: school, personal_theme: enabled}, "PUT")
+    const enabled = await configure(initial, true)
+    const control = tab.getByRole("button", {name: "Appearance", exact: true})
+    const option = tab.getByRole("menuitem", {name: personal === "dark" ? /^Dark/ : /^Light/})
+    const palette = colour => tab.waitForFunction(value => {
+      const root = document.documentElement
+      return root.classList.contains(value) && root.style.colorScheme === value
+    }, colour, {timeout: 5000})
+    const read = () => tab.waitForResponse(r => new URL(r.url()).pathname === "/api/" + path && r.ok())
+    async function verify(response, expected, allowed) {
+      assert.equal(response.headers()["cache-control"], "private, no-store")
+      assert.equal(response.request().headers()["x-school-id"], sid)
+      const data = await response.json()
+      assert.equal(data.theme, school)
+      assert.equal(data.personal_theme, allowed)
+      assert.equal(data.override, expected)
+      await palette(expected ?? school)
+      if (allowed) await control.waitFor()
+      else assert.equal(await control.count(), 0)
+    }
+    async function reload(expected, allowed = true) {
+      const [result] = await Promise.all([read(), tab.reload()])
+      await verify(result, expected, allowed)
+    }
+    async function save(expected) {
+      await control.press("Enter")
+      const item = expected ? option : tab.getByRole("menuitem", {name: /^School default/})
+      const [saved, refreshed] = await Promise.all([
+        tab.waitForResponse(r => r.url() === api + "/theme"), read(), item.press("Enter")
+      ])
+      assert.equal(saved.status(), 200)
+      assert.deepEqual(saved.request().postDataJSON(), {school_id: sid, revision: enabled.revision, theme: expected})
+      await verify(refreshed, expected, true)
+    }
+    const [first] = await Promise.all([read(), tab.goto(origin + "/dashboard/timetable")])
+    await verify(first, null, true)
+    await save(personal)
+    await reload(personal)
+    await save(null)
+    await reload(null)
+    await save(personal)
+    if (other) {
+      await request(tab, path + "/theme", 403, sid,
+        {school_id: other.seed.school_id, revision: enabled.revision, theme: null}, "PUT")
+    }
+    // Apply a new school policy while the preference menu is already open.
+    await control.press("Enter")
+    const reset = tab.getByRole("menuitem", {name: /^School default/})
+    await reset.waitFor()
+    const disabled = await configure(enabled, false)
+    const [stale] = await Promise.all([tab.waitForResponse(r => r.url() === api + "/theme"), reset.press("Enter")])
+    assert.equal(stale.status(), 409)
+    await tab.getByRole("alert").filter({hasText: /Dashboard settings changed/}).waitFor()
+    await reload(null, false)
+    await request(tab, path + "/theme", 403, sid,
+      {school_id: sid, revision: disabled.revision, theme: null}, "PUT")
+    await configure(disabled, true)
+    await reload(personal)
+    console.log("PASS authenticated appearance", name, school, personal, "reload, reset, stale 409, restricted 403, restored")
+  } finally {
+    await tab.close()
+  }
+}
+
 async function exercise(browser, name, width, other) {
   // The CI certificate is valid only for this short-lived loopback server.
   const context = await browser.newContext({
@@ -1058,6 +1142,7 @@ async function exercise(browser, name, width, other) {
     assert.equal(workspace.school.name, "Fixture " + name)
     const schools = await request(page, "schools/", 200)
     assert.deepEqual(schools.map(s => s.id), [sid])
+    await appearance(context, name, sid, other, errors)
     const calendar = "rooms?day=" + day
     const empty = await request(page, calendar, 200, sid)
     assert.deepEqual(empty.rooms, [])
