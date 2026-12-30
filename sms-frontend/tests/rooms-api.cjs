@@ -1,6 +1,6 @@
 // Real local login, workspace selection and school routes. No remote traffic.
 const assert = require("node:assert/strict")
-const {chromium} = require("playwright-core")
+const {chromium, webkit} = require("playwright-core")
 const origin = "https://127.0.0.1:3218"
 const day = "2027-01-18"
 
@@ -674,25 +674,7 @@ async function endSchoolSession(page, name, width, seed) {
     "boarding cleared, admissions read and booking write denied")
 }
 
-async function exercise(browser, name, width, other) {
-  // The CI certificate is valid only for this short-lived loopback server.
-  const context = await browser.newContext({
-    ignoreHTTPSErrors: true, serviceWorkers: "block", timezoneId: "Africa/Maseru",
-    viewport: {width, height: 820}
-  })
-  const errors = []
-  const page = await context.newPage()
-  page.setDefaultTimeout(12000)
-  page.on("pageerror", e => errors.push(e.message))
-  page.on("response", response => {
-    const path = new URL(response.url()).pathname
-    if (path.startsWith("/api/admissions/applicant/") && path.endsWith("/options") && !response.ok()) {
-      errors.push("Applicant options returned " + response.status())
-    }
-    if (response.status() >= 500 || (path.startsWith("/api/schools/") && !response.ok())) {
-      errors.push(path + " returned " + response.status())
-    }
-  })
+async function isolateRoutes(context, errors) {
   await context.routeWebSocket("**/*", socket => socket.close())
   await context.route("**/*", async route => {
     const req = route.request()
@@ -717,6 +699,82 @@ async function exercise(browser, name, width, other) {
     })
     await route.fulfill({response})
   })
+}
+
+async function historyAfterSession(page, name, errors, endSession) {
+  // Reuse only the disposable local cookie, in memory, so the second browser
+  // observes server-side expiry or revocation even with its old cookie intact.
+  const engine = await webkit.launch({headless: true})
+  try {
+    const context = await engine.newContext({
+      ignoreHTTPSErrors: true, serviceWorkers: "block", timezoneId: "Africa/Maseru",
+      viewport: {width: 390, height: 820}, isMobile: true, hasTouch: true
+    })
+    const cookies = (await page.context().cookies(origin)).filter(c => c.name === "__Host-tutor-school-session")
+    assert.equal(cookies.length, 1)
+    assert.ok(cookies[0].secure && cookies[0].httpOnly)
+    await context.addCookies(cookies)
+    await isolateRoutes(context, errors)
+    const tab = await context.newPage()
+    tab.setDefaultTimeout(12000)
+    tab.on("pageerror", e => errors.push(e.message))
+    await tab.addInitScript(() => {
+      if (location.pathname !== "/dashboard/operations") return
+      window.addEventListener("pageshow", event => {
+        if (sessionStorage.getItem("probe") !== "armed") return
+        sessionStorage.setItem("returnMode", event.persisted ? "cache" : "navigation")
+        function sample() {
+          sessionStorage.setItem("sampled", "yes")
+          const content = document.body?.innerText || ""
+          if (/Drew (north|south)|Stay register/.test(content)) sessionStorage.setItem("stale", "yes")
+          if (location.pathname === "/dashboard/operations") requestAnimationFrame(sample)
+        }
+        requestAnimationFrame(sample)
+      })
+    })
+    await tab.goto(origin + "/dashboard/operations")
+    await tab.getByRole("button", {name: "Hostels and rent", exact: true}).click()
+    await tab.getByText("Drew " + name + " · Checked out").waitFor()
+    await tab.goto(origin + "/ready")
+    await tab.evaluate(() => sessionStorage.setItem("probe", "armed"))
+    await endSession()
+    await tab.goBack({waitUntil: "commit"})
+    await requireSignIn(tab, "/dashboard/operations")
+    const result = await tab.evaluate(() => ({
+      mode: sessionStorage.getItem("returnMode"), stale: sessionStorage.getItem("stale"),
+      sampled: sessionStorage.getItem("sampled")
+    }))
+    assert.ok(["cache", "navigation"].includes(result.mode))
+    assert.equal(result.sampled, "yes")
+    assert.equal(result.stale, null)
+    assert.ok(!/Drew (north|south)|Stay register/.test(await tab.locator("body").innerText()))
+    await request(tab, "operations/boarding", 401)
+    console.log("PASS WebKit history", name, result.mode, "Back required sign-in, old register absent")
+  } finally {
+    await engine.close()
+  }
+}
+
+async function exercise(browser, name, width, other) {
+  // The CI certificate is valid only for this short-lived loopback server.
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true, serviceWorkers: "block", timezoneId: "Africa/Maseru",
+    viewport: {width, height: 820}
+  })
+  const errors = []
+  const page = await context.newPage()
+  page.setDefaultTimeout(12000)
+  page.on("pageerror", e => errors.push(e.message))
+  page.on("response", response => {
+    const path = new URL(response.url()).pathname
+    if (path.startsWith("/api/admissions/applicant/") && path.endsWith("/options") && !response.ok()) {
+      errors.push("Applicant options returned " + response.status())
+    }
+    if (response.status() >= 500 || (path.startsWith("/api/schools/") && !response.ok())) {
+      errors.push(path + " returned " + response.status())
+    }
+  })
+  await isolateRoutes(context, errors)
 
   try {
     const email = name + "@example.org"
@@ -812,7 +870,7 @@ async function exercise(browser, name, width, other) {
     const background = await backgroundRegister(page, name, errors)
     const switched = other ? await backgroundRegister(page, name, errors) : null
     await page.bringToFront()
-    await endSchoolSession(page, name, width, seed)
+    await historyAfterSession(page, name, errors, () => endSchoolSession(page, name, width, seed))
     await visibility(background, false)
     await requireSignIn(background, "/dashboard/operations")
     assert.equal(await background.getByText("Stay register", {exact: true}).count(), 0)

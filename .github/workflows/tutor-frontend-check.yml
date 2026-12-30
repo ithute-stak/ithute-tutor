@@ -100,7 +100,7 @@ jobs:
           curl -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 4 http://127.0.0.1:3217/apply >/dev/null
           timeout -k 5s 75s node tests/tutor-browser.cjs --webkit
       - name: Exercise authenticated bookings, attendance, admissions and boarding through FastAPI and PostgreSQL
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: |
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
           export BROWSER_PASSWORD="$(openssl rand -hex 20)"
@@ -120,7 +120,7 @@ jobs:
           trap 'kill "$web" "$api" 2>/dev/null || true' EXIT
           curl -fsS --cacert "$RUNNER_TEMP/room.crt" --retry 15 --retry-connrefused --retry-delay 1 --max-time 4 https://127.0.0.1:3218/ready
           curl -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 4 http://127.0.0.1:3217/apply >/dev/null
-          DATABASE_URL="$runtime" timeout 110 node tests/rooms-api.cjs
+          DATABASE_URL="$runtime" timeout -k 5s 140s node tests/rooms-api.cjs
           cd ../sms_back_end
           DATABASE_URL="$runtime" PYTHONPATH=. timeout 20 python tests/browser_rooms.py --verify
           printf 'BROWSER_PASSWORD=%s\n' "$BROWSER_PASSWORD" >> "$GITHUB_ENV"
