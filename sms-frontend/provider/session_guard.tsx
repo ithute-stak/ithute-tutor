@@ -12,6 +12,8 @@ function permissions(workspace: SchoolWorkspace) {
     [...(workspace.capabilities ?? [])].sort()])
 }
 
+export type TeacherRegister = {school_id:string, room:string, assignment:string, day:string}
+
 export type BoardingAccess = {
   school_id: string
   enabled: boolean
@@ -26,7 +28,8 @@ export type SchoolSwitchGuard = {
 }
 
 // Mounted only after the client has established a school workspace.
-export function SchoolSessionGuard({ workspace, memberships, onMemberships, switchGuard, boardingAccess }: {
+export function SchoolSessionGuard({ workspace, memberships, onMemberships, switchGuard, boardingAccess, teacherRegister }: {
+  teacherRegister: RefObject<TeacherRegister | null>
   boardingAccess: RefObject<BoardingAccess | null>
   switchGuard: RefObject<SchoolSwitchGuard | null>
   workspace: SchoolWorkspace
@@ -165,6 +168,26 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
           }
         }
 
+        // The teacher can keep the same account, school and role while
+        // losing this assignment. Verify it before uncovering a roster.
+        const register = teacherRegister.current
+        if (register) {
+          if (!userId || register.school_id !== current.school.id) return resetWorkspace()
+          const query = new URLSearchParams({day:register.day, assignment:register.assignment})
+          const access = await fetch("/api/workspace/register/" + register.room + "/access?" + query, {
+            ...options, headers: {"X-School-ID":current.school.id, "X-Tutor-Expected-Actor":userId}
+          })
+          if (active !== attempt || document.hidden) return
+          if ([401,403,404,409].includes(access.status)) return resetWorkspace()
+          if (!access.ok) throw new Error()
+          const allowed: TeacherRegister = await access.json()
+          if (active !== attempt || document.hidden) return
+          if (teacherRegister.current !== register || access.headers.get("X-Tutor-User-Id") !== userId ||
+              allowed.school_id !== register.school_id ||
+              allowed.room !== register.room || allowed.assignment !== register.assignment ||
+              allowed.day !== register.day) return resetWorkspace()
+        }
+
         // A warden can lose a room while retaining the same school role.
         // Check only when there is a private register to uncover.
         if (boardingAccess.current) {
@@ -253,7 +276,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       cancelAnimationFrame(focusFrame)
       reveal()
     }
-  }, [scope, userId, onMemberships, switchGuard, boardingAccess])
+  }, [scope, userId, onMemberships, switchGuard, boardingAccess, teacherRegister])
 
   return createPortal(
     <dialog ref={dialog} className={styles.cover} aria-label="School session" aria-live="polite"

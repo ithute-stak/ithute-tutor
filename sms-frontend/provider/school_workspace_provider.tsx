@@ -7,10 +7,11 @@ import {
   getCurrentSchoolWorkspace,
   getSchoolWorkspaces,
 } from "@/api/schools/workspace"
-import { SchoolSessionGuard, type SchoolSwitchGuard, type BoardingAccess } from "./session_guard"
+import { SchoolSessionGuard, type SchoolSwitchGuard, type BoardingAccess, type TeacherRegister } from "./session_guard"
 import type { SchoolMembership, SchoolWorkspace } from "@/types/school-workspace"
 
 type SchoolWorkspaceContextValue = {
+  teacherRegister: React.RefObject<TeacherRegister | null>
   boardingAccess: React.RefObject<BoardingAccess | null>
   verifySchoolSession: (returnTo?: HTMLElement) => Promise<boolean>
   workspace: SchoolWorkspace | null
@@ -28,6 +29,7 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
   const [workspace, setWorkspace] = useState<SchoolWorkspace | null>(null)
   const [memberships, setMemberships] = useState<SchoolMembership[]>([])
   const [loading, setLoading] = useState(true)
+  const teacherRegister = useRef<TeacherRegister | null>(null)
   const boardingAccess = useRef<BoardingAccess | null>(null)
   const switchGuard = useRef<SchoolSwitchGuard | null>(null)
   const autoActivationAttempted = useRef(false)
@@ -104,6 +106,7 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
     () => ({
       workspace,
       boardingAccess,
+      teacherRegister,
       verifySchoolSession: async (returnTo?: HTMLElement) => (await switchGuard.current?.verify(returnTo)) === true,
       memberships,
       loading,
@@ -116,7 +119,7 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
   )
 
   return <SchoolWorkspaceContext.Provider value={value}>
-    {workspace && <SchoolSessionGuard boardingAccess={boardingAccess} switchGuard={switchGuard} workspace={workspace} memberships={memberships}
+    {workspace && <SchoolSessionGuard teacherRegister={teacherRegister} boardingAccess={boardingAccess} switchGuard={switchGuard} workspace={workspace} memberships={memberships}
       onMemberships={setMemberships}/>}
     {children}
   </SchoolWorkspaceContext.Provider>

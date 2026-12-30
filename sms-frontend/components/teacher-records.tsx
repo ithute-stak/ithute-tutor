@@ -8,7 +8,8 @@ import {DailyCorrection,LessonRegister,useRegisterRead} from "@/components/lesso
 
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
-import {useState,type FormEvent} from "react"
+import {useLayoutEffect,useState,type FormEvent} from "react"
+import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {ReportReview} from "./report-review"
 import {Button} from "./ui/button"
 import {failure} from "./school-services"
@@ -73,6 +74,13 @@ export function Attendance({id,course,today,lessons}:Scope & {lessons?:boolean})
   const first=starts[0]
   const upcoming=starts.find(start=>start>today)
   const available=day && day<=today && course.terms.some(t=>t.start<=day && day<=t.end)
+  const {teacherRegister}=useSchoolWorkspace()
+  useLayoutEffect(()=>{
+    if(!actor||!available)return
+    const view={school_id:id,room:course.class_id,assignment:course.id,day}
+    teacherRegister.current=view
+    return ()=>{if(teacherRegister.current===view)teacherRegister.current=null}
+  },[teacherRegister,id,actor,available,course.class_id,course.id,day])
   const opens=upcoming && <p role="status">Attendance opens on {new Date(upcoming).toLocaleDateString("en-GB",{dateStyle:"long",timeZone:"UTC"})} for {course.terms.find(t=>t.start===upcoming)?.name}.</p>
   return <section className={panel}><h2 className="text-xl font-bold">Daily attendance</h2>
     <p className={muted}>One register per class per day, shared across subjects.</p>

@@ -79,6 +79,24 @@ def enrolments(db, context, room, day):
     )
 
 
+@router.get("/{room}/access")
+def teacher_access(room: UUID, assignment: UUID, day: date, response: Response,
+                   db: Session = Depends(get_db), context: SchoolContext = Depends(verified_roles(*TEACHERS))):
+    """Confirm the displayed course without returning any learner information."""
+    allowed = assigned(db, context, day).filter(
+        TeachingAssignment.id == assignment, TeachingAssignment.class_id == room,
+        AcademicYear.school_id == context.school_id, AcademicYear.is_closed.is_(False),
+        or_(TeachingAssignment.term_id.is_(None),
+            (AcademicTerm.school_id == context.school_id) & AcademicTerm.is_closed.is_(False)),
+        db.query(SchoolClass.id).filter_by(school_id=context.school_id, class_id=room).exists(),
+    )
+    if not allowed.first():
+        raise HTTPException(403, "This teaching assignment is unavailable.")
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return dict(school_id=context.school_id, room=room, assignment=assignment, day=day)
+
+
 @router.get("/{room}")
 def roster(room: UUID, day: date, db: Session = Depends(get_db), context: SchoolContext = Depends(readers),
            response: Response = None):

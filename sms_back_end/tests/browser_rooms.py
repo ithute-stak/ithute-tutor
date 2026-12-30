@@ -473,6 +473,18 @@ def main():
                 boarding.configure(rules.model_copy(update={"allow_wardens": True}), db, context)
                 boarding.save_room(room.model_copy(update={"warden": target}), db, context)
         return
+    if sys.argv[1:] in (["--withdraw-course"], ["--restore-course"]):
+        # Simulate a course change independently of membership and cookies.
+        # Only the disposable school with one fixture course is eligible.
+        from database.multi_tenant_school_management.models.academic_core import TeachingAssignment
+        with SessionLocal() as db:
+            _, sid = admin_scope(db, "north")
+            course = db.query(TeachingAssignment).filter_by(school_id=sid).with_for_update().one()
+            active = sys.argv[1] == "--restore-course"
+            assert course.is_active != active
+            course.is_active = active
+            db.commit()
+        return
     if sys.argv[1:] == ["--move-class"]:
         # Add a destination only after the original single-class flows.
         from database.multi_tenant_school_management.models import Class, SchoolClass, SchoolGradeSubject, Subject

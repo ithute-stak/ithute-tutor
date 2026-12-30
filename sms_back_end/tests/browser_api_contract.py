@@ -67,6 +67,7 @@ async def verify():
                              ("/school-classes/{school_class_id}/capacity", "patch"),
                              ("/academic/assignments", "get"), ("/academic/assignments", "post"),
                              ("/workspace/register/{room}", "get"),
+                             ("/workspace/register/{room}/access", "get"),
                              ("/workspace/register/{room}/attendance", "post"),
                              ("/workspace/register/{room}/correct", "post"),
                              ("/workspace/register/{room}/move", "post"),

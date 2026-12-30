@@ -1739,7 +1739,12 @@ async function teacherWindow(admin, north, reviewer) {
     assert.equal(await button.count(),0)
     assert.deepEqual(seen,[["POST",actor],["POST",actor]])
     await request(admin,correct,200,sid,{...correction,previous:"late",status:"absent"},"POST",reviewer)
-    await configure({...rules,revision:revoked.revision})
+    const enabledLessons = await configure({...rules,lessons:true,revision:revoked.revision})
+    try {
+      await require("./register-moves.cjs").withdraw(tab,origin,request,northFixture,north.reportScope,actor,reviewer)
+    } finally {
+      await configure({...rules,revision:enabledLessons.revision})
+    }
     await request(tab,"auth/logout",200,null,{},"POST")
     assert.deepEqual(errors,[])
     console.log("PASS authenticated teacher correction, lost reply, revoked exception rejected, administrator restored original")

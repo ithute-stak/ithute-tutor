@@ -218,3 +218,53 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   assert.deepEqual(errors,[])
   console.log("PASS reports, previous actor denied, wrong reply concealed, explicit read-only retry and dated totals")
 }
+
+
+module.exports.withdraw = async function withdraw(page, origin, request, fixture, scope, actor, reviewer) {
+  const {sid,roll,lessons,correction} = scope
+  const {room,assignment} = roll
+  const {day,student} = correction
+  const base = "workspace/register/" + room
+  const access = base + "/access?day=" + day + "&assignment=" + assignment
+  const roster = base + "?day=" + day
+  const get = (path,status=200,user=actor) => request(page,path,status,sid,undefined,"GET",user)
+  assert.deepEqual(await get(access),{room,school_id:sid,assignment,day})
+  await get(access,403,reviewer)
+  await get(access.replace(assignment,room),403)
+  const before = await get(roster)
+  const lesson = await get(lessons)
+  assert.equal(before.length,3)
+  assert.equal(lesson.length,1)
+  assert.equal(lesson[0].assignment,assignment)
+  const name = page.getByRole("dialog").getByText("Avery north",{exact:true})
+  await name.waitFor()
+  fixture("--withdraw-course")
+  try {
+    await get(roster,403)
+    assert.deepEqual(await get(lessons),[])
+    await request(page,base+"/attendance",403,sid,{day,marks:{[student]:"present"}},"POST",actor)
+    const denied = await request(page,"lesson-register",409,sid,{
+      ...roll,marks:{[student]:{status:"present",revision:1}}
+    },"POST",actor)
+    assert.match(denied.detail,/Lesson changed or unavailable/)
+    const [result, portal] = await Promise.all([
+      page.waitForResponse(r=>r.url()===origin+"/api/"+access),
+      page.waitForResponse(r=>r.url()===origin+"/api/portal/me"),
+      page.evaluate(()=>{
+        window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}))
+        window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))
+      })
+    ])
+    assert.equal(result.status(),403)
+    assert.equal(portal.status(),200)
+    assert.deepEqual((await portal.json()).teaching_assignments,[])
+    assert.equal(await name.count(),0)
+    assert.equal((await get("schools/workspace")).role,"teacher")
+    assert.equal((await get("auth/me")).id,actor)
+  } finally {
+    fixture("--restore-course")
+  }
+  assert.deepEqual(await get(roster),before)
+  assert.deepEqual(await get(lessons),lesson)
+  console.log("PASS teacher assignment withdrawal, restored page cleared, same role, daily and lesson writes refused, original records intact")
+}

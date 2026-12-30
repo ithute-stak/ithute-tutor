@@ -1354,18 +1354,29 @@ async function teacherCorrection(browser, width) {
     terms:[{id:id(24),name:"First",start:year.start,end:year.end,current:true}]}
   const row = {id:id(25),name:"Taylor Fixture",number:"T1",current:true,correctable:true,
     status:"absent",on_leave:false,revision:1}
+  let assigned = true
   await staff(browser, width, "teacher", async url => {
     if (url.pathname === "/api/portal/me") return {
-      portal:"teacher",today:day,lessons:true,learning:false,teaching_assignments:[course],
+      portal:"teacher",today:day,lessons:true,learning:false,teaching_assignments:assigned?[course]:[],
       pending_marking:[],schedule:[],notices:[]
     }
   }, async page => {
     const base = origin + "/api/workspace/register/" + room
     const scoped = {"x-tutor-user-id":id(99),"cache-control":"private, no-store"}
     const calls = []
-    let posted
+    let posted, checks = 0, outage = false
     await page.route(base + "**", route => {
       const req = route.request()
+      if (req.url().startsWith(base+"/access?")) {
+        assert.equal(req.method(),"GET")
+        assert.equal(req.headers()["x-school-id"],north.id)
+        assert.equal(req.headers()["x-tutor-expected-actor"],id(99))
+        assert.deepEqual(Object.fromEntries(new URL(req.url()).searchParams),{day,assignment:course.id})
+        checks++
+        if (outage) return route.abort("internetdisconnected")
+        if (!assigned) return route.fulfill({status:403,json:{detail:"Assignment withdrawn"}})
+        return route.fulfill({headers:scoped,json:{school_id:north.id,room,assignment:course.id,day}})
+      }
       calls.push([req.method(),req.url(),req.headers()["x-school-id"],req.headers()["x-tutor-expected-actor"]])
       if (req.method() === "POST") {
         posted = req.postDataJSON()
@@ -1396,6 +1407,30 @@ async function teacherCorrection(browser, width) {
     const get = ["GET",base+"?day="+day,north.id,id(99)]
     assert.deepEqual(calls,[get,["POST",base+"/correct",north.id,id(99)],get,get])
     console.log("PASS teacher correction simulation", browser.browserType().name(), width, "lost reply and retry, one write, focus restored")
+    assert.ok(checks >= 2)
+    await mark.selectOption("present")
+    const restore = () => page.evaluate(()=>{
+      window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}))
+      window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))
+    })
+    outage = true
+    await restore()
+    const cover = page.getByRole("dialog",{name:"School session"})
+    const again = cover.getByRole("button",{name:"Try again"})
+    await again.waitFor()
+    assert.ok(!await mark.isVisible())
+    outage = false
+    await again.press("Enter")
+    await cover.waitFor({state:"hidden"})
+    assert.equal(await mark.inputValue(),"present")
+    assigned = false
+    const changed = page.waitForEvent("framenavigated",{predicate:f=>f===page.mainFrame(),timeout:8000})
+    const fresh = page.waitForResponse(r=>r.url()===origin+"/api/portal/me")
+    await Promise.all([changed,fresh,width===1280?correct.click():restore()])
+    assert.equal(await page.getByText("Taylor Fixture").count(),0)
+    assert.equal(await correct.count(),0)
+    assert.equal(calls.filter(([method])=>method==="POST").length,1)
+    console.log("PASS teacher assignment simulation",browser.browserType().name(),width,"offline cover, draft recovered, revoked assignment cleared")
   })
 }
 
