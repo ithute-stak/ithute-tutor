@@ -186,16 +186,25 @@ async def exercise_last_seat(clients, ids):
             checked = await first.put(files + "/" + doc["id"], headers=headers,
                                       json=dict(expected_status="pending", status="verified"))
             assert checked.status_code == 200
-            approved = await first.put(url + "/applications/" + key + "/decision", headers=headers,
-                                       json=dict(status="accepted", expected_status="submitted",
-                                                 expected_reviewer=str(actor), reviewed_document_ids=[doc["id"]]))
-            assert approved.status_code == 200 and approved.json()["status"] == "accepted"
+            # Verification moves a new submission into review. An approval based
+            # on the earlier view must fail without consuming capacity.
+            application = url + "/applications/" + key
+            decision = dict(status="accepted", expected_reviewer=str(actor), reviewed_document_ids=[doc["id"]])
+            stale = await first.put(application + "/decision", headers=headers,
+                                    json=dict(**decision, expected_status="submitted"))
+            assert stale.status_code == 412
+            current = await first.get(application, headers=headers)
+            assert current.status_code == 200 and current.json()["status"] == "under_review"
+            approved = await first.put(application + "/decision", headers=headers,
+                                       json=dict(**decision, expected_status=current.json()["status"]))
+            assert approved.status_code == 200, approved.status_code
+            assert approved.json()["status"] == "accepted"
         assert len(candidates) == 2
         placement = url + "/placement/"
         payload = dict(school_id=sid, verified_guardian=True, class_id=str(room_id))
         replies = await asyncio.gather(*(client.post(placement + key, headers=headers, json=payload)
                                          for client, key in zip((first, second), candidates)))
-        assert all(r.status_code == 200 for r in replies)
+        assert [r.status_code for r in replies] == [200, 200]
         outcomes = {r.json()["status"]: key for key, r in zip(candidates, replies)}
         assert set(outcomes) == {"enrolled", "waitlisted"}
         winner, waiting = outcomes["enrolled"], outcomes["waitlisted"]
