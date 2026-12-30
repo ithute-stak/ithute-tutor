@@ -31,20 +31,30 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
     const cover = dialog.current
     let active: AbortController | undefined
     let title: string | undefined
+    let previousFocus: HTMLElement | undefined
 
     function mask() {
       // Hide synchronously, before the page can be restored from the history cache.
       active?.abort()
       active = undefined
+      if (!cover.open && document.activeElement instanceof HTMLElement) {
+        previousFocus = document.activeElement
+      }
       document.body.classList.add(styles.locked)
       title ??= document.title
       document.title = "Ithute Tutor"
       if (!cover.open) cover.showModal()
     }
 
-    function reveal() {
-      cover.close()
+    function reveal(restoreFocus = false) {
+      // While the native modal is open the rest of the page is still inert.
+      // Make the original control visible before close() tries to focus it.
       document.body.classList.remove(styles.locked)
+      cover.close()
+      if (restoreFocus && previousFocus?.isConnected && document.activeElement !== previousFocus) {
+        previousFocus.focus({ preventScroll: true })
+      }
+      previousFocus = undefined
       if (title !== undefined && document.title === "Ithute Tutor") document.title = title
       title = undefined
     }
@@ -85,7 +95,7 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
         if (active !== attempt || document.hidden) return
         // Re-bootstrap Redux and every school-specific component on a scope change.
         if (permissions(current) !== scope) return resetWorkspace()
-        if (!background) reveal()
+        if (!background) reveal(true)
       } catch {
         // A transient error keeps the draft mounted and concealed, without logging out.
         if (active === attempt && !document.hidden) {

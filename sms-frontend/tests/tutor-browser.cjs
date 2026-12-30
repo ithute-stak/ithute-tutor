@@ -1,6 +1,6 @@
 // Exercise the actual Next build with synthetic responses. No school login or external API.
 const assert = require("node:assert/strict")
-const { chromium } = require("playwright-core")
+const { chromium, webkit } = require("playwright-core")
 const origin = "http://127.0.0.1:3217"
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0")
 const school = (n, name) => ({
@@ -21,6 +21,7 @@ const register = {
 
 async function fixture(browser, width, api, exercise) {
   const context = await browser.newContext({
+    ...(browser.browserType() === webkit ? {isMobile: true, hasTouch: true} : {}),
     viewport: {width, height: 820}, timezoneId: "Africa/Maseru", serviceWorkers: "block"
   })
   const page = await context.newPage()
@@ -68,7 +69,52 @@ async function keyboardOpen(control) {
   await control.press("Enter")
 }
 
+async function checkDialog(page, screen) {
+  const dialog = page.getByRole("dialog")
+  await dialog.waitFor()
+  const viewport = page.viewportSize()
+  // A 320 CSS pixel layout exercises reflow at the effective width of a
+  // 1280 pixel desktop at 400% zoom. It is not a physical zoom gesture.
+  try {
+    await page.setViewportSize({width: 320, height: 600})
+    await dialog.evaluate(node => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(node.clientWidth)))))
+    const sizes = await dialog.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      return {left: rect.left, right: rect.right, overflow: node.scrollWidth - node.clientWidth}
+    })
+    assert.ok(sizes.left >= -1 && sizes.right <= 321 && sizes.overflow <= 1,
+      screen + " reflow " + JSON.stringify(sizes))
+  } finally {
+    await page.setViewportSize(viewport)
+  }
+
+  // Walk past both edges of the dialog. Include native date/time subfields
+  // and verify the real focus target rather than inspecting tabindex alone.
+  const count = await dialog.evaluate(node => {
+    const controls = [...node.querySelectorAll("input,button,summary,select,textarea,a[href],[tabindex]")]
+      .filter(el => !el.matches(":disabled") && el.tabIndex >= 0 && el.getClientRects().length &&
+        getComputedStyle(el).visibility === "visible")
+    controls[0].focus()
+    return controls.length
+  })
+  assert.ok(count > 1 && count < 80)
+  for (const key of ["Shift+Tab", "Tab"]) {
+    for (let i = 0; i < count + 4; i++) {
+      await page.keyboard.press(key)
+      const inside = await dialog.evaluate(node => {
+        const target = document.activeElement
+        return node.contains(target) && !target.closest('[aria-hidden="true"],[inert]') &&
+          getComputedStyle(target).visibility === "visible"
+      })
+      assert.ok(inside, screen + " lost visible focus on " + key + " step " + (i + 1))
+    }
+  }
+  console.log("PASS dialog", screen, viewport.width, "320px reflow and bidirectional keyboard containment", count)
+}
+
 async function scanScreen(page, screen) {
+  if (["attendance", "admissions", "booking"].includes(screen)) await checkDialog(page, screen)
   if (!await page.evaluate(() => Boolean(window.axe))) {
     await page.addScriptTag({path: require.resolve("axe-core/axe.min.js")})
   }
@@ -225,6 +271,7 @@ async function attendance(browser, width, backgroundSwitch = false) {
     if (!backgroundSwitch) await scanScreen(page, "attendance")
     if (backgroundSwitch) {
       // Keep the report open while a second tab changes this user's active school.
+      await filter.focus()
       await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
       assert.equal(await list.first().isVisible(), false)
       // The retry must remain accessible even with the report's focus trap active.
@@ -241,6 +288,8 @@ async function attendance(browser, width, backgroundSwitch = false) {
       await dialog.getByText("1 absent · 1 unmarked · 3 on register").waitFor()
       assert.equal(await list.count(), 3)
       assert.equal(await dialog.getByLabel("Show absences only").isChecked(), false)
+      await page.waitForFunction(node => document.activeElement === node, await filter.elementHandle(), {timeout: 3000})
+      console.log("PASS restored focus", width, "original attendance filter after offline retry")
       console.log("PASS restored report", width, "private retry available and absence filter preserved")
 
       await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
@@ -456,6 +505,16 @@ async function booking(browser, width) {
 }
 
 async function main() {
+  if (process.argv[2] === "--webkit") {
+    const engine = await webkit.launch({headless: true})
+    try {
+      await attendance(engine, 390, true)
+      console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
+    } finally {
+      await engine.close()
+    }
+    return
+  }
   const browser = await chromium.launch({channel: "chrome", headless: true})
   try {
     for (const width of [390, 1280]) {

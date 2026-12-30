@@ -87,6 +87,17 @@ jobs:
           trap 'kill "$web" 2>/dev/null || true' EXIT
           curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:3217/apply >/dev/null
           timeout 150 node tests/tutor-browser.cjs
+      - name: Check school session restoration in isolated WebKit
+        working-directory: sms-frontend
+        timeout-minutes: 5
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          timeout -k 5s 170s node "$NODE_PATH/playwright-core/cli.js" install --with-deps webkit
+          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
+          web=$!
+          trap 'kill "$web" 2>/dev/null || true' EXIT
+          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 4 http://127.0.0.1:3217/apply >/dev/null
+          timeout -k 5s 75s node tests/tutor-browser.cjs --webkit
       - name: Exercise authenticated bookings, attendance, admissions and boarding through FastAPI and PostgreSQL
         timeout-minutes: 3
         run: |

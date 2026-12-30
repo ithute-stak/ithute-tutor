@@ -77,6 +77,7 @@ def verify_runtime():
     os.environ["DATABASE_URL"] = RUNTIME
     from sqlalchemy import text
     from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import DBAPIError
     from database.session import SessionLocal, engine
     from browser_rooms import admin_scope, check_records
 
@@ -96,6 +97,25 @@ def verify_runtime():
             # Deliberately omit school filters. Database policies must constrain the result.
             assert db.execute(text("SELECT school_id, count(*) FROM room_bookings GROUP BY 1")).all() == [(sid, 5)]
             assert db.scalars(text("SELECT DISTINCT school_id FROM tutor_access_log")).all() == [sid]
+            # Exercise the restored privileges on a real synthetic audit row.
+            # The savepoint isolates each denied statement from the next check.
+            entry = db.execute(text("""
+                SELECT id FROM tutor_access_log WHERE action='booking.save' LIMIT 1
+            """)).scalar_one()
+            for statement in (
+                "UPDATE tutor_access_log SET action='restore.probe' WHERE id=:entry",
+                "DELETE FROM tutor_access_log WHERE id=:entry",
+            ):
+                try:
+                    with db.begin_nested():
+                        db.execute(text(statement), {"entry": entry})
+                        raise AssertionError("Restricted audit mutation was not denied")
+                except DBAPIError as error:
+                    if error.orig.pgcode != "42501":  # insufficient_privilege
+                        raise
+                assert db.scalar(text("SELECT action FROM tutor_access_log WHERE id=:entry"),
+                                 {"entry": entry}) == "booking.save"
+            print("PASS audit protection", name, "update and delete denied, event unchanged")
     assert schools["north"] != schools["south"]
     for name, other in (("north", "south"), ("south", "north")):
         with SessionLocal() as db:
