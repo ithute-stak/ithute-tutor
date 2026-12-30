@@ -962,6 +962,71 @@ async function sameRoleReturn(page, width, withActor) {
     "old draft remained masked and was removed")
 }
 
+// Keep the tab visible throughout. The second account has the same role,
+// capabilities and school, so only the verified actor distinguishes it.
+async function visibleBookingSwitch(browser, width) {
+  const writes = []
+  const room = {id:id(60), name:"Science lab", capacity:12, facilities:[], revision:1}
+  await staff(browser, width, "school_admin", async (url, request) => {
+    if (url.pathname !== "/api/rooms") return
+    assert.equal(request.headers()["x-tutor-expected-actor"], id(99))
+    return {day:"2027-01-18", rooms:[room], bookings:[], interviews:[], assessments:[],
+      changes:[], rules:{closed_days:[]}, holiday:null, unconfirmed:[], lessons:[]}
+  }, async page => {
+    const button = name => page.getByRole("button", {name, exact:true})
+    await page.goto(origin + "/dashboard/timetable")
+    await button("Rooms and bookings").click()
+    await button("Book room").click()
+    const dialog = page.getByRole("dialog")
+    await dialog.locator('select[name="room"]').selectOption(room.id)
+    await dialog.getByLabel("Purpose").fill("Unsaved account draft")
+    await dialog.getByLabel("People attending").fill("4")
+    await dialog.getByLabel("Start time").fill("10:00")
+    await dialog.getByLabel("End time").fill("11:00")
+    assert.equal(await page.evaluate(() => document.hidden), false)
+    page.on("request", r => {
+      if (r.method() !== "GET" && r.url().startsWith(origin + "/api/")) writes.push(new URL(r.url()).pathname)
+    })
+    // No automatic submit after recovering the original session.
+    const me = origin + "/api/auth/me"
+    await page.route(me, route => route.abort("internetdisconnected"), {times:1})
+    const save = button("Save booking")
+    await keyboardOpen(save)
+    const retry = button("Try again")
+    await retry.waitFor()
+    assert.equal(await page.locator('input[name="purpose"]').isVisible(), false)
+    await page.waitForFunction(el => document.activeElement === el, await retry.elementHandle(), {timeout:3000})
+    await page.keyboard.press("Enter")
+    await save.waitFor()
+    await page.waitForFunction(el => document.activeElement === el, await save.elementHandle(), {timeout:3000})
+    assert.equal(await dialog.getByLabel("Purpose").inputValue(), "Unsaved account draft")
+    assert.deepEqual(writes, [])
+
+    // The phone switches before verification, the desktop during it.
+    let switched = width === 390
+    let changedReads = 0
+    await page.route(me, route => {
+      if (!switched) return route.fallback()
+      changedReads++
+      return route.fulfill({json:{id:id(98), username:"second", email:"second@example.invalid",
+        name:"Second fixture", role:"school_admin", school_id:north.id, is_active:true}})
+    })
+    await page.route(origin + "/api/schools/workspace", route => {
+      switched = true
+      return route.fulfill({headers:{"X-Tutor-User-Id":id(98)}, json:{id:id(11), school_id:north.id,
+        school:north, role:"school_admin", is_default:true, is_platform_admin:false, capabilities:[]}})
+    })
+    await Promise.all([page.waitForEvent("framenavigated", f => f === page.mainFrame()), page.keyboard.press("Enter")])
+    await button("Rooms and bookings").waitFor()
+    assert.ok(changedReads > 0)
+    assert.equal(await save.count(), 0)
+    assert.equal(await page.locator("input").evaluateAll(fields => fields.some(el => el.value === "Unsaved account draft")), false)
+    assert.deepEqual(writes, [])
+    console.log("PASS visible booking switch", browser.browserType().name(), width,
+      "offline retry retained values and focus, same-role account change discarded form, no writes")
+  })
+}
+
 async function booking(browser, width) {
   const day = "2027-01-18"
   const room = {id: id(60), name: "Science lab", capacity: 12, facilities: [], revision: 1}
@@ -979,6 +1044,7 @@ async function booking(browser, width) {
         lessons: [{period: id(61), assignment: id(62), room: room.name, starts: "08:00:00", ends: "09:00:00"}]}
     }
     assert.equal(url.pathname, "/api/rooms/booking")
+    assert.equal(request.headers()["x-tutor-expected-actor"], id(99))
     assert.equal(request.method(), "PUT")
     const body = request.postDataJSON()
     assert.deepEqual(body, {school_id: north.id, room: room.id, size: "12", assignment: null,
@@ -1280,6 +1346,7 @@ async function main() {
       await openSchoolMenu(engine, 390)
       await uncertainSwitch(engine, 390)
       await wardenAccess(engine, 390)
+      await visibleBookingSwitch(engine, 390)
       console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
     } finally {
       await engine.close()
@@ -1298,6 +1365,7 @@ async function main() {
       await review(browser, width)
       await occupancy(browser, width)
       await booking(browser, width)
+      await visibleBookingSwitch(browser, width)
     }
   } finally {
     await browser.close()

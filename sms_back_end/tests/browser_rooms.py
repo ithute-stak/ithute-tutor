@@ -266,8 +266,8 @@ def check_records():
                     (reviewer, actor, "school_admin", "registrar"),
                     (reviewer, actor, "registrar", "school_admin"),
                 ]
-                # Admission placement first, then warden, visible and background sessions.
-                assert [tuple(event) for event in access] == registrar + [
+                # Booking and placement first, then warden, visible and background sessions.
+                assert [tuple(event) for event in access] == registrar * 2 + [
                     (reviewer, actor, "school_admin", "hostel_master"),
                     (reviewer, actor, "hostel_master", "school_admin"),
                 ] + registrar * 2

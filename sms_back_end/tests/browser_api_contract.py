@@ -40,6 +40,7 @@ async def verify():
     assert spec.get("components", {}).get("schemas"), "Missing API schemas"
     paths = spec["paths"]
     required = {
+        "/rooms": {"get"},
         "/rooms/booking": {"put"},
         "/workspace/register": {"get"},
         "/workspace/register/{room}/attendance": {"post"},
@@ -55,6 +56,12 @@ async def verify():
     for path, methods in required.items():
         assert methods <= paths[path].keys(), path
     assert "201" in paths["/admissions/assisted/{school_id}"]["post"]["responses"]
+    for endpoint in ("", "/room", "/booking", "/cancel", "/rules", "/skip", "/restore"):
+        method = "get" if not endpoint else "post" if endpoint in ("/cancel", "/skip", "/restore") else "put"
+        parameters = paths["/rooms" + endpoint][method]["parameters"]
+        [actor] = [p for p in parameters if p["in"] == "header" and p["name"].lower() == "x-tutor-expected-actor"]
+        assert not actor.get("required")
+    print("PASS expected actor header on all seven room management operations")
     # Updated clients bind each placement to the reviewer and renew only the
     # invitation they saw. Older clients can still omit the new headers.
     placement = "/admissions/placement/{aid}"

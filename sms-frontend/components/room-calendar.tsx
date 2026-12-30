@@ -2,6 +2,8 @@
 
 import {useEffect, useRef, useState, type FormEvent} from "react"
 import {isAxiosError} from "axios"
+import {useAppSelector} from "@/store/hooks"
+import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import api from "@/lib/axios-setup"
 import {failure} from "./school-services"
 import {Button} from "./ui/button"
@@ -22,9 +24,13 @@ type Dialog={kind:"rules"}|{kind:"skip"|"restore",lesson:Period}|{kind:"room",ro
 const card="space-y-3 rounded-xl border bg-card p-4 text-sm min-w-0 [overflow-wrap:anywhere]"
 const field="block w-full min-w-0 rounded-lg border bg-background px-2 py-3"
 const root="/api/rooms"
+const roomHeaders=(school:string,actor:string)=>({"X-School-ID":school,"X-Tutor-Expected-Actor":actor})
+const denied=(e:unknown)=>isAxiosError(e)&&[401,403].includes(e.response?.status??0)
 const wallTime=(time:string)=>time.length===5?time+":00":time
 
 export function RoomCalendar({school,assignments,label}:{school:string,assignments:TeachingAssignment[],label:(id:string)=>string}){
+  const {verifySchoolSession}=useSchoolWorkspace()
+  const actor=useAppSelector(state=>state.auth.user?.id)
   const [day,select]=useState(""),[data,load]=useState<Calendar>(),[version,refresh]=useState(0)
   const [error,fail]=useState(""),[dialog,open]=useState<Dialog>(),[busy,wait]=useState(false)
   const [pending,setPending]=useState<PendingSlot>()
@@ -55,12 +61,18 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
     return ()=>cancelAnimationFrame(frame)
   },[dialog,data])
   useEffect(()=>{
+    if(!actor)return
     const ctl=new AbortController()
-    api.get<Calendar>(root,{headers:{"X-School-ID":school},params:{day:day||undefined},signal:ctl.signal})
-      .then(r=>{if(!ctl.signal.aborted)load(r.data)})
+    api.get<Calendar>(root,{headers:roomHeaders(school,actor),params:{day:day||undefined},signal:ctl.signal})
+      .then(r=>{
+        if(ctl.signal.aborted)return
+        const owner=r.headers["x-tutor-user-id"]
+        if(owner&&owner!==actor){window.location.reload();return}
+        load(r.data)
+      })
       .catch(e=>{if(!ctl.signal.aborted)fail(failure(e))})
     return ()=>ctl.abort()
-  },[school,day,version])
+  },[school,day,version,actor])
   function change(date:string,result?:BookingNotice){
     setNotice(result)
     load(undefined);select(date);fail("");refresh(v=>v+1)
@@ -80,14 +92,19 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
     item?"Reschedule":exam?"Reserve assessment":lesson?"Move lesson":"Book room"
   const save=async(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault()
-    if(!dialog||busy)return
+    // Keep the original form across the async check. A retry of that check
+    // must not submit the draft, even for another admin in this school.
+    const target=e.currentTarget
+    if(!dialog||busy||!actor||!(await verifySchoolSession(checkSlot.current??undefined))||
+      !target.isConnected||document.hidden)return
+    const headers=roomHeaders(school,actor)
     if(pending){
       // A lost acknowledgement cannot prove who reserved a time slot.
       // Read this school and day before allowing another submission.
       wait(true)
       try{
         const {data:calendar}=await api.get<Calendar>(root,{
-          headers:{"X-School-ID":school,"Cache-Control":"no-cache"},params:{day:pending.day}
+          headers:{...headers,"Cache-Control":"no-cache"},params:{day:pending.day},skipAuthRefresh:true
         })
         if(calendar.day!==pending.day)throw new Error("Unexpected calendar day")
         const occupied=calendar.bookings.some(b=>b.room===pending.room&&
@@ -98,12 +115,13 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
           open(undefined)
           change(pending.day,{unconfirmed:true})
         }else fail("No new reservation found for this slot. Review the details before saving again.")
-      }catch{
+      }catch(e){
+        if(denied(e)){window.location.reload();return}
         fail("Could not check the calendar. Check again before saving.")
       }finally{wait(false)}
       return
     }
-    const form=new FormData(e.currentTarget)
+    const form=new FormData(target)
     const values=Object.fromEntries(form)
     const payload=dialog.kind==="room"?{...values,capacity:values.capacity||null,
       facilities:String(values.facilities).split(",").map(x=>x.trim()).filter(Boolean)}:
@@ -112,7 +130,7 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
     wait(true);fail("");setNotice(undefined)
     try{
       const response=await api.request({url:root+"/"+dialog.kind,method:["cancel","skip","restore"].includes(dialog.kind)?"post":"put",
-        headers:{"X-School-ID":school},data:dialog.kind==="rules"?{
+        headers,skipAuthRefresh:true,data:dialog.kind==="rules"?{
           school_id:school,revision:cfg.revision,opens:values.opens||null,closes:values.closes||null,
           closed_days:form.getAll("closed").map(Number),confirmed_interviews:form.has("confirmed"),
           show_assessments:form.has("assessments"),show_bookings:form.has("bookings")}:
@@ -121,6 +139,7 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
       open(undefined)
       change(String(values.day||day),dialog.kind==="booking"?{id:response.data.id}:undefined)
     }catch(e){
+      if(denied(e)){window.location.reload();return}
       const status=isAxiosError(e)?e.response?.status:undefined
       if(dialog.kind==="booking"&&isAxiosError(e)&&(!status||status===408||status>=500)){
         setPending({day:String(values.day),room:String(values.room),

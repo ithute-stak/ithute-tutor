@@ -1,6 +1,7 @@
 """Room booking through the HTTP boundary, with disposable school memberships."""
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from database.session import SessionLocal, bind_actor, get_db
 from routes import rooms
@@ -8,7 +9,7 @@ from test_school_postgres import workspace
 from utils.auth.tokens import get_current_user
 
 
-def test_room_booking_http_membership_capacity_and_revision(workspace):
+def test_room_booking_http_membership_capacity_and_revision(workspace, monkeypatch):
     db, user, (other, school), _ = workspace
     app = FastAPI()
     app.include_router(rooms.router)
@@ -33,6 +34,10 @@ def test_room_booking_http_membership_capacity_and_revision(workspace):
         assert client.get("/rooms").status_code == 409
         assert client.get("/rooms", headers=teacher).status_code == 403
         client.headers["X-School-ID"] = sid
+        stale = {"X-Tutor-Expected-Actor": str(other.id)}
+        assert client.get("/rooms", headers=stale).status_code == 403
+        assert client.put("/rooms/room", headers=stale, json=room).status_code == 403
+        client.headers["X-Tutor-Expected-Actor"] = str(user.id)
         created = client.put("/rooms/room", json=room)
         assert created.status_code == 200, created.text
         room_id = created.json()["id"]
@@ -47,9 +52,25 @@ def test_room_booking_http_membership_capacity_and_revision(workspace):
         def calendar():
             response = client.get("/rooms", params={"day": day})
             assert response.status_code == 200, response.text
+            assert response.headers["cache-control"] == "private, no-store"
+            assert response.headers["x-tutor-user-id"] == str(user.id)
             return response.json()["bookings"]
 
         assert client.put("/rooms/booking", headers=teacher, json=booking).status_code == 403
+        assert client.put("/rooms/booking", headers=stale, json=booking).status_code == 403
+        # Simulate a membership change after dependency resolution. Closing
+        # the denied request rolls the temporary change back with its savepoint.
+        lock = rooms.lock_admins
+
+        def demote(session, scope):
+            lock(session, scope)
+            assert session.execute(text("""UPDATE school_memberships SET role='registrar'
+                WHERE school_id=:school AND user_id=:actor"""), dict(school=scope, actor=user.id)).rowcount == 1
+
+        with monkeypatch.context() as patch:
+            patch.setattr(rooms, "lock_admins", demote)
+            assert "permissions changed" in save(403)["detail"]
+        assert calendar() == []
         save(403, school_id=str(other.id))
         save(422, ends="09:00")
         save(422, ends="08:59")
@@ -58,6 +79,9 @@ def test_room_booking_http_membership_capacity_and_revision(workspace):
         assert calendar() == []
 
         first = save(200)["id"]
+        assert client.put("/rooms/booking", headers=stale, json=dict(booking, id=first, revision=1)).status_code == 403
+        assert client.post("/rooms/cancel", headers=stale,
+                           json=dict(school_id=sid, id=first, revision=1)).status_code == 403
         save(409, starts="09:59", ends="11:00")
         second = save(200, starts="10:00", ends="11:00")["id"]
         assert [entry["id"] for entry in calendar()] == [first, second]

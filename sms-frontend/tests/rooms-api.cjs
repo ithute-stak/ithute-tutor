@@ -8,7 +8,10 @@ async function request(page, path, status, school, body, method = "GET", reviewe
   const result = await page.evaluate(async args => {
     const headers = {"content-type": "application/json"}
     if (args.school) headers["X-School-ID"] = args.school
-    if (args.reviewer) headers["X-Tutor-Expected-Reviewer"] = args.reviewer
+    if (args.reviewer) {
+      const key = args.path.startsWith("rooms") ? "X-Tutor-Expected-Actor" : "X-Tutor-Expected-Reviewer"
+      headers[key] = args.reviewer
+    }
     const response = await fetch("/api/" + args.path, {
       method: args.method, headers, body: JSON.stringify(args.body)
     })
@@ -1444,7 +1447,7 @@ async function changedAccount(page, tab, oldSchool, history, checkReservation) {
   console.log("PASS changed account", "south admin register discarded, north learner denied boarding access")
 }
 
-async function changedAdministrator(page, history, firstLogin) {
+async function changedAdministrator(page, history, firstLogin, north) {
   // This is the sixth sign-in from loopback. Wait for the first login to
   // leave the five-per-minute window without changing the application's limit.
   const remaining = 61000 - (performance.now() - firstLogin)
@@ -1456,6 +1459,19 @@ async function changedAdministrator(page, history, firstLogin) {
     assert.equal(current.school.name, "Fixture north")
     assert.equal(current.role, "school_admin")
     assert.notEqual(current.school.id, history.draft.school_id)
+    // Real cookie, different administrator, same school and same capabilities.
+    const sid = north.seed.school_id
+    const actor = (await request(page, "auth/me", 200)).id
+    assert.equal(current.school.id, sid)
+    assert.notEqual(north.actor, actor)
+    const path = "rooms?day=" + north.seed.day
+    const currentDay = () => request(page, path, 200, sid, undefined, "GET", actor)
+    const before = await currentDay()
+    await request(page, path, 403, sid, undefined, "GET", north.actor)
+    await request(page, "rooms/booking", 403, sid,
+      {...north.seed, purpose:"Previous administrator draft", starts:"15:00", ends:"16:00"}, "PUT", north.actor)
+    assert.deepEqual((await currentDay()).bookings, before.bookings)
+    console.log("PASS same-school booking actor", "second administrator denied stale read and write, unchanged calendar")
     await verifyOtherAppearance(page, current)
     await verifyChangedAccountHistory(history, current, true)
   } finally {
@@ -1906,7 +1922,8 @@ async function exercise(browser, name, width, other) {
     const firstLogin = other?.firstLogin ?? performance.now()
     const cookie = (await context.cookies()).find(c => c.name === "__Host-tutor-school-session")
     assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === "Strict")
-    assert.equal((await request(page, "auth/me", 200)).email, email)
+    const signedIn = await request(page, "auth/me", 200)
+    assert.equal(signedIn.email, email)
     const workspace = await request(page, "schools/workspace", 200)
     const sid = workspace.school.id
     assert.equal(sid, signedInSchool)
@@ -1952,6 +1969,7 @@ async function exercise(browser, name, width, other) {
         button("Save booking").click()
       ])
       assert.equal(response.request().headers()["x-school-id"], sid)
+      assert.equal(response.request().headers()["x-tutor-expected-actor"], signedIn.id)
       assert.equal(response.status(), status)
       if (feedback) await dialog.getByText(feedback).waitFor()
     }
@@ -2059,6 +2077,37 @@ async function exercise(browser, name, width, other) {
     assert.equal(after.bookings[2].id, winner.data.id)
     assert.equal(after.bookings[2].purpose, winner.purpose)
     console.log("PASS concurrent requests", width, name, "one 200, one 409, one saved reservation")
+    if (name === "north") {
+      await openDay()
+      await button("Book room").click()
+      await dialog.locator('select[name="room"]').selectOption(room.id)
+      await input("Purpose").fill("Visible admin draft")
+      await input("People attending").fill("10")
+      await input("Start time").fill("15:00")
+      await input("End time").fill("16:00")
+      assert.equal(await page.evaluate(() => document.hidden), false)
+      const writes = []
+      const observe = req => { if (req.url() === bookingUrl) writes.push(req.method()) }
+      page.on("request", observe)
+      northFixture("--restrict-north")
+      try {
+        const [workspace] = await Promise.all([
+          page.waitForEvent("framenavigated", frame => frame === page.mainFrame())
+            .then(() => page.waitForResponse(r => r.url() === origin + "/api/schools/workspace" && r.ok())),
+          button("Save booking").click()
+        ])
+        assert.equal((await workspace.json()).role, "registrar")
+        assert.equal(await button("Save booking").count(), 0)
+        assert.equal(await page.locator("input").evaluateAll(fields =>
+          fields.some(field => field.value === "Visible admin draft")), false)
+        assert.deepEqual(writes, [])
+      } finally {
+        page.off("request", observe)
+        northFixture("--restore-north")
+      }
+      assert.deepEqual((await request(page, calendar, 200, sid)).bookings, after.bookings)
+      console.log("PASS visible booking permission change", "registrar recovered, no draft sent, same bookings")
+    }
     const linked = await linkedBookings(page, seed, other?.linked)
     const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
     const application = await admissions(page, name, width, sid, other?.application)
@@ -2084,14 +2133,14 @@ async function exercise(browser, name, width, other) {
     console.log("PASS background return", name, "sign-in required without pressing Refresh")
     if (switched) {
       await changedAccount(page, switched, sid, draftHistory, checkReservation)
-      await changedAdministrator(page, adminHistory, firstLogin)
+      await changedAdministrator(page, adminHistory, firstLogin, other)
     }
     await request(page, calendar, 401, sid)
     await onlineApplication(page, name, width, application, other?.application)
     assert.deepEqual(errors, [])
     console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and session end")
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")
-    return {seed, reportScope, application, stay, linked, firstLogin}
+    return {seed, actor:signedIn.id, reportScope, application, stay, linked, firstLogin}
   } catch (e) {
     console.error({name, errors, cause: e.message, screen: (await page.locator("body").innerText()).slice(0, 500)})
     await context.unrouteAll({behavior: "wait"})
