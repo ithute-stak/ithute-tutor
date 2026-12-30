@@ -156,7 +156,7 @@ export function LeaveBoard({school,student,changed}:{school:string,student?:stri
 }
 
 export function MonthlyReport({school,room,day}:{school:string,room:string,day:string}){
-  const {data,error,reload}=useLeave<Sheet>(school,base+"/sheet?room="+room+"&month="+day)
+  const {data,error,reload}=useLeave<Sheet>(school,"/sheet?room="+room+"&month="+day)
   if(!data)return <Load error={error} reload={reload}/>
   return <AttendanceSheet report={data} day={day}/>
 }

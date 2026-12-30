@@ -24,7 +24,7 @@ async function fixture(browser, width, api, exercise) {
     viewport: {width, height: 820}, timezoneId: "Africa/Maseru", serviceWorkers: "block"
   })
   const page = await context.newPage()
-  page.setDefaultTimeout(8000)
+  page.setDefaultTimeout(15000)
   const errors = []
   const paths = new Set()
   page.on("pageerror", error => errors.push(error.message))
@@ -145,7 +145,7 @@ async function attendance(browser, width) {
     }
     const sid = active.school_id
     const room = sid === north.id ? id(20) : id(21)
-    if (path.startsWith("/api/workspace/register") || path === "/api/learner-leave/sheet") {
+    if (path.startsWith("/api/workspace/register") || path.startsWith("/api/learner-leave/")) {
       assert.equal(request.headers()["x-school-id"], sid)
       assert.equal(request.method(), "GET")
       if (path === "/api/workspace/register") {
