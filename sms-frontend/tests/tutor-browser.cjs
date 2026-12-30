@@ -800,8 +800,17 @@ async function occupancy(browser, width) {
     }
   }, async page => {
     await page.goto(origin + "/dashboard/operations")
-    await page.getByRole("button", {name: "Hostels and rent", exact: true}).click()
+    const sections = page.getByRole("group", {name:"School operations", exact:true})
+    const boardingTab = sections.getByRole("button", {name:"Hostels and rent", exact:true})
+    assert.equal(await boardingTab.getAttribute("aria-pressed"), "false")
+    await boardingTab.click()
     await page.getByText(/Private learner 0/).waitFor()
+    assert.equal(await boardingTab.getAttribute("aria-pressed"), "true")
+    assert.equal(await sections.getByRole("button", {pressed:true}).count(), 1)
+    const properties = await sections.getByRole("button").evaluateAll(buttons =>
+      buttons.flatMap(el => getComputedStyle(el).transitionProperty.split(/,\s*/)))
+    assert.ok(properties.length && !properties.some(p => /^(all|color|background|background-color)$/.test(p)))
+    console.log("PASS operations contrast switch", width, "one pressed button, no interpolated text or background")
     assert.equal(await page.getByText("Boarding settings", {exact: true}).count(), 0)
     assert.equal(await page.getByText("Export rent CSV", {exact: true}).count(), 0)
     const report = page.locator("details").filter({hasText: "Occupancy by room"})
