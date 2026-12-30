@@ -263,6 +263,19 @@ def check_restored_family(client, trust):
     print("PASS restored family through TLS, stale actor and foreign scope refused, unlink retained, no duplicate leave or audit")
 
 
+def wait_for_school_lock(db, pending):
+    from sqlalchemy import text
+
+    deadline = time.monotonic()+3
+    while not db.scalar(text("""SELECT EXISTS(
+            SELECT 1 FROM pg_locks WHERE NOT granted AND pid<>pg_backend_pid()
+            AND locktype IN ('transactionid','tuple')
+            AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))""")):
+        assert not pending.done(), "Request returned before release"
+        assert time.monotonic() < deadline, "School lock wait not observed"
+        time.sleep(.02)
+
+
 def check_report_receipt(client, scope, school, admin, parent, child, former, south, trust):
     """Use an inert PDF fixture only on the disposable restored copy. No mail or worker."""
     from datetime import timedelta
@@ -338,14 +351,7 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
                     pending = pool.submit(client.get, path+"/pdf", headers=scope,
                                           params=dict(term_id=str(term), publication=old.isoformat(),
                                                       inline=operation == "open"))
-                deadline = time.monotonic()+3
-                while not db.scalar(text("""SELECT EXISTS(
-                        SELECT 1 FROM pg_locks WHERE NOT granted AND pid<>pg_backend_pid()
-                        AND locktype IN ('transactionid','tuple')
-                        AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))""")):
-                    assert not pending.done(), "Report action returned before release"
-                    assert time.monotonic() < deadline, "Report lock wait not observed"
-                    time.sleep(.02)
+                wait_for_school_lock(db, pending)
                 data = data.replace(b"%%EOF", b"% "+operation.encode("ascii")+b" replacement\n%%EOF")
                 stamp = review.save_pdf(db, ctx, child, term, data, sha256(data).hexdigest())
                 assert stamp > old
@@ -421,9 +427,20 @@ def check_invoice_access(client, scope, other, mine, school, child, former, sout
         assert browser.get(path.replace(str(child), str(former)), headers=headers).status_code == 403
     for headers in (scope, {**mine,"X-School-ID":str(south)}):
         assert other.get(path, headers=headers).status_code == 403
-    with SessionLocal() as db:
-        admin_scope(db, "north")
-        disabled = invoices.configure(original.model_copy(update={"version":enabled.version}), db, ctx)
+    # Hold the same lock as a school changing its policy. Prove that a
+    # racing request waits, then observes the withdrawal and returns no PDF.
+    from concurrent.futures import ThreadPoolExecutor
+    from routes.workspace_access import lock_admins
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with SessionLocal() as db:
+            admin_scope(db, "north")
+            db.execute(text("SET LOCAL statement_timeout='4s'"))
+            lock_admins(db, school)
+            pending = pool.submit(other.get, path, headers=mine)
+            wait_for_school_lock(db, pending)
+            disabled = invoices.configure(original.model_copy(update={"version":enabled.version}), db, ctx)
+        denied = pending.result(timeout=6)
+        assert denied.status_code == 404 and not denied.content.startswith(b"%PDF-")
     unavailable()
     with SessionLocal() as db:
         admin_scope(db, "north")
@@ -436,7 +453,7 @@ def check_invoice_access(client, scope, other, mine, school, child, former, sout
             dict(sid=school, on_id=str(enabled.version), off_id=str(disabled.version))).all()
         assert len(changes) == 2
         assert set(changes) == {(admin,str(enabled.version)), (admin,str(disabled.version))}
-    print("PASS synthetic invoice through TLS, opt-in and withdrawal audited, both guardians, unchanged amounts")
+    print("PASS synthetic invoice through TLS, opt-in and withdrawal audited, racing download refused, both guardians, unchanged amounts")
 
 
 def check_other_guardian(client, trust, scope, school, child, former, term, stamp, south):

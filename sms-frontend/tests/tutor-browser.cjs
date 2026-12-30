@@ -1467,6 +1467,46 @@ async function guardianReceipt(browser,width,recovery=false,switchAccount=false)
     await page.goto(origin+"/dashboard?family=results")
     const button = name=>page.getByRole("button",{name,exact:true})
     const dialog = page.getByRole("dialog",{name:"Confirm receipt"})
+    if(recovery&&!switchAccount) {
+      await page.route(origin+base+"/"+term+"/confirm",async route=>{
+        const req=route.request()
+        scoped(req)
+        assert.equal(req.method(),"POST")
+        assert.deepEqual(req.postDataJSON(),{publication:stamp})
+        events.push("lost")
+        await route.abort("failed")
+      },{times:1})
+    } else if(width===390&&!switchAccount) {
+      // Check inline and attachment parameters using an inert failed read,
+      // then an isolated blob. Never render or open an external document.
+      await page.route(origin+base+"/pdf?*",async route=>{
+        const req=route.request()
+        const query=new URL(req.url()).searchParams
+        scoped(req)
+        assert.equal(req.method(),"GET")
+        assert.equal(query.get("publication"),stamp)
+        assert.equal(query.get("term_id"),term)
+        if(query.get("inline")==="true"){
+          events.push("open")
+          return route.fulfill({status:409,json:{detail:"Replaced"}})
+        }
+        events.push("download")
+        return route.fulfill({headers,contentType:"application/pdf",body:"%PDF-1.4 synthetic"})
+      })
+      await button("Open report").click()
+      await page.getByRole("alert").filter({hasText:"Report unavailable."}).waitFor()
+      assert.equal(await page.locator("iframe").count(),0)
+      const [download] = await Promise.all([
+        page.waitForEvent("download",{timeout:7500}),button("Download First · 2027 report").click()
+      ])
+      assert.equal(download.suggestedFilename(),"report-"+term+".pdf")
+      await download.delete()
+      assert.deepEqual(events,["verify","open","verify","download","verify"])
+      events.length=0
+    }
+    await keyboardOpen(button("Confirm receipt"))
+    const confirm=dialog.getByRole("button",{name:"Confirm receipt",exact:true})
+    await confirm.waitFor()
     if(switchAccount) {
       // The initial request was accepted for guardian A. Guardian B takes
       // over the shared session before A's valid response is delivered.
@@ -1517,46 +1557,6 @@ async function guardianReceipt(browser,width,recovery=false,switchAccount=false)
       console.log("PASS guardian switch simulation",width,recovery?"late status":"late confirmation","new guardian unconfirmed")
       return
     }
-    if(recovery) {
-      await page.route(origin+base+"/"+term+"/confirm",async route=>{
-        const req=route.request()
-        scoped(req)
-        assert.equal(req.method(),"POST")
-        assert.deepEqual(req.postDataJSON(),{publication:stamp})
-        events.push("lost")
-        await route.abort("failed")
-      },{times:1})
-    } else if(width===390) {
-      // Check inline and attachment parameters using an inert failed read,
-      // then an isolated blob. Never render or open an external document.
-      await page.route(origin+base+"/pdf?*",async route=>{
-        const req=route.request()
-        const query=new URL(req.url()).searchParams
-        scoped(req)
-        assert.equal(req.method(),"GET")
-        assert.equal(query.get("publication"),stamp)
-        assert.equal(query.get("term_id"),term)
-        if(query.get("inline")==="true"){
-          events.push("open")
-          return route.fulfill({status:409,json:{detail:"Replaced"}})
-        }
-        events.push("download")
-        return route.fulfill({headers,contentType:"application/pdf",body:"%PDF-1.4 synthetic"})
-      })
-      await button("Open report").click()
-      await page.getByRole("alert").filter({hasText:"Report unavailable."}).waitFor()
-      assert.equal(await page.locator("iframe").count(),0)
-      const [download] = await Promise.all([
-        page.waitForEvent("download",{timeout:7500}),button("Download First · 2027 report").click()
-      ])
-      assert.equal(download.suggestedFilename(),"report-"+term+".pdf")
-      await download.delete()
-      assert.deepEqual(events,["verify","open","verify","download","verify"])
-      events.length=0
-    }
-    await keyboardOpen(button("Confirm receipt"))
-    const confirm=dialog.getByRole("button",{name:"Confirm receipt",exact:true})
-    await confirm.waitFor()
     if(recovery) {
       const expected=["verify","lost","read"]
       const retry=button("Check receipt status")

@@ -6,7 +6,7 @@ from database.multi_tenant_school_management.models import Grade, Class, Student
 from utils.school_pdf import document
 from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from routes.service.school_actions import verified_roles
+from routes.service.school_actions import check_membership_after_lock, verified_roles
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import ParentStudent, Person, SchoolClass, StudentEnrollment, Teacher
@@ -221,6 +221,11 @@ def _learner_portal(db, context):
 
 def _require_family(db, context, student_id):
     sid = context.school_id
+    # Policy and membership changes take the school row for update. Let
+    # family readers run together, but recheck access after a pending edit.
+    if db.query(School.id).filter_by(id=sid).with_for_update(read=True).first() is None:
+        raise HTTPException(403, "Family access required")
+    check_membership_after_lock(db, context)
     if context.role not in ("parent", "guardian") or not db.query(ParentStudent).filter_by(
             school_id=sid, student_id=student_id, parent_id=context.user_id).first():
         raise HTTPException(403, "Family access required")
