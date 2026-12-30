@@ -188,6 +188,17 @@ async function keyboardPan(page, purpose) {
   console.log("PASS simulated visual keyboard, pan, zoom and restore", page.viewportSize().width)
 }
 
+async function settleTheme(page) {
+  // The synthetic class toggle bypasses ThemeProvider's transition handling.
+  // Measure the applied palette, never an intermediate interpolation, and
+  // fail if the controls cannot settle. Do not remove or override their CSS.
+  await page.waitForFunction(() => {
+    document.documentElement.getBoundingClientRect()
+    return !document.getAnimations().some(animation =>
+      animation instanceof CSSTransition && (animation.pending || animation.playState === "running"))
+  }, null, {timeout: 3000})
+}
+
 async function withDarkPalette(page, check) {
   // Exercise the same rendered content with the dark theme stylesheet. Do
   // not write a preference or assume the system theme changed on a device.
@@ -201,9 +212,11 @@ async function withDarkPalette(page, check) {
   })
   try {
     assert.ok(palette.dark && palette.dark !== palette.light, "Dark palette not applied")
+    await settleTheme(page)
     return await check()
   } finally {
     await page.evaluate(value => { document.documentElement.className = value }, palette.original)
+    await settleTheme(page)
   }
 }
 
@@ -328,6 +341,10 @@ async function auditScreen(page, screen) {
       review: incomplete.map(rule => rule.id),
       issues: violations.map(rule => ({
         impact: rule.impact, rule: rule.id, count: rule.nodes.length, targets: rule.nodes.map(node => node.target),
+        contrast: rule.id === "color-contrast" ? rule.nodes.map(node => {
+          const data = node.any.find(check => check.id === "color-contrast")?.data
+          return {tag: node.element?.tagName, fg: data?.fgColor, bg: data?.bgColor, ratio: data?.contrastRatio}
+        }) : undefined,
         containers: [...new Set(rule.nodes.map(node =>
           node.element?.closest("aside,header,main,footer,nav,[data-sidebar]")?.tagName || "unscoped"))]
       }))
