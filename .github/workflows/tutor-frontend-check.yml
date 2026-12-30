@@ -93,7 +93,7 @@ jobs:
         run: |
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
           timeout -k 5s 65s sudo apt-get -o Acquire::Retries=2 update
-          timeout -k 5s 115s sudo apt-get install -y --no-install-recommends orca speech-dispatcher speech-dispatcher-espeak-ng at-spi2-core dbus-x11 openbox xvfb xauth
+          timeout -k 5s 115s sudo apt-get install -y --no-install-recommends orca speech-dispatcher speech-dispatcher-espeak-ng pulseaudio xdotool at-spi2-core dbus-x11 openbox xvfb xauth
           timeout -k 5s 140s xvfb-run -a dbus-run-session -- bash tests/tutor-reader.sh
       - name: Check school session restoration in isolated WebKit
         working-directory: sms-frontend

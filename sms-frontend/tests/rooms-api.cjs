@@ -729,6 +729,94 @@ async function isolateRoutes(context, errors) {
   })
 }
 
+// Run separately from expiry so a valid return must keep the unsaved form.
+// This is desktop Chrome with a mobile viewport and a real history navigation.
+async function historyWithDraft(context, errors) {
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(12000)
+  tab.on("pageerror", e => errors.push(e.message))
+  try {
+    await tab.addInitScript(() => {
+      if (location.pathname !== "/dashboard/operations") return
+      addEventListener("pageshow", event => {
+        if (!event.isTrusted || !sessionStorage.getItem("returnMode")) return
+        if (sessionStorage.getItem("returnType") === null) {
+          sessionStorage.setItem("returnType", event.persisted ? "cache" : "navigation")
+        }
+        if (sessionStorage.getItem("returnMode") !== "restricted") return
+        function sample() {
+          if (/Stay register|Drew north/.test(document.body?.innerText || "")) {
+            sessionStorage.setItem("leaked", "yes")
+          }
+          requestAnimationFrame(sample)
+        }
+        sample()
+      })
+    })
+    const open = tab.getByRole("button", {name: "Hostels and rent", exact: true})
+    const settings = tab.locator("details").filter({hasText: "Boarding settings"})
+    const draft = settings.getByLabel(/Default term rent/)
+    const checked = tab.getByText("Drew north · Checked out")
+    async function edit() {
+      await open.click()
+      await checked.waitFor()
+      await settings.locator("summary").click()
+      await draft.fill("228")
+      assert.ok(await draft.evaluate(node => node === document.activeElement))
+      await tab.goto(origin + "/ready")
+    }
+    async function back(mode) {
+      await tab.evaluate(value => {
+        sessionStorage.removeItem("returnType")
+        sessionStorage.setItem("returnMode", value)
+      }, mode)
+      await tab.goBack({waitUntil: "commit"})
+      if (mode === "restricted") {
+        // A restored document can reload immediately to discard the old role.
+        await tab.waitForFunction(() => {
+          const nav = performance.getEntriesByType("navigation")[0]
+          const restored = sessionStorage.getItem("returnType")
+          return restored === "navigation" || (restored === "cache" && nav?.type === "reload")
+        })
+      } else {
+        await tab.waitForFunction(() => sessionStorage.getItem("returnType") !== null)
+      }
+      return tab.evaluate(() => sessionStorage.getItem("returnType"))
+    }
+    await tab.goto(origin + "/dashboard/operations")
+    await edit()
+    const unchanged = await back("unchanged")
+    if (unchanged === "cache") {
+      await checked.waitFor()
+      assert.equal(await draft.inputValue(), "228")
+      await tab.waitForFunction(node => node === document.activeElement, await draft.elementHandle(), {timeout: 3000})
+      console.log("PASS Chrome retained draft and focus after native cache return")
+      await tab.goto(origin + "/ready")
+    } else {
+      console.log("INCONCLUSIVE Chrome did not cache the unchanged form")
+      await edit()
+    }
+    northFixture("--restrict-north")
+    try {
+      const restricted = await back("restricted")
+      await tab.getByRole("heading", {name: "School Operations", exact: true}).waitFor()
+      await tab.waitForFunction(() => !document.querySelector("dialog[open]"))
+      assert.equal(await open.count(), 0)
+      assert.equal(await draft.count(), 0)
+      assert.equal(await checked.count(), 0)
+      const workspace = await request(tab, "schools/workspace", 200)
+      assert.equal(workspace.role, "registrar")
+      await request(tab, "operations/boarding", 403, workspace.school.id)
+      assert.equal(await tab.evaluate(() => sessionStorage.getItem("leaked")), null)
+      console.log("PASS Chrome restricted history", restricted, "registrar denied, admin draft discarded")
+    } finally {
+      northFixture("--restore-north")
+    }
+  } finally {
+    await tab.close()
+  }
+}
+
 async function historyAfterSession(page, name, errors, endSession, chrome = false) {
   // Reuse only the disposable local cookie, in memory, so the second browser
   // observes server-side expiry or revocation even with its old cookie intact.
@@ -747,6 +835,7 @@ async function historyAfterSession(page, name, errors, endSession, chrome = fals
     assert.ok(cookies[0].secure && cookies[0].httpOnly)
     await context.addCookies(cookies)
     await isolateRoutes(context, errors)
+    if (chrome && name === "north") await historyWithDraft(context, errors)
     const tab = await context.newPage()
     tab.setDefaultTimeout(12000)
     tab.on("pageerror", e => errors.push(e.message))

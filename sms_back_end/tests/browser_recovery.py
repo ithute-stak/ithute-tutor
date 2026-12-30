@@ -73,6 +73,46 @@ def compare():
                   f"{rows} rows and {sequences} sequences")
 
 
+def check_documents(db, actor, sid, foreign):
+    """Exercise the download handler on restored bytes under the school role."""
+    from fastapi import HTTPException
+    from sqlalchemy import text
+    from routes.school_intake import download
+    from utils.school_context import SchoolContext
+
+    membership = db.execute(text("""
+        SELECT id FROM school_memberships WHERE user_id=:actor AND school_id=:sid
+    """), {"actor": actor, "sid": sid}).scalar_one()
+    context = SchoolContext(school_id=sid, user_id=actor, membership_id=membership, role="school_admin")
+    assert db.scalar(text("SELECT row_security_active('application_evidence')"))
+    # No tenant predicate here. A policy failure must be observable even
+    # though the route also checks the school explicitly.
+    files = db.execute(text("""
+        SELECT e.school_id, e.application_id, e.id, e.label, a.intake->>'source' AS source
+          FROM application_evidence e JOIN admission_applications a ON a.id=e.application_id
+    """)).all()
+    assert len(files) == 4 and all(row.school_id == sid for row in files)
+    expected = {
+        ("online", "Record"): b"%PDF-1.4 record.pdf",
+        ("online", "Transfer letter"): b"%PDF-1.4 letter.pdf",
+        ("staff", "Record"): b"%PDF-1.4 record.pdf",
+        ("staff", "Transfer letter"): b"%PDF-1.4 new letter",
+    }
+    for row in files:
+        result = download(row.application_id, row.id, db, context)
+        assert result.body == expected.pop((row.source, row.label))
+        assert result.headers["cache-control"] == "private, no-store"
+        assert result.headers["x-content-type-options"] == "nosniff"
+        assert result.headers["content-disposition"] == f'attachment; filename="document-{row.id}.pdf"'
+    assert not expected
+    try:
+        download(foreign.application_id, foreign.id, db, context)
+    except HTTPException as exc:
+        assert exc.status_code == 404
+    else:
+        raise AssertionError("Foreign document visible after restore")
+
+
 def verify_runtime():
     os.environ["DATABASE_URL"] = RUNTIME
     from sqlalchemy import text
@@ -85,10 +125,14 @@ def verify_runtime():
         raise RuntimeError("Unexpected runtime configuration")
     check_records()
     schools = {}
+    documents = {}
     for name in ("north", "south"):
         with SessionLocal() as db:
             _, sid = admin_scope(db, name)
             schools[name] = sid
+            documents[name] = db.execute(text("""
+                SELECT application_id, id FROM application_evidence WHERE school_id=:sid LIMIT 1
+            """), {"sid": sid}).one()
             assert db.scalar(text("SELECT current_user")) == "browser_runtime"
             assert db.scalar(text("SELECT row_security_active('room_bookings')"))
             assert not db.scalar(text("""
@@ -119,7 +163,9 @@ def verify_runtime():
     assert schools["north"] != schools["south"]
     for name, other in (("north", "south"), ("south", "north")):
         with SessionLocal() as db:
-            admin_scope(db, name)
+            actor, sid = admin_scope(db, name)
+            check_documents(db, actor, sid, documents[other])
+            print("PASS recovered documents", name, "four exact byte fixtures, private headers, foreign 404")
             assert db.execute(text("""
                 UPDATE room_bookings SET purpose='Denied' WHERE school_id=:other
             """), {"other": schools[other]}).rowcount == 0

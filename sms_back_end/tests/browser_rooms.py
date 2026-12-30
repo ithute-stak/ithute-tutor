@@ -177,16 +177,19 @@ def check_records():
             access = db.execute(text("""
                 SELECT actor_id, subject_id, details->>'expected_role', details->>'role'
                 FROM tutor_access_log WHERE school_id=:sid AND action='staff.access'
+                ORDER BY created_at, id
             """), {"sid": sid}).all()
             if name == "north":
                 reviewer = db.execute(text("""
                     SELECT user_id FROM school_memberships WHERE school_id=:sid AND user_id<>:actor
                     AND role='school_admin' AND is_active
                 """), {"sid": sid, "actor": actor}).scalar_one()
-                assert len(access) == 2 and set(access) == {
+                # The visible tab and native history probe each require one
+                # independently reviewed restriction followed by its restoration.
+                assert [tuple(event) for event in access] == [
                     (reviewer, actor, "school_admin", "registrar"),
                     (reviewer, actor, "registrar", "school_admin"),
-                }
+                ] * 2
             else:
                 assert not access
             print("PASS access audit", name, len(access), "staff changes")

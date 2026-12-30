@@ -9,7 +9,7 @@ export HOME="$work" XDG_RUNTIME_DIR="$work/runtime" ACCESSIBILITY_ENABLED=1
 unset NO_AT_BRIDGE
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 cleanup() {
-  for pid in "${reader:-}" "${windows:-}" "${web:-}"; do
+  for pid in "${reader:-}" "${pulse:-}" "${windows:-}" "${web:-}"; do
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
   done
   rm -rf -- "$work"
@@ -30,8 +30,17 @@ export GTK_MODULES=gail:atk-bridge
 export AT_SPI_BUS_ADDRESS=$(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
   --method org.a11y.Bus.GetAddress | cut -d"'" -f2)
 [[ "$AT_SPI_BUS_ADDRESS" == unix:* ]]
+# Use a private null sink. Speech Dispatcher needs an output device even
+# when no audio is retained or played. Only a local Unix socket is loaded.
+pulseaudio -n --daemonize=no --exit-idle-time=-1 \
+  -L module-native-protocol-unix -L 'module-null-sink sink_name=synthetic' \
+  >"$work/pulse.log" 2>&1 &
+pulse=$!
+sleep 2
+kill -0 "$pulse"
+timeout -k 2s 10s spd-say -w "Speech test"
 orca --version
-orca --debug --debug-file="$work/reader.log" >"$work/console" 2>&1 &
+orca --enable=speech --debug --debug-file="$work/reader.log" >"$work/console" 2>&1 &
 reader=$!
 sleep 4
 kill -0 "$reader"
@@ -46,7 +55,9 @@ trace = Path(sys.argv[1]).read_text(errors="replace").splitlines()
 spoken = [line.split("SPEECH OUTPUT:", 1)[1].lower()
           for line in trace if "SPEECH OUTPUT:" in line]
 print("Orca speech events", len(spoken), "trace lines", len(trace))
-for event in ("window:activate", "object:state-changed:focused", "chrome", "traceback", "exception"):
+for event in ("window:activate", "object:state-changed:focused", "chrome", "traceback", "exception",
+              "speech dispatcher", "speech is disabled", "speech enabled", "failed",
+              "locus of focus", "document:load-complete", "event manager"):
     print("Orca diagnostics", event, sum(event in line.lower() for line in trace))
 for label in ("monthly report", "show absences only", "try again", "review application",
               "flagged answers", "occupancy by room", "campus", "book room",

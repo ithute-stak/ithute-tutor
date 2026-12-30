@@ -26,6 +26,16 @@ async function fixture(browser, width, api, exercise) {
     viewport: {width, height: 820}, timezoneId: "Africa/Maseru", serviceWorkers: "block"
   })
   const page = await context.newPage()
+  if (readerMode) {
+    await page.bringToFront()
+    // Give the desktop window actual X11 focus, as well as WebDriver focus.
+    const x = args => require("node:child_process").execFileSync("xdotool", args, {timeout: 3500, encoding: "utf8"})
+    const windows = x(["search", "--sync", "--onlyvisible", "--class", "chrome"]).trim().split("\n")
+    const windowId = windows.at(-1)
+    assert.match(windowId, /^[0-9]+$/)
+    x(["windowactivate", "--sync", windowId])
+    await page.waitForTimeout(650)
+  }
   page.setDefaultTimeout(15000)
   const errors = []
   const paths = new Set()
