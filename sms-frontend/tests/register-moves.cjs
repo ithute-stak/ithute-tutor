@@ -90,6 +90,86 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   await dialog.waitFor({state:"hidden"})
   await page.getByRole("combobox",{name:"Class",exact:true}).selectOption(to.id)
   await page.getByText("1 learner · 2 seats").waitFor()
-  assert.deepEqual(errors,[])
   console.log("PASS class move scoped reads, two lost replies, keyboard recovery, no replay, dated history, cross-school denial")
+
+  const select = page.getByRole("combobox",{name:"Class",exact:true})
+  await select.selectOption(from.id)
+  await page.getByText("2 learners · 25 seats").waitFor()
+  const seats = "school-classes/" + from.link + "/capacity"
+  const assignments = "academic/assignments"
+  const changeSeats = (capacity,expected) => seats + "?capacity=" + capacity + "&expected_capacity=" + expected
+  const patch = (status,capacity,expected,who=actor,school=sid) =>
+    request(page,changeSeats(capacity,expected),status,school,undefined,"PATCH",who)
+  await patch(403,24,25,previous)
+  await patch(403,24,25,actor,south.sid)
+  await patch(409,1,25)
+  await patch(409,24,26)
+  await request(page,register,403,sid,undefined,"GET",previous)
+  const setup = []
+  const watch = req => {
+    const path = new URL(req.url()).pathname.slice("/api/".length)
+    if ([seats,assignments,register,"auth/refresh"].includes(path)) {
+      setup.push([req.method(),path,req.headers()["x-school-id"],req.headers()["x-tutor-expected-actor"]])
+    }
+  }
+  let status
+  const drop = async r => {
+    const response = await r.fetch({timeout:6500,maxRetries:0,maxRedirects:0})
+    status = response.status()
+    await r.abort("failed")
+  }
+  await button("Capacity").click()
+  const field = dialog.getByLabel("Seats")
+  assert.equal(await field.inputValue(),"25")
+  await field.fill("24")
+  await page.route(uri(changeSeats(24,25)),drop,{times:1})
+  await page.route(uri(register),r=>r.abort("internetdisconnected"),{times:1})
+  page.on("request",watch)
+  await button("Update capacity").click()
+  await focused(button("Check class settings"))
+  assert.equal(status,200)
+  assert.equal(await field.count(),0)
+  await page.keyboard.press("Enter")
+  await focused(dialog.getByText("Current capacity for Grade north · A is 24.",{exact:true}))
+  page.off("request",watch)
+  assert.deepEqual(setup,[["PATCH",seats,sid,actor],["GET",register,sid,actor],["GET",register,sid,actor]])
+  assert.equal(await field.inputValue(),"24")
+  await page.keyboard.press("Escape")
+  await dialog.waitFor({state:"hidden"})
+  await page.getByText("2 learners · 24 seats").waitFor()
+  await patch(409,25,25)
+  await patch(200,24,24)
+
+  await select.selectOption(to.id)
+  await page.getByText("1 learner · 2 seats").waitFor()
+  const options = await read(register)
+  const teacher = options.teachers.find(t=>t.name==="Science north")
+  const subject = options.subjects.find(s=>s.name==="Science north" && s.grade===to.grade)
+  const course = {academic_year_id:options.year,teacher_id:teacher.id,subject_id:subject.id,class_id:to.id,term_id:null}
+  const write = assignments + "?current_year_only=true"
+  const assign = (code,data=course,who=actor) => request(page,write,code,sid,data,"POST",who)
+  await assign(403,course,previous)
+  await assign(404,{...course,class_id:south.roll.room})
+  await request(page,assignments,403,sid,undefined,"GET",previous)
+  const [old] = await read(assignments)
+  assert.notEqual(old.academic_year_id,options.year)
+  await assign(409,{...course,academic_year_id:old.academic_year_id})
+  await button("Assign teacher").click()
+  await dialog.getByLabel("Teacher",{exact:true}).selectOption(teacher.id)
+  await dialog.getByLabel("Subject",{exact:true}).selectOption(subject.id)
+  setup.length = 0
+  await page.route(uri(write),drop,{times:1})
+  page.on("request",watch)
+  await button("Assign for current year").click()
+  await focused(dialog.getByText("The full-year teaching assignment is active.",{exact:true}))
+  page.off("request",watch)
+  assert.equal(status,201)
+  assert.deepEqual(setup,[["POST",assignments,sid,actor],["GET",register,sid,actor],["GET",assignments,sid,actor]])
+  await assign(409)
+  assert.deepEqual(await read(assignments+"?subject_id="+south.roll.room),[])
+  const saved = await read(assignments+"?class_id="+to.id)
+  assert.equal(saved.length,1)
+  for (const [k,v] of Object.entries(course)) assert.equal(saved[0][k],v)
+  assert.deepEqual(errors,[])
+  console.log("PASS capacity and assignment, stale year, stale seats, cross-school and actor denial, read-only recovery")
 }

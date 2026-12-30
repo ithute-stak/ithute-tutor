@@ -40,7 +40,11 @@ def assigned(db, context, day):
 
 
 @router.get("")
-def classes(db: Session = Depends(get_db), context: SchoolContext = Depends(readers)):
+def classes(db: Session = Depends(get_db), context: SchoolContext = Depends(readers),
+            response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     sid = context.school_id
     rooms = db.query(Class, SchoolClass, Grade.name).join(
         SchoolClass, SchoolClass.class_id == Class.id

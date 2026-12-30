@@ -1826,6 +1826,8 @@ async function isolateRoutes(context, errors) {
     const url = new URL(req.url())
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
+    if (path === "/api/academic/assignments" && req.method() === "POST") return route.continue()
+    if (/^\/api\/school-classes\/[0-9a-f-]+\/capacity$/.test(path) && req.method() === "PATCH") return route.continue()
     if (["/api/academic/assignments", "/api/portal/me"].includes(path) && req.method() === "GET") return route.continue()
     if (path === "/ready" || /^\/api\/(auth|schools|admissions|rooms|workspace\/register|learner-leave|lesson-register|operations\/boarding)(\/|$)/.test(path)) return route.continue()
     if (req.method() !== "GET") {

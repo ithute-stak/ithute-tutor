@@ -375,6 +375,9 @@ def check_records():
             from routes.service.capacity import occupancy
             moves = db.execute(text("""SELECT actor_id, subject_id, details FROM tutor_access_log
                 WHERE school_id=:sid AND action='student.move'"""), {"sid":sid}).all()
+            setup = db.execute(text("""SELECT action, actor_id, details FROM tutor_access_log
+                WHERE school_id=:sid AND action IN ('class.capacity','teaching.assign') ORDER BY action"""),
+                {"sid":sid}).all()
             if name == "north":
                 rooms = dict(db.query(Class.name, Class.id).join(SchoolClass, SchoolClass.class_id == Class.id)
                              .filter(SchoolClass.school_id == sid).all())
@@ -392,8 +395,20 @@ def check_records():
                 assert (active.start_date - past.end_date).days == 1
                 assert all(m.classroom_id == rooms["A"] for m in marks)
                 assert [occupancy(db, sid, rooms[k]) for k in ("A","B")] == [2,1]
+                from database.multi_tenant_school_management.models.academic_core import AcademicYear, TeachingAssignment
+                year = db.query(AcademicYear).filter_by(school_id=sid, is_current=True).one()
+                assignment = db.query(TeachingAssignment).filter_by(school_id=sid, class_id=rooms["B"]).one()
+                assert assignment.is_active and assignment.academic_year_id == year.id and assignment.term_id is None
+                assert db.query(SchoolClass).filter_by(school_id=sid, class_id=rooms["A"]).one().capacity == 24
+                assert [tuple(row) for row in setup] == [
+                    ("class.capacity", reviewer, dict(room=str(rooms["A"]), before=25, after=24)),
+                    ("teaching.assign", reviewer, dict(id=str(assignment.id), class_id=str(rooms["B"]),
+                        teacher_id=str(assignment.teacher_id), subject_id=str(assignment.subject_id),
+                        academic_year_id=str(year.id), term_id=None, is_class_teacher=False))
+                ]
             else:
-                assert not moves
+                assert not moves and not setup
+            print("PASS capacity and teaching audit", name, len(setup), "events")
             print("PASS transfer audit", name, len(moves), "moves, historical marks intact")
             check_boarding(db, actor, sid, reviewer if name == "north" else None)
             print("PASS boarding audit", name, "two stays retained, nine original events, no remaining nights, invoices or payments")
@@ -460,7 +475,8 @@ def main():
         return
     if sys.argv[1:] == ["--move-class"]:
         # Add a destination only after the original single-class flows.
-        from database.multi_tenant_school_management.models import Class, SchoolClass
+        from database.multi_tenant_school_management.models import Class, SchoolClass, SchoolGradeSubject, Subject
+        from database.multi_tenant_school_management.models.academic_core import AcademicYear
         with SessionLocal() as db:
             _, sid = admin_scope(db, "north")
             source = db.query(Class).join(SchoolClass, SchoolClass.class_id == Class.id).filter(
@@ -469,6 +485,11 @@ def main():
             db.add(destination)
             db.flush()
             db.add(SchoolClass(school_id=sid, class_id=destination.id, capacity=2))
+            years = db.query(AcademicYear).filter_by(school_id=sid)
+            years.update({AcademicYear.is_current:False})
+            assert years.filter_by(name="Boarding fixture").update({AcademicYear.is_current:True}) == 1
+            subject = db.query(Subject).filter_by(name="Science north").one()
+            db.add(SchoolGradeSubject(school_id=sid, grade_id=source.grade_id, subject_id=subject.id))
             db.commit()
         return
     if sys.argv[1:] == ["--expire-north"]:
@@ -519,8 +540,11 @@ def main():
             raise RuntimeError("Unexpected central refresh cookie in local test")
         return auth.refresh(request)
 
+    from routes import school_classes
+    api.router.routes.extend(route for route in school_classes.router.routes
+                             if route.path == "/school-classes/{school_class_id}/capacity" and "PATCH" in route.methods)
     api.router.routes.extend(route for route in academic_core.router.routes
-                             if route.path == "/academic/assignments" and "GET" in route.methods)
+                             if route.path == "/academic/assignments" and route.methods & {"GET","POST"})
     api.router.routes.extend(route for route in portal.router.routes
                              if route.path == "/portal/me" and "GET" in route.methods)
     # Only the settings and appearance endpoints. No inbox or notification actions.

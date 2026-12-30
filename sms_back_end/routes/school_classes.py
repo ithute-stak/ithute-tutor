@@ -7,6 +7,8 @@ from database.multi_tenant_school_management.models import SchoolClass
 from database.multi_tenant_school_management.schemas.school_class import SchoolClassCreate
 from database.session import get_db
 from routes.service.capacity import peak_occupancy
+from routes.service.school_actions import check_membership_after_lock, verified_roles
+from routes.workspace_access import lock_admins, record
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/school-classes", tags=["School Classes"])
@@ -64,22 +66,30 @@ def update_capacity(
     school_class_id: UUID,
     capacity: int,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles("school_admin", "principal", "vice_principal", "registrar")),
+    context: SchoolContext = Depends(verified_roles("school_admin", "principal", "vice_principal", "registrar")),
+    expected_capacity: int | None = None,
 ):
     if capacity < 1:
         raise HTTPException(status_code=400, detail="Capacity must be at least 1")
+    lock_admins(db, context.school_id)
+    check_membership_after_lock(db, context)
     school_class = (
         db.query(SchoolClass)
         .filter(
             SchoolClass.id == school_class_id,
             SchoolClass.school_id == context.school_id,
         )
-        .with_for_update().first()
+        .populate_existing().with_for_update().first()
     )
     if not school_class:
         raise HTTPException(status_code=404, detail="School class not found")
+    if expected_capacity is not None and expected_capacity != school_class.capacity:
+        raise HTTPException(409, "Class capacity changed. Review the current seat count.")
     if capacity < peak_occupancy(db, context.school_id, school_class.class_id):
         raise HTTPException(409, "Capacity is below current enrolment")
+    if capacity != school_class.capacity:
+        record(db, context.school_id, context.user_id, "class.capacity",
+               dict(room=str(school_class.class_id), before=school_class.capacity, after=capacity))
     school_class.capacity = capacity
     db.commit()
     db.refresh(school_class)

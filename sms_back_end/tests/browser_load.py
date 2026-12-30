@@ -78,7 +78,12 @@ async def exercise_receipts(clients, ids):
         assert len(before["stays"]) == 2 and before["summary"]["reserved"] == 0
         [term] = [t for t in before["terms"] if t["name"] == "Boarding term"]
         [room] = [r for r in before["rooms"] if r["hostel"] == "West" and r["room"] == "Suite"]
-        learners = [s["id"] for s in before["students"] if s["year"] == term["year"]]
+        # Class moves place additional learners in this academic year.
+        # Race the two original boarders against the same two beds.
+        numbers = {f"{name}-Drew", f"{name}-Ellis"}
+        boarders = [s for s in before["students"] if s["year"] == term["year"] and s["number"] in numbers]
+        assert {s["number"] for s in boarders} == numbers
+        learners = [s["id"] for s in boarders]
         assert len(set(learners)) == len(learners) == 2
         day = date.fromisoformat(before["today"])
         # Four combinations include independently valid learner and bed pairs.
@@ -285,6 +290,20 @@ async def exercise_move_races(first, reviewer, ids):
                     return
                 await asyncio.sleep(.02)
 
+    async def contend(winner, loser):
+        async with asyncio.TaskGroup() as tasks:
+            with SessionLocal() as db:
+                admin_scope(db, "north")
+                db.execute(text("SET LOCAL statement_timeout='6s'"))
+                lock_admins(db,sid)
+                one = tasks.create_task(winner())
+                await wait_for_blocked(db,1,one)
+                two = tasks.create_task(loser())
+                await wait_for_blocked(db,2,two)
+                assert not one.done()
+                db.rollback()
+        return one, two
+
     for move_first, name in ((False,"Avery north"), (True,"Blake north")):
         [row] = [r for r in rows if r["name"] == name]
         payload = dict(destination=target["id"], enrollment=row["enrollment"], expected_day=day)
@@ -297,17 +316,7 @@ async def exercise_move_races(first, reviewer, ids):
                                     json={"day":day, "marks":{row["id"]:"present"}})
 
         winner, loser = (move,mark) if move_first else (mark,move)
-        async with asyncio.TaskGroup() as tasks:
-            with SessionLocal() as db:
-                admin_scope(db, "north")
-                db.execute(text("SET LOCAL statement_timeout='6s'"))
-                lock_admins(db,sid)
-                one = tasks.create_task(winner())
-                await wait_for_blocked(db,1,one)
-                two = tasks.create_task(loser())
-                await wait_for_blocked(db,2,two)
-                assert not one.done()
-                db.rollback()
+        one, two = await contend(winner, loser)
         assert one.result().status_code == 200, one.result().status_code
         assert two.result().status_code == 409, two.result().status_code
         detail = two.result().json()["detail"]
@@ -338,12 +347,58 @@ async def exercise_move_races(first, reviewer, ids):
         assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='student.move'")) == 0
     print("PASS move and attendance contention, both lock orders, stale replays denied, seats, history and actors matched")
 
+    # Both administrators have seen the same seat count. Only the first
+    # change can be accepted. Neither losing request may add an audit row.
+    assert source["capacity"] == 24
+    seats = "/api/school-classes/" + source["link"] + "/capacity"
+    async def resize(client, user, size):
+        return await client.patch(seats, headers=headers(user), params={"capacity":size,"expected_capacity":24})
+
+    one, two = await contend(lambda: resize(first,actor,23), lambda: resize(reviewer,other,22))
+    assert (one.result().status_code, two.result().status_code) == (200,409)
+    assert "capacity changed" in two.result().json()["detail"]
+    updated = await reviewer.get(path, headers=headers(other))
+    assert updated.status_code == 200 and updated.json()["rooms"][0]["capacity"] == 23
+
+    assignments = "/api/academic/assignments"
+    data = options.json()
+    course = dict(academic_year_id=data["year"], teacher_id=data["teachers"][0]["id"],
+                  subject_id=data["subjects"][0]["id"], class_id=source["id"])
+    async def assign(client,user):
+        return await client.post(assignments, headers=headers(user), json=course, params={"current_year_only":True})
+
+    one, two = await contend(lambda: assign(reviewer,other), lambda: assign(first,actor))
+    assert (one.result().status_code, two.result().status_code) == (201,409)
+    assert "already covers" in two.result().json()["detail"]
+    found = await first.get(assignments, headers=headers(actor), params=course)
+    assert found.status_code == 200 and found.json() == [one.result().json()]
+    with SessionLocal() as db:
+        admin_scope(db,"north")
+        logs = db.execute(text("""SELECT action, actor_id, details FROM tutor_access_log
+            WHERE school_id=:sid AND action IN ('class.capacity','teaching.assign')"""), dict(sid=sid)).all()
+        assert len(logs) == 4
+        [resize_event] = [e for e in logs if e.action=="class.capacity" and e.details["before"]==24]
+        assert resize_event.actor_id == actor and resize_event.details == dict(room=source["id"],before=24,after=23)
+        [new] = [e for e in logs if e.action=="teaching.assign" and e.details["class_id"]==source["id"]]
+        assert new.actor_id == other and new.details == dict(**course,term_id=None,is_class_teacher=False,
+                                                            id=one.result().json()["id"])
+    with SessionLocal() as db:
+        admin_scope(db,"south")
+        assert db.scalar(text("""SELECT count(*) FROM tutor_access_log
+            WHERE action IN ('class.capacity','teaching.assign')""")) == 0
+    print("PASS capacity and teaching contention, two stale saves denied, one event per winner")
+
 
 async def exercise(stack):
     from routes import admissions, auth, boarding, rooms, register, school_intake
 
     api = FastAPI(openapi_url=None)
     api.router.routes.extend(r for r in auth.router.routes if r.path == "/auth/school/login")
+    from routes import school_classes, academic_core
+    api.router.routes.extend(r for r in school_classes.router.routes
+                             if r.path == "/school-classes/{school_class_id}/capacity" and "PATCH" in r.methods)
+    api.router.routes.extend(r for r in academic_core.router.routes
+                             if r.path == "/academic/assignments" and r.methods & {"GET","POST"})
     api.include_router(rooms.router)
     api.include_router(boarding.router)
     api.include_router(register.router)
