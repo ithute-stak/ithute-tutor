@@ -42,6 +42,52 @@ def connect(database):
     return db
 
 
+# PostgreSQL 16 can deparse an IN list as a varchar array cast to
+# text[], then distribute the cast among its literals on re-import.
+# Accept only that spelling change for simple literals in ANY expressions.
+# Never remove predicates, sort values, or coerce arbitrary SQL expressions.
+_VARCHAR = r"'[a-zA-Z0-9_ -]+'::character varying"
+_ARRAY_CAST = re.compile(rf"ANY \(\(ARRAY\[({_VARCHAR}(?:, {_VARCHAR})*)\]\)::text\[\]\)")
+
+
+def comparable(label, row):
+    def normalize(value):
+        if value is None:
+            return None
+        return _ARRAY_CAST.sub(
+            lambda match: "ANY (ARRAY[" + ", ".join(
+                f"({item})::text" for item in match[1].split(", ")
+            ) + "])", value)
+
+    if label == "policies":
+        return (*row[:6], normalize(row[6]), normalize(row[7]))
+    if label == "constraints":
+        return (*row[:4], normalize(row[4]))
+    return row
+
+
+def check_comparator():
+    source = "status = ANY ((ARRAY['under_review'::character varying, 'accepted'::character varying])::text[])"
+    restored = "status = ANY (ARRAY[('under_review'::character varying)::text, ('accepted'::character varying)::text])"
+
+    def policy(expression, role="staff", command="SELECT"):
+        return comparable("policies", ("public", "terms", "scope", "PERMISSIVE", [role], command,
+                                       "school_id = current_school() AND " + expression, None))
+
+    def constraint(expression):
+        return comparable("constraints", ("public", "applications", "status", True, f"CHECK ({expression})"))
+
+    assert policy(source) == policy(restored)
+    assert constraint(source) == constraint(restored)
+    assert policy(source) != policy(restored, "public")
+    assert policy(source) != policy(restored, command="ALL")
+    for altered in (restored.replace("accepted", "rejected"), restored.replace("ANY", "ALL"),
+                    restored.replace("::text", "::varchar"), restored + " OR true"):
+        assert policy(source) != policy(altered)
+        assert constraint(source) != constraint(altered)
+    print("PASS recovery comparator rejects altered grants, commands, predicates, casts and values")
+
+
 def compare_definitions(src, dest):
     """Compare portable definitions, never database-local object identifiers."""
     checks = {
@@ -89,6 +135,12 @@ def compare_definitions(src, dest):
         dest.execute(query)
         original = src.fetchall()
         restored = dest.fetchall()
+        if original != restored and label in ("policies", "constraints"):
+            changed = sum(a != b for a, b in zip(original, restored))
+            original = [comparable(label, row) for row in original]
+            restored = [comparable(label, row) for row in restored]
+            if original == restored:
+                print("PASS recovery equivalent varchar array casts", label, changed)
         if original != restored:
             differences.append(label)
             # Report only catalog identifiers and limited definition changes.
@@ -99,12 +151,12 @@ def compare_definitions(src, dest):
                     continue
                 fields = [i for i, (x, y) in enumerate(zip(left, right)) if x != y]
                 print("Object", left[:2], right[:2], "columns", fields)
-                if label == "policies":
+                if label in ("policies", "constraints"):
                     for i in fields:
                         x, y = str(left[i]), str(right[i])
                         offset = next((n for n, pair in enumerate(zip(x, y)) if pair[0] != pair[1]),
                                       min(len(x), len(y)))
-                        print("Policy column", i, "at", offset,
+                        print("Definition column", i, "at", offset,
                               repr(x[max(0, offset-45):offset+80]), repr(y[max(0, offset-45):offset+80]))
                 break
         if not original and label != "triggers":
@@ -261,6 +313,7 @@ if __name__ == "__main__":
     if (not __debug__ or os.getenv("GITHUB_ACTIONS") != "true"
             or not re.fullmatch(r"[0-9a-f]{12}(?:[0-9a-f]{52})?", container)):
         raise RuntimeError("Requires the Actions browser database service and assertions")
+    check_comparator()
     if sys.argv[1:] == ["--schema-only"]:
         target = restore(container, schema_only=True)
         with closing(connect(SOURCE)) as original, closing(connect(target)) as recovered:
