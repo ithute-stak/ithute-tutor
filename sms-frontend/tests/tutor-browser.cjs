@@ -348,6 +348,7 @@ async function attendance(browser, width, backgroundSwitch = false) {
     assert.match(await list.first().textContent(), /North pupil 0/)
     const filter = dialog.getByLabel("Show absences only")
     await filter.focus()
+    if (readerMode) await page.waitForTimeout(750)
     await page.keyboard.press("Space")
     assert.equal(await filter.isChecked(), false)
     assert.equal(await list.count(), 3)
@@ -465,6 +466,7 @@ async function review(browser, width) {
     await dialog.getByText("Flagged for review").waitFor()
     await scanScreen(page, "admissions")
     await flag.focus()
+    if (readerMode) await page.waitForTimeout(750)
     await page.keyboard.press("Space")
     assert.ok(await flag.isChecked())
     assert.ok(await button("Approve").isDisabled())
@@ -483,7 +485,9 @@ async function review(browser, width) {
     await button("Decision").click()
     assert.ok(await button("Approve").isDisabled())
     await flag.check()
-    await button("Approve").click()
+    await keyboardOpen(button("Approve"))
+    await dialog.getByRole("status").filter({hasText: "Application accepted."}).waitFor()
+    if (readerMode) await page.waitForTimeout(1200)
     await button("Placement and guardian").click()
     await dialog.getByText(/Otherwise contact a school administrator/).waitFor()
     assert.equal(await button("Enrol & link guardian").count(), 0)
@@ -511,18 +515,36 @@ async function occupancy(browser, width) {
     id, campus, hostel, room, active: true, revision: 1,
     beds: beds === 3 ? ["A", "B", "C"] : ["A"], holds: held ? ["C"] : []
   }))
+  let attempts = 0
+  let departed = false
+  let interrupt = false
   await staff(browser, width, "hostel_master", async (url, request) => {
+    if (url.pathname === "/api/operations/boarding/stays/" + id(50)) {
+      assert.equal(request.method(), "POST")
+      assert.equal(request.headers()["x-school-id"], north.id)
+      assert.deepEqual(request.postDataJSON(), {school_id: north.id, action: "check_out"})
+      assert.equal(departed, false)
+      if (++attempts === 1) return Response.json({detail: "Refresh the stay before checkout."}, {status: 409})
+      departed = true
+      interrupt = true
+      Object.assign(occupancy[0], {occupied: 0, available: 2})
+      return {id: id(50)}
+    }
     if (url.pathname !== "/api/operations/boarding") return
     assert.equal(request.method(), "GET")
     assert.equal(request.headers()["x-school-id"], north.id)
+    if (interrupt) {
+      interrupt = false
+      return Response.json({detail: "Register temporarily unavailable."}, {status: 503})
+    }
     return {
       today, occupancy, rooms, currency: "LSL", finance: false, manage: false, operate: true, can_bill: false,
       policy: {enabled: true, billing: "estimate", rent: "0.00", allow_wardens: true},
-      summary: {capacity: 4, occupied: 1, available: 2, held: 1, reserved: 1, conflicts: 0},
+      summary: {capacity: 4, occupied: departed ? 0 : 1, available: departed ? 3 : 2, held: 1, reserved: 1, conflicts: 0},
       students: [], wardens: {}, terms: [],
       stays: [0, 2].map(i => ({
         id: id(50+i), room_id: rooms[i].id, name: "Private learner " + i, term: "First",
-        hostel: "West", room: rooms[i].room, bed: "A", status: i ? "reserved" : "in_house",
+        hostel: "West", room: rooms[i].room, bed: "A", status: i ? "reserved" : departed ? "departed" : "in_house", checked_out: !i && departed ? today : null,
         arrival: today, departure: "2027-01-22", estimate: "0.00", currency: "LSL"
       }))
     }
@@ -537,6 +559,10 @@ async function occupancy(browser, width) {
     await report.getByText("1 of 5 beds occupied · 20.00%").waitFor()
     assert.equal(await report.getByRole("heading", {level: 3}).count(), await report.locator("article").count())
     await scanScreen(page, "occupancy")
+    if (readerMode) {
+      await report.getByRole("combobox", {name: /^Campus/}).focus()
+      await page.waitForTimeout(800)
+    }
     await report.getByRole("combobox", {name: /^Campus/}).selectOption({label: "No campus assigned"})
     await report.getByText("1 of 4 beds occupied · 25.00%").waitFor()
     await report.getByRole("combobox", {name: /^Hostel/}).selectOption({label: "West"})
@@ -553,6 +579,36 @@ async function occupancy(browser, width) {
       '"2027-01-15","","West","A, 1","3","1","0","1","1","0","33.33"'
     ])
     console.log("PASS occupancy", width, "warden controls, campus and hostel filters, exact nameless CSV")
+
+    const checkout = page.getByRole("button", {name: "Check out", exact: true})
+    page.once("dialog", d => d.dismiss())
+    await keyboardOpen(checkout)
+    assert.equal(attempts, 0)
+    page.once("dialog", d => d.accept())
+    await keyboardOpen(checkout)
+    const conflict = page.getByRole("status").filter({hasText: "Refresh the stay before checkout."})
+    await conflict.waitFor()
+    await page.waitForFunction(el => document.activeElement === el, await conflict.elementHandle(), {timeout: 3000})
+    assert.equal(attempts, 1)
+    assert.equal(departed, false)
+    await report.getByText("1 of 3 beds occupied · 33.33%").waitFor()
+    await page.getByRole("button", {name: "Refresh", exact: true}).click()
+    await page.waitForFunction(el => !el.disabled, await checkout.elementHandle(), {timeout: 3000})
+    page.once("dialog", d => d.accept())
+    await keyboardOpen(checkout)
+    const retry = page.getByRole("button", {name: "Reload", exact: true})
+    await retry.waitFor()
+    await page.waitForFunction(el => document.activeElement === el, await retry.elementHandle(), {timeout: 3000})
+    await page.getByRole("status").filter({hasText: "Checkout saved. Could not refresh the register."}).waitFor()
+    assert.equal(await checkout.count(), 0)
+    if (readerMode) await page.waitForTimeout(1100)
+    await page.keyboard.press("Enter")
+    const result = page.getByRole("heading", {name: "Private learner 0 · Checked out"})
+    await result.waitFor()
+    await page.waitForFunction(el => document.activeElement === el, await result.elementHandle(), {timeout: 3000})
+    assert.equal(await checkout.count(), 0)
+    assert.equal(attempts, 2)
+    console.log("PASS checkout recovery", width, "cancel, conflict, saved once, read-only reload and focus on checked-out stay")
   })
 }
 
@@ -600,7 +656,7 @@ async function booking(browser, width) {
     await dialog.getByLabel("People attending").fill("12")
     await dialog.getByLabel("Start time").fill("08:59")
     await dialog.getByLabel("End time").fill("10:00")
-    await button("Save booking").click()
+    await keyboardOpen(button("Save booking"))
     await dialog.getByRole("status").filter({hasText: conflict}).waitFor()
     assert.equal(await dialog.getByLabel("Purpose").inputValue(), "Lab practical")
     await scanScreen(page, "booking")
@@ -619,7 +675,7 @@ async function booking(browser, width) {
 async function main() {
   if (readerMode) {
     const browser = await chromium.launch({channel: "chrome", headless: false, slowMo: 90,
-      args: ["--force-renderer-accessibility", "--disable-background-networking"]})
+      args: ["--force-renderer-accessibility=complete", "--disable-background-networking", "--ozone-platform=x11"]})
     try {
       await attendance(browser, 1280, true)
       await review(browser, 1280)

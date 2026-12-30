@@ -5,7 +5,8 @@ set -euo pipefail
 [[ -z "${BROWSER_PASSWORD:-}" && -z "${DATABASE_URL:-}" ]]
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/reader.XXXXXXXX")
-export HOME="$work" XDG_RUNTIME_DIR="$work/runtime" NO_AT_BRIDGE=0
+export HOME="$work" XDG_RUNTIME_DIR="$work/runtime" ACCESSIBILITY_ENABLED=1
+unset NO_AT_BRIDGE
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 cleanup() {
   for pid in "${reader:-}" "${windows:-}" "${web:-}"; do
@@ -20,7 +21,15 @@ curl -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 4 http://127.
 openbox >"$work/windows.log" 2>&1 &
 windows=$!
 gsettings set org.gnome.desktop.interface toolkit-accessibility true
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true
+for flag in IsEnabled ScreenReaderEnabled; do
+  gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+    --method org.freedesktop.DBus.Properties.Set org.a11y.Status "$flag" '<true>'
+done
 export GTK_MODULES=gail:atk-bridge
+export AT_SPI_BUS_ADDRESS=$(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+  --method org.a11y.Bus.GetAddress | cut -d"'" -f2)
+[[ "$AT_SPI_BUS_ADDRESS" == unix:* ]]
 orca --version
 orca --debug --debug-file="$work/reader.log" >"$work/console" 2>&1 &
 reader=$!
@@ -37,10 +46,16 @@ trace = Path(sys.argv[1]).read_text(errors="replace").splitlines()
 spoken = [line.split("SPEECH OUTPUT:", 1)[1].lower()
           for line in trace if "SPEECH OUTPUT:" in line]
 print("Orca speech events", len(spoken), "trace lines", len(trace))
+for event in ("window:activate", "object:state-changed:focused", "chrome", "traceback", "exception"):
+    print("Orca diagnostics", event, sum(event in line.lower() for line in trace))
 for label in ("monthly report", "show absences only", "try again", "review application",
               "flagged answers", "occupancy by room", "campus", "book room",
-              "save booking", "weekly period already uses"):
+              "save booking", "weekly period already uses", "application accepted",
+              "could not verify", "check out", "checkout saved", "refresh the stay",
+              "reload", "checked out"):
     print("Orca match", label, sum(label in line for line in spoken))
+if not any(label in line for line in spoken for label in ("try again", "occupancy by room", "book room", "check out", "review application", "show absences only", "save booking")):
+    print("INCONCLUSIVE Orca did not announce a verified Tutor control")
 if not spoken:
     raise SystemExit("No speech output captured")
 PY

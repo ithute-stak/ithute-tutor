@@ -1,6 +1,6 @@
 "use client"
 
-import {useEffect,useState} from "react"
+import {useEffect,useRef,useState} from "react"
 import {RoomOccupancy, type OccupancyRow} from "./boarding-occupancy"
 import {BedDouble, Wrench} from "lucide-react"
 import api from "@/lib/axios-setup"
@@ -28,30 +28,60 @@ export function Boarding({school}:{school:string}){
   const [error,fail]=useState("")
   const [tick,bump]=useState(0)
   const [notice,show]=useState("")
+  const [checkout,setCheckout]=useState<string>()
+  const result=useRef<HTMLHeadingElement>(null)
+  const reload=useRef<HTMLButtonElement>(null)
+  const feedback=useRef<HTMLParagraphElement>(null)
+  const trigger=useRef<Element|null>(null)
+  function refresh(){
+    start(true)
+    bump(n=>n+1)
+  }
   useEffect(()=>{
     const controller=new AbortController()
     api.get<Data>(path,{...config(school),signal:controller.signal}).then(r=>{
-      if(!controller.signal.aborted){set(r.data);fail("")}
-    }).catch(e=>{if(!controller.signal.aborted){set(undefined);fail(failure(e))}})
+      if(!controller.signal.aborted){set(r.data);fail("");start(false)}
+    }).catch(e=>{if(!controller.signal.aborted){set(undefined);fail(failure(e));start(false)}})
     return ()=>controller.abort()
   },[school,tick])
+  useEffect(()=>{
+    if(!checkout||busy)return
+    if(!data){
+      // Reload the register, never replay an acknowledged checkout.
+      reload.current?.focus()
+      return
+    }
+    const target=result.current??feedback.current
+    if(document.activeElement===document.body||document.activeElement===reload.current||document.activeElement===trigger.current){
+      target?.focus()
+    }
+    trigger.current=null
+    setCheckout(undefined)
+  },[checkout,busy,data])
   const save:Save=async(url,body,method="put")=>{
     if(busy)return
     start(true);fail("");show("")
+    const departure="action" in body&&body.action==="check_out" ? url.slice("/stays/".length) : undefined
+    if(departure)trigger.current=document.activeElement
     try{
       const r=await api[method](path+url,{...body,school_id:school},config(school))
-      show(r.data.error|| (r.data.invoice?"Rent invoice linked.":r.data.estimate?"Bed reserved · estimated rent "+r.data.currency+" "+r.data.estimate:"Boarding record saved."))
-      bump(n=>n+1)
-    }catch(e){fail(failure(e))}finally{start(false)}
+      if(departure)setCheckout(departure)
+      show(r.data.error|| (departure?"Checkout saved.":r.data.invoice?"Rent invoice linked.":r.data.estimate?"Bed reserved · estimated rent "+r.data.currency+" "+r.data.estimate:"Boarding record saved."))
+      refresh()
+    }catch(e){
+      fail(failure(e))
+      if(departure)setCheckout(departure)
+      start(false)
+    }
   }
-  if(!data)return <div className={panel}><p role="status">{error||"Loading boarding…"}</p>
-    {error&&<Button variant="outline" onClick={()=>bump(n=>n+1)}>Reload</Button>}</div>
+  if(!data)return <div className={panel}><p role="status" id="boarding-load">{error?(checkout?"Checkout saved. Could not refresh the register. "+error:error):"Loading boarding…"}</p>
+    {error&&<Button ref={reload} aria-describedby="boarding-load" variant="outline" disabled={busy} onClick={refresh}>Reload</Button>}</div>
   const {policy:p,summary:s}=data
   return <div className="min-w-0 space-y-4 wrap-anywhere">
     <section className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-xl font-semibold"><BedDouble/>Hostels and rent</h2>
-        <Button variant="outline" disabled={busy} onClick={()=>bump(n=>n+1)}>Refresh</Button>
+        <Button variant="outline" disabled={busy} onClick={refresh}>Refresh</Button>
       </div>
       <p className={muted}>{p.enabled?({estimate:"Estimates only",manual:"Approve rent after checkout",checkout:"Checkout issues rent invoices automatically. Overstays require approval."})[p.billing]:"Boarding is disabled for this school."}</p>
       {data.manage&&<details open={!p.enabled} key={p.revision}>
@@ -88,7 +118,7 @@ export function Boarding({school}:{school:string}){
         {s.conflicts>0&&<p role="alert">{s.conflicts} reserved beds still have an occupant. Check departures before arrival.</p>}
       </>}
     </section>
-    {(error||notice)&&<p role="status" className={"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary")}>{error||notice}</p>}
+    <p role="status" ref={feedback} tabIndex={-1} className={error||notice?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{error||notice}</p>
     {p.enabled&&<>
       {data.finance&&<RentReport data={data} busy={busy} save={save}/>}
       <section className={panel}>
@@ -108,7 +138,7 @@ export function Boarding({school}:{school:string}){
         <h3 className="font-semibold">Stay register</h3>
         {!data.stays.length&&<p className={muted}>No reservations yet.</p>}
         {data.stays.map(r=><article key={r.id} className="space-y-2 border-t pt-4 text-sm">
-          <strong>{r.name} · {labels[r.status]}</strong>
+          <h4 ref={checkout===r.id&&!error?result:undefined} tabIndex={-1} className="scroll-mt-32 font-bold">{r.name} · {labels[r.status]}</h4>
           <p>{r.hostel} · {r.room} · Bed {r.bed} · {r.term}</p>
           <p>{r.checked_in||r.arrival} → {r.checked_out||r.departure}</p>
           <p className={muted}>{r.rent?.posted?"Rent invoiced · "+r.currency+" "+r.rent.amount:r.estimate===null?"Overstay · rent review required":"Estimated rent · "+r.currency+" "+r.estimate}</p>

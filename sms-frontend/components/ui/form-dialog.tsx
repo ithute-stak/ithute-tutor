@@ -29,7 +29,9 @@ export function FormDialog({title, children, trigger, feedback, busy, defaultOpe
 
   const editor = <fieldset disabled={busy} className="min-w-0 space-y-4">
     {children}
-    {feedback && <div role="status" className="rounded-lg bg-secondary p-3">{feedback}</div>}
+    {/* Establish the live region before the first response arrives. */}
+    {feedback !== undefined && <div role="status" aria-atomic="true"
+      className={feedback ? "rounded-lg bg-secondary p-3" : "sr-only"}>{feedback}</div>}
   </fieldset>
   return <Dialog open={open} onOpenChange={next => {
     if (!next && onDismiss) onDismiss()
