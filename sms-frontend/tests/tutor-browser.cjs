@@ -723,7 +723,7 @@ async function occupancy(browser, width) {
     if (url.pathname === "/api/operations/boarding/stays/" + id(50)) {
       assert.equal(request.method(), "POST")
       assert.equal(request.headers()["x-school-id"], north.id)
-      assert.deepEqual(request.postDataJSON(), {school_id: north.id, action: "check_out", policy_revision: 3})
+      assert.deepEqual(request.postDataJSON(), {school_id: north.id, action: "check_out", policy_revision: 3, expected_actor: id(99)})
       assert.equal(departed, false)
       if (++attempts === 1) return Response.json({detail: "Refresh the stay before checkout."}, {status: 409})
       departed = true

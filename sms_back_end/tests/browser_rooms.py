@@ -2,6 +2,7 @@
 import os
 import sys
 from pathlib import Path
+from uuid import UUID
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -176,6 +177,11 @@ def check_boarding(db, actor, sid, reviewer):
         "boarding.cancel", "boarding.check_in", "boarding.check_out", "boarding.policy",
         "boarding.reserve", "boarding.reserve", "boarding.room", "boarding.room", "boarding.room",
     ]
+    reservations = {row.target: row.details.get("reservation_ref") for row in events
+                    if row.action == "boarding.reserve"}
+    assert UUID(reservations[str(first.id)]).version == 4
+    assert reservations[str(second.id)] is None
+    print("PASS reservation receipt audit", "one browser reservation and one legacy reservation")
     for stay, expected in [(first, ["boarding.check_in", "boarding.check_out", "boarding.reserve"]),
                            (second, ["boarding.cancel", "boarding.reserve"])]:
         assert sorted(row.action for row in events if row.target == str(stay.id)) == expected

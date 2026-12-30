@@ -385,16 +385,88 @@ async function boarding(page, name, width, sid, other) {
   const student = first => data.students.find(s => s.name === first + " " + name && s.year === term.year)
   const drew = student("Drew"), ellis = student("Ellis")
   const form = page.locator("form").filter({has: button("Reserve bed")})
-  await form.getByLabel("Term").selectOption(term.id)
-  await form.getByLabel("Learner").selectOption(drew.id)
-  await form.getByLabel("Room").selectOption(suite.id)
-  assert.deepEqual(await form.locator('select[name="bed"] option').allTextContents(), ["Choose bed", "A", "B"])
-  await form.getByLabel("Bed").selectOption("A")
   const departure = new Date(Date.parse(data.today) + 2 * 86400000).toISOString().slice(0, 10)
-  await form.getByLabel("Departure").fill(departure)
-  const stay = await submit("Reserve bed", "/stays")
+  async function fillReservation() {
+    await form.getByLabel("Term").selectOption(term.id)
+    await form.getByLabel("Learner").selectOption(drew.id)
+    await form.getByLabel("Room").selectOption(suite.id)
+    assert.deepEqual(await form.locator('select[name="bed"] option').allTextContents(), ["Choose bed", "A", "B"])
+    await form.getByLabel("Bed").selectOption("A")
+    await form.getByLabel("Departure").fill(departure)
+  }
+  const actor = (await request(page, "auth/me", 200)).id
+  const register = origin + "/api/" + path
+  const endpointReserve = register + "/stays"
+  const reserveButton = button("Reserve bed")
+  const writes = [], reads = []
+  const watch = req => {
+    if (req.url() === endpointReserve || req.url().includes("/auth/refresh")) writes.push(req)
+    if (req.url().startsWith(register + "?")) reads.push(req)
+  }
+  page.on("request", watch)
+  function reference(index) {
+    const req = writes[index]
+    assert.equal(req.url(), endpointReserve)
+    assert.equal(req.headers()["x-school-id"], sid)
+    const posted = req.postDataJSON()
+    assert.equal(posted.expected_actor, actor)
+    assert.match(posted.reservation_ref, /^[0-9a-f-]{36}$/)
+    return posted.reservation_ref
+  }
+  await fillReservation()
+  await page.route(endpointReserve, route => name === "north" ? route.abort("internetdisconnected")
+    : route.fulfill({status: 401, json: {detail: "Session changed"}}), {times: 1})
+  const [miss] = await Promise.all([
+    page.waitForResponse(r => r.url().startsWith(register + "?")), reserveButton.click()
+  ])
+  assert.equal(miss.status(), 200)
+  assert.equal(miss.headers()["x-tutor-user-id"], actor)
+  assert.equal(miss.headers()["cache-control"], "private, no-store")
+  assert.equal(miss.url(), register + "?reservation_ref=" + reference(0))
+  const untouched = await miss.json()
+  assert.equal(untouched.confirmed_stay, null)
+  assert.equal(untouched.summary.reserved, 0)
+  await page.getByRole("status").filter({hasText: "Reservation unconfirmed. Check the register"}).waitFor()
+  await focused(page.locator("#boarding-load"))
+  assert.equal(writes.length, 1)
+  assert.equal(reads.length, 1)
+  if (name === "north") {
+    assert.equal(await form.getByLabel("Learner").inputValue(), drew.id)
+    assert.equal(await form.getByLabel("Bed").inputValue(), "A")
+  } else await fillReservation()
+  let stay
+  if (name === "north") {
+    // Commit once through the actual API, lose the response and fail the
+    // first confirmation read. Keyboard recovery must only retry the GET.
+    await page.route(endpointReserve, async route => {
+      const response = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+      stay = await response.json()
+      await route.abort("failed")
+    }, {times: 1})
+    await page.route(url => url.href.startsWith(register + "?reservation_ref="),
+      route => route.abort("internetdisconnected"), {times: 1})
+    await reserveButton.click()
+    await focused(button("Reload"))
+    await page.getByRole("status").filter({hasText:"Reservation unconfirmed. Could not refresh the register."}).waitFor()
+    assert.equal(await reserveButton.count(), 0)
+    const [confirmed] = await Promise.all([
+      page.waitForResponse(r => r.url().startsWith(register + "?")), page.keyboard.press("Enter")
+    ])
+    assert.equal((await confirmed.json()).confirmed_stay, stay.id)
+    await page.getByRole("status").filter({hasText:"Reservation confirmed in the register."}).waitFor()
+    assert.deepEqual(reads.slice(1).map(req => [req.method(),req.url(),req.headers()["cache-control"]]),
+      Array(2).fill(["GET",register + "?reservation_ref=" + reference(1),"no-cache"]))
+  } else {
+    stay = await submit("Reserve bed", "/stays")
+    await page.getByRole("status").filter({hasText:"Bed reserved. Estimated rent " + data.currency + " 225.00."}).waitFor()
+    assert.equal(reads.length, 1)
+  }
+  await focused(page.getByRole("heading", {name: drew.name + " · Reserved"}))
   assert.equal(stay.estimate, "225.00")
-  await page.getByText(drew.name + " · Reserved").waitFor()
+  assert.notEqual(reference(0), reference(1))
+  assert.equal(writes.length, 2)
+  page.off("request", watch)
+  console.log("PASS interrupted bed reservation", name, "distinct explicit attempts, read-only recovery, one reservation")
   const booking = {school_id: sid, room: suite.id, bed: "A", student: ellis.id, term: term.id,
     arrival: data.today, departure, room_revision: suite.revision, policy_revision: policy.revision,
     currency: data.currency}
@@ -414,7 +486,7 @@ async function boarding(page, name, width, sid, other) {
   assert.equal(reserved.summary.reserved, 1)
   const registerUrl = origin + "/api/" + path
   const status = text => page.getByRole("status").filter({hasText: text})
-  const focused = async target => {
+  async function focused(target) {
     await target.waitFor()
     await page.waitForFunction(el => document.activeElement === el, await target.elementHandle(), {timeout: 4000})
   }
@@ -474,7 +546,7 @@ async function boarding(page, name, width, sid, other) {
       }, {times: 1})
       await click()
       await status("The register shows this stay is " + result.toLowerCase() + ".").waitFor()
-      assert.deepEqual(committed, [200, id, {school_id: sid, action, policy_revision: policy.revision}])
+      assert.deepEqual(committed, [200, id, {school_id: sid, action, policy_revision: policy.revision, expected_actor: actor}])
     } else {
       // Permission changed between preflight and write. A scoped read must
       // precede any fresh user decision, with no automatic token refresh.
@@ -596,6 +668,8 @@ async function boarding(page, name, width, sid, other) {
   assert.equal(await checkout.count(), 0)
   await filteredOccupancy(0)
   console.log("PASS saved checkout focus", name, width)
+  const replay = await reserve({reservation_ref:reference(1),expected_actor:actor},409)
+  assert.match(replay.detail, /already processed/)
   const reused = await reserve({}, 200)
   await button("Refresh").click()
   await page.getByText(ellis.name + " · Reserved").waitFor()
@@ -1012,10 +1086,45 @@ async function verifyOtherAppearance(page, current) {
   }
 }
 
-async function changedAccount(page, tab, oldSchool, history) {
+async function leaveReservationDraft(page, errors, stay) {
+  const tab = await page.context().newPage()
+  tab.setDefaultTimeout(12000)
+  tab.on("pageerror", e => errors.push(e.message))
+  await tab.goto(origin + "/dashboard/operations")
+  await tab.getByRole("button", {name: "Hostels and rent", exact: true}).click()
+  const submit = tab.getByRole("button", {name: "Reserve bed", exact: true})
+  const form = tab.locator("form").filter({has: submit})
+  const data = await request(tab, "operations/boarding", 200, stay.sid)
+  await form.getByLabel("Term").selectOption(data.terms.find(t => t.name === "Boarding term").id)
+  await form.getByLabel("Learner").selectOption(stay.student)
+  await form.getByLabel("Room").selectOption(stay.room)
+  await form.getByLabel("Bed").selectOption("B")
+  assert.ok(await form.evaluate(el => el.checkValidity()))
+  const writes = []
+  tab.on("request", req => {
+    if (req.url().includes("/api/operations/boarding") && req.method() !== "GET") writes.push(req.method())
+  })
+  return async () => {
+    // The shared cookie now belongs to a different person. Do not dispatch
+    // even a rejected POST containing the earlier school's learner details.
+    await Promise.all([
+      tab.waitForEvent("framenavigated", {predicate: f => f === tab.mainFrame(), timeout: 10000}),
+      submit.click()
+    ])
+    await tab.getByRole("heading", {name: "Blake north", exact: true}).waitFor()
+    assert.equal(await submit.count(), 0)
+    assert.ok(!(await tab.locator("body").innerText()).includes("Drew south"))
+    assert.deepEqual(writes, [])
+    await tab.close()
+    console.log("PASS changed account before reservation", "stale school draft removed, no boarding write")
+  }
+}
+
+async function changedAccount(page, tab, oldSchool, history, checkReservation) {
   // A fifth synthetic sign-in uses an existing learner from the other school.
   await request(page, "auth/school/login", 200, null,
     {email: "learner-north@example.org", password: process.env.BROWSER_PASSWORD}, "POST")
+  await checkReservation()
   const [workspace, portal] = await Promise.all([
     tab.waitForResponse(r => r.url() === origin + "/api/schools/workspace" && r.ok()),
     tab.waitForResponse(r => r.url() === origin + "/api/portal/me"),
@@ -1667,6 +1776,7 @@ async function exercise(browser, name, width, other) {
     const draftHistory = other ? await leaveBookingDraft(context, seed, errors) : null
     const adminHistory = other ? await leaveBookingDraft(context, seed, errors) : null
     const switched = other ? await backgroundRegister(page, name, errors) : null
+    const checkReservation = other ? await leaveReservationDraft(page, errors, stay) : null
     await page.bringToFront()
     // Both browsers leave the private view before the same single expiry/logout.
     await historyAfterSession(page, name, errors, () =>
@@ -1677,7 +1787,7 @@ async function exercise(browser, name, width, other) {
     await background.close()
     console.log("PASS background return", name, "sign-in required without pressing Refresh")
     if (switched) {
-      await changedAccount(page, switched, sid, draftHistory)
+      await changedAccount(page, switched, sid, draftHistory, checkReservation)
       await changedAdministrator(page, adminHistory, firstLogin)
     }
     await request(page, calendar, 401, sid)

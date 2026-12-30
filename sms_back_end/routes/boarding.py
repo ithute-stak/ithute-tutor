@@ -63,7 +63,13 @@ class Room(Change):
         return self
 
 
-class Reservation(Change):
+class StayChange(Change):
+    # A consistency check for a tab with shared cookies, never an authority.
+    expected_actor: UUID | None = None
+
+
+class Reservation(StayChange):
+    reservation_ref: UUID | None = None
     room: UUID
     bed: Label
     student: UUID
@@ -75,7 +81,7 @@ class Reservation(Change):
     currency: Label
 
 
-class Action(Change):
+class Action(StayChange):
     action: Literal["check_in", "check_out", "cancel"]
     policy_revision: int | None = Field(default=None, ge=0, strict=True)
 
@@ -94,6 +100,8 @@ def access(db, ctx, cmd=None):
     sid = ctx.school_id
     if cmd:
         check(cmd.school_id==sid, "School changed. Reload boarding.",403)
+        if isinstance(cmd, StayChange) and cmd.expected_actor is not None:
+            check(cmd.expected_actor == ctx.user_id, "Account changed. Reload boarding.", 403)
         lock_admins(db,sid)
     rules = policy(db,sid)
     if not ctx.is_platform_admin and ctx.role!="school_admin":
@@ -194,6 +202,17 @@ def save_room(cmd: Room, db: Session=Depends(get_db), ctx: SchoolContext=Depends
     return saved
 
 
+def reservation_receipt(db, ctx, reference):
+    # Only a committed event by the same actor in this school can confirm
+    # a lost response. Never infer success from a matching bed or name.
+    if reference is None:
+        return None
+    return db.scalar(text("""SELECT details->>'id' FROM tutor_access_log
+        WHERE school_id=:sid AND actor_id=:actor AND action='boarding.reserve'
+          AND details->>'reservation_ref'=:reference LIMIT 1"""),
+        dict(sid=ctx.school_id, actor=ctx.user_id, reference=str(reference)))
+
+
 @router.post("/stays")
 def reserve(cmd: Reservation, db: Session=Depends(get_db), ctx: SchoolContext=Depends(operators)):
     sid = ctx.school_id
@@ -201,6 +220,9 @@ def reserve(cmd: Reservation, db: Session=Depends(get_db), ctx: SchoolContext=De
     check(rules.enabled, "Boarding is disabled.",403)
     room = inventory(db,sid).get(cmd.room)
     check(room and allowed_room(ctx,room), "Room unavailable.",404)
+    # access() holds the school lock until the stay and audit commit.
+    check(reservation_receipt(db, ctx, cmd.reservation_ref) is None,
+          "Reservation already processed. Refresh the register.")
     check(room.active and cmd.bed in room.beds and cmd.bed not in room.holds,"Bed unavailable.")
     code = db.get(School,sid).currency
     check((rules.revision,room.revision,code)==(cmd.policy_revision,cmd.room_revision,cmd.currency),
@@ -225,7 +247,10 @@ def reserve(cmd: Reservation, db: Session=Depends(get_db), ctx: SchoolContext=De
     except IntegrityError:
         db.rollback()
         raise HTTPException(409,"This bed or learner already has a reservation for these dates.") from None
-    record(db,sid,ctx.user_id,"boarding.reserve",dict(id=str(key)))
+    details = dict(id=str(key))
+    if cmd.reservation_ref is not None:
+        details["reservation_ref"] = str(cmd.reservation_ref)
+    record(db, sid, ctx.user_id, "boarding.reserve", details)
     db.commit()
     return dict(id=key,estimate=estimate(snapshot,cmd.arrival,cmd.departure),currency=code)
 
@@ -418,7 +443,9 @@ def boarding_access(response: Response, db: Session=Depends(get_db), ctx: School
 
 
 @router.get("")
-def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContext=Depends(staff)):
+def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContext=Depends(staff),
+              reservation_ref: UUID | None = None):
+    response.headers["X-Tutor-User-Id"] = str(ctx.user_id)
     response.headers["Cache-Control"] = "private, no-store"
     sid = ctx.school_id
     rules = access(db,ctx)
@@ -451,6 +478,10 @@ def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContex
                           hostel=r.terms["hostel"],room=r.terms["room"],bed=r.bed,arrival=r.arrival,
                           departure=r.departure,checked_in=r.checked_in,checked_out=r.checked_out,
                           estimate=amount,currency=r.terms["currency"],term=r.terms["term"]))
+    if reservation_ref is not None:
+        receipt = reservation_receipt(db, ctx, reservation_ref)
+        # A prior assignment cannot restore access to a withdrawn room.
+        data["confirmed_stay"] = next((s["id"] for s in stays if str(s["id"]) == receipt), None)
     return dict(**data,finance=finance,can_bill=can_post(ctx,rules),rooms=list(rooms.values()),wardens=wardens(db,sid) if manage else {},
         students=[dict(id=e.student_id,name=names[e.student_id],number=number,year=e.academic_year_id)
                   for e,_,number in active if e.academic_year_id] if operate and (rooms or manage) else [],

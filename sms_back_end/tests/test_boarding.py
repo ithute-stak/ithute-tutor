@@ -85,6 +85,43 @@ def test_checkout_rejects_changed_billing_before_releasing_bed(workspace, monkey
         WHERE school_id=:sid AND action='boarding.check_out'"""), {"sid": sid}) == 1
 
 
+def test_reservation_receipt_is_actor_and_school_scoped(workspace, monkeypatch):
+    db, user, (other, school), _ = workspace
+    ctx = select_school(db, user, school)
+    today = date(2027, 1, 1)
+    monkeypatch.setattr(board, "school_today", lambda *_: today)
+    cmd, _, _, _ = setup_stays(db, ctx, today)
+    ref = uuid4()
+    cmd.reservation_ref = ref
+    cmd.expected_actor = uuid4()
+    with pytest.raises(HTTPException, match="Account changed") as mismatch:
+        board.reserve(cmd, db, ctx)
+    assert mismatch.value.status_code == 403
+    assert board.dashboard(Response(), db, ctx, ref)["confirmed_stay"] is None
+    assert not board.dashboard(Response(), db, ctx)["stays"]
+    cmd.expected_actor = ctx.user_id
+    key = board.reserve(cmd, db, ctx)["id"]
+    response = Response()
+    assert str(board.dashboard(response, db, ctx, ref)["confirmed_stay"]) == str(key)
+    assert response.headers["X-Tutor-User-Id"] == str(ctx.user_id)
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert "confirmed_stay" not in board.dashboard(Response(), db, ctx)
+    assert board.dashboard(Response(), db, ctx, uuid4())["confirmed_stay"] is None
+    reviewer = SchoolContext(ctx.school_id, "school_admin", uuid4())
+    assert board.dashboard(Response(), db, reviewer, ref)["confirmed_stay"] is None
+    assert board.reservation_receipt(db, SchoolContext(other.id, "school_admin", ctx.user_id), ref) is None
+    cancel = board.Action(school_id=ctx.school_id, action="cancel", expected_actor=ctx.user_id)
+    with pytest.raises(HTTPException, match="Account changed"):
+        board.change(key, cancel, db, reviewer)
+    board.change(key, cancel, db, ctx)
+    # The bed is free again, but this request has already been committed.
+    with pytest.raises(HTTPException, match="already processed"):
+        board.reserve(cmd, db, ctx)
+    assert db.scalar(text("""SELECT count(*) FROM tutor_access_log
+        WHERE school_id=:sid AND action='boarding.reserve'"""), {"sid": ctx.school_id}) == 1
+    assert board.dashboard(Response(), db, ctx, ref)["stays"][0]["status"] == "cancelled"
+
+
 def test_boarding_lifecycle(workspace,monkeypatch):
     db,user,(a,b),_ = workspace
     ctx = select_school(db,user,b)
@@ -299,7 +336,9 @@ def test_warden_occupancy_and_stays_follow_room_assignment(workspace, monkeypatc
     hidden = board.reserve(cmd.model_copy(update={
         "room": other.id, "room_revision": other.revision, "student": students[1]
     }), db, admin)["id"]
+    cmd.reservation_ref = uuid4()
     visible = board.reserve(cmd, db, warden)["id"]
+    assert board.dashboard(Response(), db, warden, cmd.reservation_ref)["confirmed_stay"] == visible
     arrival = board.Action(school_id=sid, action="check_in")
     with pytest.raises(HTTPException, match="Stay unavailable") as denied:
         board.change(hidden, arrival, db, warden)
@@ -324,7 +363,8 @@ def test_warden_occupancy_and_stays_follow_room_assignment(workspace, monkeypatc
     # Revoking the assignment removes the report and access to the outstanding stay.
     board.save_room(assigned.model_copy(update={"warden": None}), db, admin)
     assert board.boarding_access(Response(), db, warden)["assigned_rooms"] == []
-    revoked = board.dashboard(Response(), db, warden)
+    revoked = board.dashboard(Response(), db, warden, cmd.reservation_ref)
+    assert revoked["confirmed_stay"] is None
     assert revoked["rooms"] == revoked["stays"] == revoked["occupancy"] == revoked["students"] == []
     with pytest.raises(HTTPException, match="Stay unavailable"):
         board.change(visible, board.Action(school_id=sid, action="check_out"), db, warden)

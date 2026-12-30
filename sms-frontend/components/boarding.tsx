@@ -1,6 +1,7 @@
 "use client"
 
 import {useEffect,useLayoutEffect,useRef,useState} from "react"
+import {useAppSelector} from "@/store/hooks"
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {RoomOccupancy, type OccupancyRow} from "./boarding-occupancy"
 import {BedDouble, Wrench} from "lucide-react"
@@ -15,17 +16,18 @@ type Room={id:string,revision:number,campus:string,hostel:string,room:string,war
 type Rent={amount:string,issue:string|null,posted:boolean,invoice?:string,due?:string,paid?:string,balance?:string}
 type Stay={room_id:string,rent:Rent|null,id:string,status:string,name:string,hostel:string,room:string,bed:string,arrival:string,departure:string,
   checked_in:string|null,checked_out:string|null,estimate:string|null,currency:string,term:string}
-type Data={occupancy?:OccupancyRow[],finance:boolean,can_bill:boolean,manage:boolean,operate:boolean,policy:Policy,currency:string,today:string,rooms:Room[],wardens:Record<string,string>,
+type Data={confirmed_stay?:string|null,occupancy?:OccupancyRow[],finance:boolean,can_bill:boolean,manage:boolean,operate:boolean,policy:Policy,currency:string,today:string,rooms:Room[],wardens:Record<string,string>,
   students:{id:string,name:string,year:string,number:string}[],terms:{id:string,name:string,start:string,end:string,year:string}[],
   summary:{capacity:number,occupied:number,reserved:number,available:number,held:number,conflicts:number},stays:Stay[]}
 type Save=(url:string,body:object,method?:"post"|"put",returnTo?:HTMLButtonElement)=>Promise<void>
 const transitions={
+  reserve:{name:"Reservation",target:"reserved",confirmed:"Bed reserved.",observed:"reserved"},
   check_in:{name:"Check-in",target:"in_house",confirmed:"Checked in.",observed:"checked in"},
   check_out:{name:"Checkout",target:"departed",confirmed:"Checked out.",observed:"checked out"},
   cancel:{name:"Cancellation",target:"cancelled",confirmed:"Reservation cancelled.",observed:"cancelled"}
 } as const
 type StayAction=keyof typeof transitions
-type PendingStay={id:string,action:StayAction,acknowledged:boolean}
+type PendingStay={id?:string,action:StayAction,acknowledged:boolean,estimate?:string}
 const path="/api/operations/boarding"
 const labels:Record<string,string>={reserved:"Reserved",in_house:"Checked in",departed:"Checked out",cancelled:"Cancelled"}
 const grid="mt-4 grid min-w-0 gap-4 text-sm sm:grid-cols-2"
@@ -33,6 +35,8 @@ const nextDate=(day:string)=>new Date(Date.parse(day)+86400000).toISOString().sl
 
 export function Boarding({school}:{school:string}){
   const {boardingAccess,verifySchoolSession}=useSchoolWorkspace()
+  const actor=useAppSelector(state=>state.auth.user?.id)
+  const receipt=useRef<string|undefined>(undefined)
   const [data,set]=useState<Data>()
   useLayoutEffect(()=>{
     if(!data)return
@@ -65,16 +69,34 @@ export function Boarding({school}:{school:string}){
   }
   useEffect(()=>{
     const controller=new AbortController()
-    api.get<Data>(path,{headers:{...config(school).headers,"Cache-Control":"no-cache"},signal:controller.signal}).then(r=>{
-      if(!controller.signal.aborted){set(r.data);fail("");start(false)}
+    const reference=receipt.current
+    api.get<Data>(path,{headers:{...config(school).headers,"Cache-Control":"no-cache"},signal:controller.signal,
+      params:reference?{reservation_ref:reference}:undefined}).then(r=>{
+      if(controller.signal.aborted)return
+      const owner=r.headers["x-tutor-user-id"]
+      if(owner&&owner!==actor){
+        set(undefined)
+        window.location.reload()
+        return
+      }
+      receipt.current=undefined
+      set(r.data);fail("");start(false)
     }).catch(e=>{if(!controller.signal.aborted){set(undefined);fail(failure(e));start(false)}})
     return ()=>controller.abort()
-  },[school,tick])
+  },[school,tick,actor])
   // A lost confirmation does not tell us who changed the stay.
   // Only describe the state returned by a fresh school-scoped read.
-  const current=pending&&!busy&&!error?data?.stays?.find(stay=>stay.id===pending.id):undefined
+  const stayId=pending?.action==="reserve"?pending.id??data?.confirmed_stay:pending?.id
+  const current=stayId&&!busy&&!error?data?.stays?.find(stay=>stay.id===stayId):undefined
   const transition=pending&&transitions[pending.action]
   const outcome=!pending||!transition||busy||error||!data?""
+    : pending.action==="reserve"
+      ? current?.status==="reserved"
+        ? (pending.acknowledged?"Bed reserved.":"Reservation confirmed in the register.")+
+          (pending.estimate?" Estimated rent "+pending.estimate+".":"")
+        : current?"Reservation recorded. Review its current status."
+        : pending.acknowledged?"Reservation saved. Review the updated register."
+        : "Reservation unconfirmed. Check the register before trying again."
     : current?.status===transition.target
       ? pending.acknowledged?transition.confirmed+" Stay register updated.":"The register shows this stay is "+transition.observed+"."
       : pending.acknowledged?transition.name+" saved. Review the updated register."
@@ -108,32 +130,42 @@ export function Boarding({school}:{school:string}){
   const save:Save=async(url,body,method="put",returnTo)=>{
     if(busy)return
     const action="action" in body?body.action:undefined
+    const reserving=url==="/stays"&&method==="post"
     const change:Omit<PendingStay,"acknowledged">|undefined=
-      action==="check_in"||action==="check_out"||action==="cancel"
+      reserving?{action:"reserve"}:action==="check_in"||action==="check_out"||action==="cancel"
         ? {id:url.slice("/stays/".length),action}:undefined
     if(change){
       // The original button may now belong to another account or room scope.
       // A failed check must never queue the write for a later session retry.
       const shown=boardingAccess.current
       const button=returnTo??document.activeElement
-      if(!shown||!(await verifySchoolSession(returnTo))||shown!==boardingAccess.current||document.hidden)return
+      if(!actor||!shown||!(await verifySchoolSession(returnTo))||shown!==boardingAccess.current||document.hidden)return
       trigger.current=button
     }
     start(true);fail("");show("")
+    let reference:string|undefined
     try{
-      // Never replay a stay transition under a refreshed session.
-      const payload=change?{...body,policy_revision:data?.policy.revision}:body
+      // The reference identifies the audit entry, not the learner or the bed.
+      // A retry reads the register and never replays the mutation.
+      if(reserving)reference=crypto.randomUUID()
+      const payload=change?{...body,policy_revision:data?.policy.revision,expected_actor:actor,reservation_ref:reference}:body
       const r=await api[method](path+url,{...payload,school_id:school},{
         ...config(school),skipAuthRefresh:!!change
       })
-      if(change)setPending({...change,acknowledged:r.data?.id===change.id&&!r.data?.error})
-      else show(r.data.error|| (r.data.invoice?"Rent invoice linked.":r.data.estimate?"Bed reserved · estimated rent "+r.data.currency+" "+r.data.estimate:"Boarding record saved."))
+      if(reserving){
+        const saved=typeof r.data?.id==="string"&&!!r.data.id&&!r.data.error
+        if(!saved)receipt.current=reference
+        setPending({action:"reserve",acknowledged:saved,id:saved?r.data.id:undefined,
+          estimate:saved&&r.data.estimate?r.data.currency+" "+r.data.estimate:undefined})
+      }else if(change)setPending({...change,acknowledged:r.data?.id===change.id&&!r.data?.error})
+      else show(r.data.error||(r.data.invoice?"Rent invoice linked.":"Boarding record saved."))
       refresh()
     }catch(e){
       if(change){
         setPending({...change,acknowledged:false})
         const status=isAxiosError(e)?e.response?.status:undefined
         if(!status||status>=500||[401,403,404,408].includes(status)){
+          receipt.current=reference
           if(status===401||status===403||status===404)set(undefined)
           refresh()
           return
@@ -272,7 +304,8 @@ function Reserve({data,save,busy}:{data:Data,save:Save,busy:boolean}){
       if(!room||!term)return
       const f=new FormData(e.currentTarget)
       void save("/stays",{room:room.id,room_revision:room.revision,bed:f.get("bed"),term:term.id,student:f.get("student"),
-        arrival:f.get("arrival"),departure:f.get("departure"),policy_revision:data.policy.revision,currency:data.currency},"post")
+        arrival:f.get("arrival"),departure:f.get("departure"),policy_revision:data.policy.revision,currency:data.currency},"post",
+        e.currentTarget.querySelector<HTMLButtonElement>("button")??undefined)
     }}><fieldset className={grid} disabled={busy}>
       <label>Term<select required className={field} value={termId} onChange={e=>setTerm(e.target.value)}>
         <option value="">Choose term</option>{data.terms.map(t=><option value={t.id} key={t.id}>{t.name} · {t.start} – {t.end}</option>)}
@@ -285,7 +318,7 @@ function Reserve({data,save,busy}:{data:Data,save:Save,busy:boolean}){
         {room?.beds.filter(b=>!room.holds.includes(b)).map(b=><option key={b}>{b}</option>)}</select></label>
       <label>Arrival<input key={start} type="date" required min={start} max={term?.end} defaultValue={start} name="arrival" className={field}/></label>
       <label>Departure<input key={end} type="date" required min={nextDate(start)} max={end} defaultValue={end} name="departure" className={field}/></label>
-      <Button disabled={!room||!term}>Reserve bed</Button>
+      <Button id="boarding-reserve" type="submit" disabled={!room||!term}>Reserve bed</Button>
     </fieldset></form>
   </section>
 }
