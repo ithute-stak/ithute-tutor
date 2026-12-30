@@ -138,6 +138,75 @@ async function checkTextContrast(target, label) {
   assert.ok(Number.isFinite(ratio) && ratio >= metrics.threshold, label + " insufficient text contrast")
 }
 
+// A synthetic visual viewport supplements the layout-resize test. Observe
+// the real dialog listeners and scroll position without moving the input.
+async function keyboardPan(page, purpose) {
+  await purpose.focus()
+  const state = await purpose.evaluate(async field => {
+    const dialog = field.closest('[data-branded="true"]')
+    const viewport = window.visualViewport
+    const keys = ["height", "offsetTop", "scale"]
+    const saved = keys.map(key => Object.getOwnPropertyDescriptor(viewport, key))
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    async function resize(top, scale, event) {
+      for (const [key, value] of Object.entries({height: 344, offsetTop: top, scale})) {
+        Object.defineProperty(viewport, key, {configurable: true, value})
+      }
+      viewport.dispatchEvent(new Event(event))
+      await frame()
+      const box = dialog.getBoundingClientRect()
+      const rect = field.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      return {
+        aligned: box.top >= top - 1 && box.bottom <= top + viewport.height + 1,
+        focused: field === document.activeElement && hit === field,
+        adjusted: dialog.hasAttribute("data-keyboard"),
+        position: dialog.style.getPropertyValue("--visible-center")
+      }
+    }
+    const results = []
+    try {
+      results.push(await resize(0, 1, "resize"))
+      results.push(await resize(140, 1, "scroll"))
+      results.push(await resize(140, 2, "resize"))
+    } finally {
+      keys.forEach((key, i) => {
+        if (saved[i]) Object.defineProperty(viewport, key, saved[i])
+        else delete viewport[key]
+      })
+      viewport.dispatchEvent(new Event("resize"))
+      await frame()
+    }
+    return {results, restored: !dialog.hasAttribute("data-keyboard") &&
+      !dialog.style.getPropertyValue("--visible-height") && document.activeElement === field}
+  })
+  const [open, panned, zoom] = state.results
+  assert.ok(open.adjusted && open.aligned && open.focused, JSON.stringify(open))
+  assert.ok(panned.adjusted && panned.aligned && panned.focused, JSON.stringify(panned))
+  assert.notEqual(open.position, panned.position)
+  assert.ok(!zoom.adjusted && !zoom.position && state.restored)
+  console.log("PASS simulated visual keyboard, pan, zoom and restore", page.viewportSize().width)
+}
+
+async function withDarkPalette(page, check) {
+  // Exercise the same rendered content with the dark theme stylesheet. Do
+  // not write a preference or assume the system theme changed on a device.
+  const palette = await page.evaluate(() => {
+    const root = document.documentElement
+    const original = root.className
+    const light = getComputedStyle(root).getPropertyValue("--background")
+    root.classList.remove("light")
+    root.classList.add("dark")
+    return {original, light, dark: getComputedStyle(root).getPropertyValue("--background")}
+  })
+  try {
+    assert.ok(palette.dark && palette.dark !== palette.light, "Dark palette not applied")
+    return await check()
+  } finally {
+    await page.evaluate(value => { document.documentElement.className = value }, palette.original)
+  }
+}
+
 async function checkDialog(page, screen) {
   const dialog = page.getByRole("dialog")
   await dialog.waitFor()
@@ -167,23 +236,10 @@ async function checkDialog(page, screen) {
   }[screen]
   const message = dialog.getByText(feedback)
   await checkTextContrast(message, screen + "-feedback")
-  // Exercise the same rendered content with the dark theme stylesheet. Do
-  // not write a preference or assume the system theme changed on a device.
-  const palette = await page.evaluate(() => {
-    const root = document.documentElement
-    const original = root.className
-    const light = getComputedStyle(root).getPropertyValue("--background")
-    root.classList.remove("light")
-    root.classList.add("dark")
-    return {original, light, dark: getComputedStyle(root).getPropertyValue("--background")}
-  })
-  try {
-    assert.ok(palette.dark && palette.dark !== palette.light, "Dark palette not applied")
+  await withDarkPalette(page, async () => {
     await checkTextContrast(heading, screen + "-dark-title")
     await checkTextContrast(message, screen + "-dark-feedback")
-  } finally {
-    await page.evaluate(value => { document.documentElement.className = value }, palette.original)
-  }
+  })
   const tree = await dialog.ariaSnapshot()
   assert.ok(tree.includes(feedback), screen + " feedback absent from the accessibility tree")
   assert.ok(tree.includes("heading") && tree.includes("dialog"), screen + " missing dialog semantics")
@@ -214,6 +270,8 @@ async function checkDialog(page, screen) {
     const purpose = dialog.getByLabel("Purpose")
     await purpose.focus()
     const before = await purpose.inputValue()
+    await keyboardPan(page, purpose)
+    assert.equal(await purpose.inputValue(), before)
     try {
       await page.setViewportSize({width: 390, height: 360})
       assert.ok(await purpose.evaluate(el => document.activeElement === el))
@@ -248,6 +306,21 @@ async function scanScreen(page, screen) {
   if (!await page.evaluate(() => Boolean(window.axe))) {
     await page.addScriptTag({path: require.resolve("axe-core/axe.min.js")})
   }
+  const result = await auditScreen(page, screen)
+  const dark = await withDarkPalette(page, () => auditScreen(page, screen + "-dark"))
+  if (screen === "occupancy") {
+    if (page.viewportSize().width >= 1024) {
+      const sidebar = page.getByRole("navigation", {name: "Tutor workspace", exact: true})
+      assert.ok(await sidebar.isVisible())
+      assert.ok(await sidebar.getByRole("link").count() > 0)
+      assert.ok(![...result.issues, ...dark.issues].some(rule => rule.rule === "region"), "Desktop content needs a landmark")
+      console.log("PASS sidebar landmark", page.viewportSize().width, "named navigation, no unscoped content")
+    }
+    assert.ok(![...result.issues, ...dark.issues].some(rule => rule.rule === "heading-order"), "Room headings must follow the report hierarchy")
+  }
+}
+
+async function auditScreen(page, screen) {
   const result = await page.evaluate(async () => {
     const {passes, violations, incomplete} = await window.axe.run(document, {elementRef: true})
     return {
@@ -267,16 +340,7 @@ async function scanScreen(page, screen) {
   console.log("ACCESSIBILITY", screen, page.viewportSize().width, blocked ? "BLOCKED" : "REVIEW",
     JSON.stringify(result))
   assert.ok(!blocked, screen + " has a serious or critical accessibility violation")
-  if (screen === "occupancy") {
-    if (page.viewportSize().width >= 1024) {
-      const sidebar = page.getByRole("navigation", {name: "Tutor workspace", exact: true})
-      assert.ok(await sidebar.isVisible())
-      assert.ok(await sidebar.getByRole("link").count() > 0)
-      assert.ok(!result.issues.some(rule => rule.rule === "region"), "Desktop content needs a landmark")
-      console.log("PASS sidebar landmark", page.viewportSize().width, "named navigation, no unscoped content")
-    }
-    assert.ok(!result.issues.some(rule => rule.rule === "heading-order"), "Room headings must follow the report hierarchy")
-  }
+  return result
 }
 
 async function application(browser, width) {

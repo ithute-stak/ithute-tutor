@@ -37,6 +37,59 @@ def connect(database):
     return db
 
 
+def compare_definitions(src, dest):
+    """Compare portable definitions, never database-local object identifiers."""
+    checks = {
+        "policies": """
+            SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check
+            FROM pg_policies WHERE schemaname !~ '^pg_' AND schemaname <> 'information_schema'
+            ORDER BY 1,2,3
+        """,
+        "table grants": """
+            SELECT table_schema, table_name, grantor, grantee, privilege_type, is_grantable
+            FROM information_schema.table_privileges
+            WHERE table_schema !~ '^pg_' AND table_schema <> 'information_schema'
+            ORDER BY 1,2,3,4,5,6
+        """,
+        "column grants": """
+            SELECT table_schema, table_name, column_name, grantor, grantee, privilege_type, is_grantable
+            FROM information_schema.column_privileges
+            WHERE table_schema !~ '^pg_' AND table_schema <> 'information_schema'
+            ORDER BY 1,2,3,4,5,6,7
+        """,
+        "constraints": """
+            SELECT n.nspname, r.relname, c.conname, c.convalidated, pg_get_constraintdef(c.oid)
+            FROM pg_constraint c JOIN pg_class r ON r.oid=c.conrelid
+            JOIN pg_namespace n ON n.oid=r.relnamespace
+            WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+            ORDER BY 1,2,3
+        """,
+        "indexes": """
+            SELECT schemaname, tablename, indexname, indexdef
+            FROM pg_indexes WHERE schemaname !~ '^pg_' AND schemaname <> 'information_schema'
+            ORDER BY 1,2,3
+        """,
+        "triggers": """
+            SELECT n.nspname, r.relname, t.tgname, t.tgenabled, pg_get_triggerdef(t.oid)
+            FROM pg_trigger t JOIN pg_class r ON r.oid=t.tgrelid
+            JOIN pg_namespace n ON n.oid=r.relnamespace
+            WHERE NOT t.tgisinternal AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+            ORDER BY 1,2,3
+        """,
+    }
+    counts = {}
+    for label, query in checks.items():
+        src.execute(query)
+        dest.execute(query)
+        original = src.fetchall()
+        if original != dest.fetchall():
+            raise RuntimeError(f"Restored {label} differ")
+        if not original and label != "triggers":
+            raise RuntimeError(f"No source {label} found")
+        counts[label] = len(original)
+    print("PASS recovery definitions", counts)
+
+
 def compare():
     # The authenticated browser job has stopped writing. Compare actual rows, including
     # duplicates, without printing their values or credentials on any mismatch.
@@ -55,6 +108,7 @@ def compare():
             relations = src.fetchall()
             if not relations or relations != dest.fetchall():
                 raise RuntimeError("Relation, owner or row security mismatch")
+            compare_definitions(src, dest)
             rows = sequences = 0
             for schema, name, kind, *_ in relations:
                 if kind == "S":
