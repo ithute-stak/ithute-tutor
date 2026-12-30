@@ -18,7 +18,7 @@ type Stay={room_id:string,rent:Rent|null,id:string,status:string,name:string,hos
 type Data={occupancy?:OccupancyRow[],finance:boolean,can_bill:boolean,manage:boolean,operate:boolean,policy:Policy,currency:string,today:string,rooms:Room[],wardens:Record<string,string>,
   students:{id:string,name:string,year:string,number:string}[],terms:{id:string,name:string,start:string,end:string,year:string}[],
   summary:{capacity:number,occupied:number,reserved:number,available:number,held:number,conflicts:number},stays:Stay[]}
-type Save=(url:string,body:object,method?:"post"|"put")=>Promise<void>
+type Save=(url:string,body:object,method?:"post"|"put",returnTo?:HTMLButtonElement)=>Promise<void>
 const transitions={
   check_in:{name:"Check-in",target:"in_house",confirmed:"Checked in.",observed:"checked in"},
   check_out:{name:"Checkout",target:"departed",confirmed:"Checked out.",observed:"checked out"},
@@ -103,10 +103,9 @@ export function Boarding({school}:{school:string}){
   function changeStay(button:HTMLButtonElement,id:string,action:StayAction){
     // Pointer activation does not always focus a button. Give the session
     // dialog a concrete return target if its access check needs a retry.
-    button.focus({preventScroll:true})
-    void save("/stays/"+id,{action},"post")
+    void save("/stays/"+id,{action},"post",button)
   }
-  const save:Save=async(url,body,method="put")=>{
+  const save:Save=async(url,body,method="put",returnTo)=>{
     if(busy)return
     const action="action" in body?body.action:undefined
     const change:Omit<PendingStay,"acknowledged">|undefined=
@@ -116,8 +115,8 @@ export function Boarding({school}:{school:string}){
       // The original button may now belong to another account or room scope.
       // A failed check must never queue the write for a later session retry.
       const shown=boardingAccess.current
-      const button=document.activeElement
-      if(!shown||!(await verifySchoolSession())||shown!==boardingAccess.current||document.hidden)return
+      const button=returnTo??document.activeElement
+      if(!shown||!(await verifySchoolSession(returnTo))||shown!==boardingAccess.current||document.hidden)return
       trigger.current=button
     }
     start(true);fail("");show("")
@@ -222,10 +221,10 @@ export function Boarding({school}:{school:string}){
           <p className={muted}>{r.rent?.posted?"Rent invoiced · "+r.currency+" "+r.rent.amount:r.estimate===null?"Overstay · rent review required":"Estimated rent · "+r.currency+" "+r.estimate}</p>
           {data.operate&&<div className="flex flex-wrap gap-2">
             {r.status==="reserved"&&<>
-              <Button disabled={busy||data.today<r.arrival||data.today>=r.departure} onClick={e=>changeStay(e.currentTarget,r.id,"check_in")}>Check in</Button>
-              <Button variant="outline" disabled={busy} onClick={e=>{if(window.confirm("Cancel this reservation for "+r.name+"?"))changeStay(e.currentTarget,r.id,"cancel")}}>Cancel reservation</Button>
+              <Button id={`stay-${r.id}-check_in`} disabled={busy||data.today<r.arrival||data.today>=r.departure} onClick={e=>changeStay(e.currentTarget,r.id,"check_in")}>Check in</Button>
+              <Button id={`stay-${r.id}-cancel`} variant="outline" disabled={busy} onClick={e=>{if(window.confirm("Cancel this reservation for "+r.name+"?"))changeStay(e.currentTarget,r.id,"cancel")}}>Cancel reservation</Button>
             </>}
-            {r.status==="in_house"&&<Button disabled={busy} onClick={e=>{if(window.confirm("Check out "+r.name+" today and release the bed?"+(p.billing==="checkout"?" Eligible rent will be invoiced automatically.":"")))changeStay(e.currentTarget,r.id,"check_out")}}>Check out</Button>}
+            {r.status==="in_house"&&<Button id={`stay-${r.id}-check_out`} disabled={busy} onClick={e=>{if(window.confirm("Check out "+r.name+" today and release the bed?"+(p.billing==="checkout"?" Eligible rent will be invoiced automatically.":"")))changeStay(e.currentTarget,r.id,"check_out")}}>Check out</Button>}
           </div>}
         </article>)}
       </section>

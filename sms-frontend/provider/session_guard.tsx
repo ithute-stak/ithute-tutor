@@ -20,7 +20,7 @@ export type BoardingAccess = {
 }
 
 export type SchoolSwitchGuard = {
-  verify: () => Promise<boolean>
+  verify: (returnTo?: HTMLElement) => Promise<boolean>
   begin: () => boolean
   failed: () => void
 }
@@ -54,8 +54,11 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
     let active: AbortController | undefined
     let title: string | undefined
     let previousFocus: HTMLElement | undefined
+    let focusFrame = 0
+    let actionFocus: HTMLElement | undefined
 
     function mask() {
+      cancelAnimationFrame(focusFrame)
       // Hide synchronously, before the page can be restored from the history cache.
       active?.abort()
       active = undefined
@@ -73,16 +76,22 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       // Make the original control visible before close() tries to focus it.
       document.body.classList.remove(styles.locked)
       cover.close()
-      const target = previousFocus
-      if (restoreFocus && target?.isConnected) {
-        if (document.activeElement !== target) target.focus({ preventScroll: true })
-        // Closing a dialog and removing its retry button can leave focus on
-        // the body after layout. Never override a newer user focus or mask.
-        requestAnimationFrame(() => {
-          if (!cover.open && !document.hidden && target.isConnected && document.activeElement === document.body) {
-            target.focus({ preventScroll: true })
+      const target = actionFocus ?? previousFocus
+      actionFocus = undefined
+      if (restoreFocus && target) {
+        // The initiating control can be replaced during a render. Resolve the
+        // same action by ID only while focus is otherwise stranded on the body.
+        const deadline = performance.now() + 350
+        function restore() {
+          if (!target || cover.open || document.hidden || document.activeElement !== document.body) return
+          const control = target.isConnected ? target : target.id ? document.getElementById(target.id) : null
+          control?.focus({ preventScroll: true })
+          if (document.activeElement === document.body && performance.now() < deadline) {
+            focusFrame = requestAnimationFrame(restore)
           }
-        })
+        }
+        if (target.isConnected && document.activeElement !== target) target.focus({ preventScroll: true })
+        focusFrame = requestAnimationFrame(restore)
       }
       previousFocus = undefined
       if (title !== undefined && document.title === "Ithute Tutor") document.title = title
@@ -199,9 +208,12 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
     // interrupting a form or moving focus while the same scope is valid.
     const poll = window.setInterval(() => void check(true), 60_000)
     switchGuard.current = {
-      async verify() {
+      async verify(returnTo) {
         if (switching || document.hidden || cover.open) return false
-        return (await check()) === true
+        const result = check()
+        // check() masks synchronously, before the first network read.
+        if (returnTo && cover.open) actionFocus = returnTo
+        return (await result) === true
       },
       begin() {
         if (switching || cover.open) return false
@@ -233,6 +245,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       window.removeEventListener("pageshow", restored)
       active?.abort()
       active = undefined
+      cancelAnimationFrame(focusFrame)
       reveal()
     }
   }, [scope, userId, onMemberships, switchGuard, boardingAccess])

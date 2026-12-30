@@ -437,6 +437,14 @@ async function boarding(page, name, width, sid, other) {
     page.on("request", track)
     if (name === "north") {
       // Retry after an interrupted permission check must not replay the action.
+      await control.evaluate(button => {
+        window.focusTrace = []
+        const trace = e => window.focusTrace.push([e.type, e.target === button, e.target.tagName, e.target.id])
+        window.stopFocusTrace = () => {
+          for (const type of ["focusin", "focusout"]) document.removeEventListener(type, trace)
+        }
+        for (const type of ["focusin", "focusout"]) document.addEventListener(type, trace)
+      })
       await page.route(scope, route => route.abort("internetdisconnected"), {times: 1})
       await click()
       const retry = button("Try again")
@@ -448,10 +456,12 @@ async function boarding(page, name, width, sid, other) {
         await focused(control)
       } catch (error) {
         console.error("Stay retry focus", action, await control.evaluate(el => ({
-          focused: document.activeElement?.tagName, label: document.activeElement?.textContent?.slice(0, 45),
+          focused: document.activeElement?.tagName, trace: window.focusTrace.slice(-12),
           disabled: el.disabled, visibility: getComputedStyle(el).visibility
         })))
         throw error
+      } finally {
+        await page.evaluate(() => window.stopFocusTrace())
       }
       assert.deepEqual(observed, [check, check])
       observed.length = 0

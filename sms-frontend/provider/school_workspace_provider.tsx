@@ -12,7 +12,7 @@ import type { SchoolMembership, SchoolWorkspace } from "@/types/school-workspace
 
 type SchoolWorkspaceContextValue = {
   boardingAccess: React.RefObject<BoardingAccess | null>
-  verifySchoolSession: () => Promise<boolean>
+  verifySchoolSession: (returnTo?: HTMLElement) => Promise<boolean>
   workspace: SchoolWorkspace | null
   memberships: SchoolMembership[]
   loading: boolean
@@ -104,7 +104,7 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
     () => ({
       workspace,
       boardingAccess,
-      verifySchoolSession: async () => (await switchGuard.current?.verify()) === true,
+      verifySchoolSession: async (returnTo?: HTMLElement) => (await switchGuard.current?.verify(returnTo)) === true,
       memberships,
       loading,
       hasMultipleSchools: memberships.length > 1,
