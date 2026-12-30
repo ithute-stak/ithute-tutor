@@ -702,11 +702,41 @@ async function leaveBookingDraft(context, seed, errors) {
   return {tab, draft}
 }
 
-async function verifyChangedAccountHistory({tab, draft}, current) {
+async function verifyChangedAccountHistory({tab, draft}, current, interrupt = false) {
+  let offline = interrupt
+  let interruptions = 0
+  if (interrupt) {
+    await tab.route(origin + "/api/auth/me", route => {
+      if (!offline) return route.fallback()
+      interruptions++
+      return route.abort("internetdisconnected")
+    })
+  }
   await tab.evaluate(() => sessionStorage.setItem("returnProbe", "armed"))
   await tab.bringToFront()
   await tab.goBack({waitUntil: "commit"})
-  await tab.getByRole("heading", {name: "Blake north", exact: true}).waitFor()
+  if (interrupt) {
+    const retry = tab.getByRole("button", {name: "Try again", exact: true})
+    await retry.waitFor()
+    assert.ok(interruptions > 0)
+    assert.equal(await tab.getByRole("button", {name: "Save booking"}).isVisible(), false)
+    const cached = await tab.evaluate(() => sessionStorage.getItem("firstReturn") === "cache")
+    if (cached) {
+      await tab.getByRole("dialog", {name: "School session"}).waitFor()
+      await tab.waitForFunction(node => document.activeElement === node, await retry.elementHandle(), {timeout: 3000})
+    } else {
+      await retry.focus()
+    }
+    offline = false
+    const [response] = await Promise.all([
+      tab.waitForResponse(r => r.url() === origin + "/api/schools/workspace" && r.ok()),
+      tab.keyboard.press("Enter")
+    ])
+    assert.equal((await response.json()).school.id, current.school.id)
+    await tab.getByRole("button", {name: "Rooms and bookings", exact: true}).waitFor()
+  } else {
+    await tab.getByRole("heading", {name: "Blake north", exact: true}).waitFor()
+  }
   const probe = await tab.evaluate(() => ({
     source: sessionStorage.getItem("firstReturn"), sampled: sessionStorage.getItem("sampledDraft"),
     stale: sessionStorage.getItem("staleDraft"),
@@ -719,12 +749,13 @@ async function verifyChangedAccountHistory({tab, draft}, current) {
   assert.equal(await tab.getByRole("button", {name: "Save booking"}).count(), 0)
   const me = await request(tab, "schools/workspace", 200)
   assert.equal(me.school.id, current.school.id)
-  assert.equal(me.role, "student")
+  assert.equal(me.role, interrupt ? "school_admin" : "student")
   // Replay the exact old draft with its original school scope. Database
   // verification also checks the saved bookings and audit counts afterwards.
   await request(tab, "rooms/booking", 403, draft.school_id, draft, "PUT")
   await request(tab, "rooms/booking", 403, current.school.id, draft, "PUT")
-  console.log("PASS shared-cookie Back", probe.source, "old form concealed, learner only, stale PUTs denied")
+  console.log("PASS shared-cookie Back", probe.source, interrupt ? "admin offline and keyboard retry" : "learner",
+    "old form concealed, stale PUTs denied")
   await tab.close()
 }
 
@@ -752,6 +783,24 @@ async function changedAccount(page, tab, oldSchool, history) {
   await request(page, "auth/logout", 200, null, {}, "POST")
   await tab.close()
   console.log("PASS changed account", "south admin register discarded, north learner denied boarding access")
+}
+
+async function changedAdministrator(page, history, firstLogin) {
+  // This is the sixth sign-in from loopback. Wait for the first login to
+  // leave the five-per-minute window without changing the application's limit.
+  const remaining = 61000 - (performance.now() - firstLogin)
+  if (remaining > 0) await page.waitForTimeout(remaining)
+  await request(page, "auth/school/login", 200, null,
+    {email: "north-reviewer@example.org", password: process.env.BROWSER_PASSWORD}, "POST")
+  try {
+    const current = await request(page, "schools/workspace", 200)
+    assert.equal(current.school.name, "Fixture north")
+    assert.equal(current.role, "school_admin")
+    assert.notEqual(current.school.id, history.draft.school_id)
+    await verifyChangedAccountHistory(history, current, true)
+  } finally {
+    await request(page, "auth/logout", 200, null, {}, "POST")
+  }
 }
 
 async function endSchoolSession(page, name, width, seed) {
@@ -998,6 +1047,7 @@ async function exercise(browser, name, width, other) {
   try {
     const email = name + "@example.org"
     const signedInSchool = await schoolSignIn(page, email)
+    const firstLogin = other?.firstLogin ?? performance.now()
     const cookie = (await context.cookies()).find(c => c.name === "__Host-tutor-school-session")
     assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === "Strict")
     assert.equal((await request(page, "auth/me", 200)).email, email)
@@ -1088,6 +1138,7 @@ async function exercise(browser, name, width, other) {
     await offlineReturn(page, name)
     const background = await backgroundRegister(page, name, errors)
     const draftHistory = other ? await leaveBookingDraft(context, seed, errors) : null
+    const adminHistory = other ? await leaveBookingDraft(context, seed, errors) : null
     const switched = other ? await backgroundRegister(page, name, errors) : null
     await page.bringToFront()
     // Both browsers leave the private view before the same single expiry/logout.
@@ -1098,13 +1149,16 @@ async function exercise(browser, name, width, other) {
     assert.equal(await background.getByText("Stay register", {exact: true}).count(), 0)
     await background.close()
     console.log("PASS background return", name, "sign-in required without pressing Refresh")
-    if (switched) await changedAccount(page, switched, sid, draftHistory)
+    if (switched) {
+      await changedAccount(page, switched, sid, draftHistory)
+      await changedAdministrator(page, adminHistory, firstLogin)
+    }
     await request(page, calendar, 401, sid)
     await onlineApplication(page, name, width, application, other?.application)
     assert.deepEqual(errors, [])
     console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and session end")
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")
-    return {seed, reportScope, application, stay, linked}
+    return {seed, reportScope, application, stay, linked, firstLogin}
   } catch (e) {
     console.error({name, errors, screen: (await page.locator("body").innerText()).slice(0, 500)})
     throw e

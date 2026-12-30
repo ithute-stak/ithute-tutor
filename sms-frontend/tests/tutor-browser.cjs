@@ -167,6 +167,23 @@ async function checkDialog(page, screen) {
   }[screen]
   const message = dialog.getByText(feedback)
   await checkTextContrast(message, screen + "-feedback")
+  // Exercise the same rendered content with the dark theme stylesheet. Do
+  // not write a preference or assume the system theme changed on a device.
+  const palette = await page.evaluate(() => {
+    const root = document.documentElement
+    const original = root.className
+    const light = getComputedStyle(root).getPropertyValue("--background")
+    root.classList.remove("light")
+    root.classList.add("dark")
+    return {original, light, dark: getComputedStyle(root).getPropertyValue("--background")}
+  })
+  try {
+    assert.ok(palette.dark && palette.dark !== palette.light, "Dark palette not applied")
+    await checkTextContrast(heading, screen + "-dark-title")
+    await checkTextContrast(message, screen + "-dark-feedback")
+  } finally {
+    await page.evaluate(value => { document.documentElement.className = value }, palette.original)
+  }
   const tree = await dialog.ariaSnapshot()
   assert.ok(tree.includes(feedback), screen + " feedback absent from the accessibility tree")
   assert.ok(tree.includes("heading") && tree.includes("dialog"), screen + " missing dialog semantics")
@@ -189,6 +206,32 @@ async function checkDialog(page, screen) {
           getComputedStyle(target).visibility === "visible"
       })
       assert.ok(inside, screen + " lost visible focus on " + key + " step " + (i + 1))
+    }
+  }
+  // Simulate a reduced layout viewport, without scrolling the target into
+  // view on the test's behalf. A real OS keyboard still needs a device pass.
+  if (viewport.width === 390 && screen === "booking") {
+    const purpose = dialog.getByLabel("Purpose")
+    await purpose.focus()
+    const before = await purpose.inputValue()
+    try {
+      await page.setViewportSize({width: 390, height: 360})
+      assert.ok(await purpose.evaluate(el => document.activeElement === el))
+      for (const key of ["Tab", "Shift+Tab"]) {
+        await page.keyboard.press(key)
+        await page.waitForFunction(() => {
+          const node = document.activeElement
+          if (!node?.closest('[role="dialog"]')) return false
+          const box = node.getBoundingClientRect()
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+          return !!hit && node.contains(hit)
+        }, null, {timeout: 2500})
+      }
+      assert.ok(await purpose.evaluate(el => document.activeElement === el))
+      assert.equal(await purpose.inputValue(), before)
+      console.log("PASS compact booking focus 390x360 forward and back, value retained")
+    } finally {
+      await page.setViewportSize(viewport)
     }
   }
   console.log("PASS dialog", screen, viewport.width, "320px reflow and bidirectional keyboard containment", count)

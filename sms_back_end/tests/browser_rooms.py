@@ -108,6 +108,11 @@ def seed_register(name):
             db.flush()
             db.add(SchoolMembership(school_id=sid, user_id=reviewer, role="school_admin"))
             db.flush()
+            reviewer_invite = token_urlsafe(32)
+            db.execute(text("""INSERT INTO tutor_local_accounts
+                (user_id,email,invite_digest,invite_expires)
+                VALUES (:uid,:email,:digest,now()+interval '1 hour')"""),
+                dict(uid=reviewer, email="north-reviewer@example.org", digest=digest(reviewer_invite)))
         for first in ("Avery", "Blake", "Casey", "Drew", "Ellis"):
             # Boarders belong to the current term, outside the historical register.
             boarder = first in ("Drew", "Ellis")
@@ -133,6 +138,9 @@ def seed_register(name):
         db.commit()
     with SessionLocal() as db:
         activate(db, address, invite, os.environ["BROWSER_PASSWORD"])
+    if name == "north":
+        with SessionLocal() as db:
+            activate(db, "north-reviewer@example.org", reviewer_invite, os.environ["BROWSER_PASSWORD"])
 
 
 def check_boarding(db, actor, sid):
@@ -184,6 +192,8 @@ def check_records():
                     SELECT user_id FROM school_memberships WHERE school_id=:sid AND user_id<>:actor
                     AND role='school_admin' AND is_active
                 """), {"sid": sid, "actor": actor}).scalar_one()
+                assert db.scalar(text("""SELECT session_digest IS NULL AND expires_at IS NULL
+                    FROM tutor_local_accounts WHERE user_id=:uid"""), {"uid": reviewer})
                 # The visible tab and native history probe each require one
                 # independently reviewed restriction followed by its restoration.
                 assert [tuple(event) for event in access] == [
