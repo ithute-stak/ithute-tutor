@@ -85,7 +85,7 @@ class Proxy(QuietHandler):
         # Never copy incoming forwarding headers or use a client-controlled target.
         headers = {k: v for k, v in self.headers.items() if k.lower() in {
             "cookie", "content-type", "origin", "x-school-id", "access-control-request-method",
-            "access-control-request-headers"}}
+            "access-control-request-headers", "x-tutor-expected-actor"}}
         headers.update({"Host": "127.0.0.1:3219", "X-Forwarded-Proto": "https",
                         "X-Forwarded-For": self.client_address[0], "Accept-Encoding": "identity"})
         with httpx.Client(trust_env=False, timeout=5) as upstream:
@@ -185,6 +185,75 @@ def check_school(client):
     assert client.get("/api/auth/me").status_code == 401
     check_denied_workspace(client, 401)
     print("PASS middleware HTTPS forwarding, CORS, origin, secure cookie, school isolation and logout")
+
+
+def check_restored_family(client):
+    """The synthetic guardian lost one link before the backup was made."""
+    from sqlalchemy import text
+    from browser_rooms import admin_scope
+    from database.session import SessionLocal
+
+    with SessionLocal() as db:
+        _, south = admin_scope(db, "south")
+
+    def snapshot():
+        with SessionLocal() as db:
+            admin, school = admin_scope(db, "north")
+            def identity(name):
+                return db.execute(text("SELECT id FROM users WHERE school_id=:sid AND username=:name"),
+                                  dict(sid=school, name=name+"-north")).scalar_one()
+            parent, removed, retained = map(identity, ("parent", "Avery", "Blake"))
+            args = dict(sid=school, parent=parent)
+            [row] = db.execute(text("""SELECT id, student, status FROM learner_leave
+                WHERE school_id=:sid AND requester=:parent"""), args).all()
+            assert row.student == removed and row.status == "withdrawn"
+            audit = db.execute(text("""SELECT id, action, details FROM tutor_access_log
+                WHERE school_id=:sid AND actor_id=:parent AND action LIKE 'learner_leave.%'
+                ORDER BY action"""), args).all()
+            assert [(e.action, e.details) for e in audit] == [
+                ("learner_leave."+action, {"id":str(row.id)}) for action in ("request", "withdrawn")]
+            return admin, school, parent, removed, retained, row.id, [e.id for e in audit]
+
+    original = snapshot()
+    admin, school, parent, removed, retained, _, _ = original
+    scope = {"X-School-ID":str(school), "X-Tutor-Expected-Actor":str(parent)}
+    access = "/api/portal/family/access"
+    portal = "/api/portal/me"
+    mine = "/api/learner-leave/mine?student="
+    assert client.post("/api/auth/school/login", json={
+        "email":"parent-north@example.org", "password":os.environ["BROWSER_PASSWORD"]}).status_code == 200
+    preflight = {"Access-Control-Request-Method":"GET", "Access-Control-Request-Headers":", ".join(scope)}
+    allowed = client.options(access, headers=preflight)
+    assert allowed.status_code == 200 and allowed.headers["access-control-allow-origin"] == ORIGIN
+    assert {h.lower() for h in scope} <= {
+        h.strip().lower() for h in allowed.headers["access-control-allow-headers"].split(",")}
+    # A dropped expected-actor header would let the current cookie authorize these stale reads.
+    for path in (access, portal, mine+str(retained)):
+        for change in ({"X-Tutor-Expected-Actor":str(admin)}, {"X-School-ID":str(south)}):
+            denied = client.get(path, headers={**scope, **change})
+            assert denied.status_code == 403 and "x-tutor-user-id" not in denied.headers
+            assert str(retained) not in denied.text and str(removed) not in denied.text
+        allowed = client.get(path, headers=scope)
+        assert allowed.status_code == 200 and allowed.headers["x-tutor-user-id"] == str(parent)
+        assert allowed.headers["cache-control"] == "private, no-store"
+        assert str(removed) not in allowed.text and "Private family test" not in allowed.text
+        if path == access:
+            assert allowed.json() == dict(school_id=str(school), active=[str(retained)], scheduled=[])
+        elif path == portal:
+            assert [c["student_id"] for c in allowed.json()["children"]] == [str(retained)]
+        else:
+            assert not allowed.json()["enabled"] and allowed.json()["requests"] == []
+    assert client.get(mine+str(removed), headers=scope).status_code == 403
+    body = dict(school_id=str(school), student=str(removed), category="Trip",
+                starts="2025-02-04", ends="2025-02-04")
+    denied = client.post("/api/learner-leave/request", headers=scope, json=body)
+    assert denied.status_code == 403 and denied.json()["detail"] == "Select a linked learner."
+    assert client.post("/api/auth/logout").status_code == 200
+    for path in (access, portal, mine+str(retained)):
+        expired = client.get(path, headers=scope)
+        assert expired.status_code == 401 and "x-tutor-user-id" not in expired.headers
+    assert snapshot() == original
+    print("PASS restored family through TLS, stale actor and foreign scope refused, unlink retained, no duplicate leave or audit")
 
 
 def check_shared_session(client, trust):
@@ -375,6 +444,7 @@ def main():
             with httpx.Client(base_url=ORIGIN, headers={"Origin": ORIGIN}, trust_env=False,
                               verify=trust, timeout=8) as client:
                 check_school(client)
+                check_restored_family(client)
                 check_renewal(client, issuer, settings)
                 check_shared_session(client, trust)
 

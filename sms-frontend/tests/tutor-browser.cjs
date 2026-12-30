@@ -1370,6 +1370,7 @@ async function parentRestoration(browser, width) {
     // Hold the first response across a simulated suspension. No family
     // snapshot is mounted yet, so the original read itself must be retired.
     if(width===1280) {
+      await page.clock.install()
       const url = origin+"/api/portal/me"
       let release
       const resume = new Promise(resolve=>{ release=resolve })
@@ -1417,13 +1418,27 @@ async function parentRestoration(browser, width) {
     await retry.press("Enter")
     await guard.waitFor({state:"hidden"})
     assert.equal(await reason.inputValue(),"Private draft")
+    const submitting = browser.browserType()===webkit
+    const form = page.getByRole("dialog",{name:"Request leave"})
+    if(submitting) {
+      await form.getByLabel("Category").selectOption("Trip")
+      await form.getByLabel("From").fill("2027-01-18")
+      await form.getByLabel("Through").fill("2027-01-18")
+    }
+    // The selected learner remains authorized, but the other cached
+    // profile is no longer available. Even a valid submit must stop.
     scheduled = []
-    await Promise.all([page.waitForResponse(r=>r.url()===origin+"/api/portal/me"),restore()])
+    await Promise.all([
+      page.waitForResponse(r=>r.url()===origin+"/api/portal/me",{timeout:9000}),
+      width===1280 ? page.clock.fastForward(60001) :
+        submitting ? form.getByRole("button",{name:"Submit request"}).click() : restore()
+    ])
     await open.waitFor()
     assert.equal(await choose.locator("option").count(),2)
     assert.equal(await page.getByText(/Casey Example/).count(),0)
     assert.equal(await reason.count(),0)
-    console.log("PASS guardian offline recovery and reserved learner removal",width)
+    console.log("PASS guardian offline recovery and reserved learner removal",width,
+      width===1280?"visible poll":submitting?"submit preflight":"history restore")
   })
 }
 
