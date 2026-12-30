@@ -143,7 +143,7 @@ def seed_register(name):
             activate(db, "north-reviewer@example.org", reviewer_invite, os.environ["BROWSER_PASSWORD"])
 
 
-def check_boarding(db, actor, sid):
+def check_boarding(db, actor, sid, reviewer):
     from sqlalchemy import text
     from database.multi_tenant_school_management.models import FeeInvoice, FeePayment
 
@@ -156,9 +156,22 @@ def check_boarding(db, actor, sid):
     assert first.student != second.student and first.room == second.room and first.bed == second.bed == "A"
     assert second.checked_in is None and second.checked_out is None
     assert not db.scalar(text("SELECT count(*) FROM boarding_nights WHERE school_id=:sid"), {"sid": sid})
-    events = db.execute(text("""SELECT actor_id, action, details->>'id' AS target FROM tutor_access_log
-        WHERE school_id=:sid AND action LIKE 'boarding.%'"""), {"sid": sid}).all()
-    assert all(row.actor_id == actor for row in events)
+    entries = db.execute(text("""SELECT actor_id, action, details->>'id' AS target, details FROM tutor_access_log
+        WHERE school_id=:sid AND action LIKE 'boarding.%' ORDER BY created_at, id"""), {"sid": sid}).all()
+    events = [row for row in entries if row.actor_id == actor]
+    changes = [row for row in entries if row.actor_id != actor]
+    if reviewer:
+        assert all(row.actor_id == reviewer for row in changes)
+        assert [(row.action, row.details["revision"]) for row in changes] == [
+            ("boarding.policy", 2), ("boarding.room", 2), ("boarding.room", 3), ("boarding.policy", 3)
+        ]
+        assert [changes[i].details["allow_wardens"] for i in (0, 3)] == [True, False]
+        assert [changes[i].details["billing"] for i in (0, 3)] == ["estimate", "estimate"]
+        assert [changes[i].target for i in (1, 2)] == [str(first.room)] * 2
+        assert [changes[i].details.get("warden") for i in (1, 2)] == [str(actor), None]
+        print("PASS warden audit two policy changes and assignment then revocation by reviewer")
+    else:
+        assert not changes
     assert sorted(row.action for row in events) == [
         "boarding.cancel", "boarding.check_in", "boarding.check_out", "boarding.policy",
         "boarding.reserve", "boarding.reserve", "boarding.room", "boarding.room", "boarding.room",
@@ -210,9 +223,11 @@ def check_records():
                 """), {"sid": sid, "actor": actor}).scalar_one()
                 assert db.scalar(text("""SELECT session_digest IS NULL AND expires_at IS NULL
                     FROM tutor_local_accounts WHERE user_id=:uid"""), {"uid": reviewer})
-                # The visible tab and native history probe each require one
-                # independently reviewed restriction followed by its restoration.
+                # Verify both warden changes in addition to the two existing role probes.
                 assert [tuple(event) for event in access] == [
+                    (reviewer, actor, "school_admin", "hostel_master"),
+                    (reviewer, actor, "hostel_master", "school_admin"),
+                ] + [
                     (reviewer, actor, "school_admin", "registrar"),
                     (reviewer, actor, "registrar", "school_admin"),
                 ] * 2
@@ -276,8 +291,8 @@ def check_records():
                              {"sid": sid}) == 4
             print("PASS online admissions audit", name, "one submission, one review flag, two unreviewed files")
 
-            check_boarding(db, actor, sid)
-            print("PASS boarding audit", name, "two stays retained, nine events, no remaining nights, invoices or payments")
+            check_boarding(db, actor, sid, reviewer if name == "north" else None)
+            print("PASS boarding audit", name, "two stays retained, nine original events, no remaining nights, invoices or payments")
 
 
 def main():
@@ -290,15 +305,18 @@ def main():
     from database.session import SessionLocal, engine
     if engine.url != url:
         raise RuntimeError("Unexpected database configuration")
-    if sys.argv[1:] in (["--restrict-north"], ["--restore-north"]):
+    if sys.argv[1:] in (["--restrict-north"], ["--restore-north"], ["--assign-north-warden"],
+                        ["--revoke-north-room"], ["--restore-north-admin"]):
         # Exercise a real membership change with the existing cookie, without
         # exposing a role-changing endpoint or touching any other membership.
         from sqlalchemy import text
         from database.session import bind_actor, bind_school
         from routes.workspace_access import AccessAction, change_access
         from utils.school_context import SchoolContext
-        before, after = ("school_admin", "registrar")
-        if sys.argv[1] == "--restore-north":
+        command = sys.argv[1]
+        warden_probe = command in ("--assign-north-warden", "--revoke-north-room", "--restore-north-admin")
+        before, after = ("school_admin", "hostel_master" if warden_probe else "registrar")
+        if command in ("--restore-north", "--restore-north-admin"):
             before, after = after, before
         with SessionLocal() as db:
             target, sid = admin_scope(db, "north")
@@ -313,10 +331,28 @@ def main():
             bind_actor(db, reviewer)
             bind_school(db, sid)
             context = SchoolContext(school_id=sid, user_id=reviewer, membership_id=link, role="school_admin")
+            if warden_probe:
+                from routes import boarding
+                [room] = [r for r in boarding.inventory(db, sid).values()
+                          if (r.campus, r.hostel, r.room) == ("Hill", "West", "Suite")]
+                rules = boarding.policy(db, sid)
+                assert rules.enabled and rules.billing == "estimate"
+                if command == "--revoke-north-room":
+                    assert room.warden == target
+                    boarding.save_room(room.model_copy(update={"warden": None}), db, context)
+                    return
+                assert room.warden is None
+                if command == "--restore-north-admin":
+                    assert rules.allow_wardens
+                    boarding.configure(rules.model_copy(update={"allow_wardens": False}), db, context)
             action = AccessAction(role=after, active=True, expected_role=before,
                                   expected_active=True, reason="Synthetic visible session check")
             result = change_access(membership, action, db, context)
             assert result["role"] == after
+            if command == "--assign-north-warden":
+                assert not rules.allow_wardens
+                boarding.configure(rules.model_copy(update={"allow_wardens": True}), db, context)
+                boarding.save_room(room.model_copy(update={"warden": target}), db, context)
         return
     if sys.argv[1:] == ["--expire-north"]:
         # Age just the synthetic admin session without exposing an HTTP test endpoint.

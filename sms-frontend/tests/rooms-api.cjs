@@ -670,6 +670,62 @@ function northFixture(command) {
   })
 }
 
+// Exercise the real guard and register against a temporary room assignment.
+// The existing administrator changes assignment, not the signed-in warden's role.
+async function revokeWardenRoom(page, stay) {
+  const path = "operations/boarding"
+  const access = origin + "/api/" + path + "/access"
+  const open = page.getByRole("button", {name: "Hostels and rent", exact: true})
+  const exportNames = page.getByRole("button", {name: "Export bed list with names", exact: true})
+  const files = []
+  const track = item => files.push(item.suggestedFilename())
+  page.on("download", track)
+  northFixture("--assign-north-warden")
+  let revoked = false
+  try {
+    await page.reload()
+    await open.click()
+    await page.getByText("Drew north · Checked out").waitFor()
+    const workspace = await request(page, "schools/workspace", 200)
+    assert.equal(workspace.role, "hostel_master")
+    assert.equal(workspace.school.id, stay.sid)
+    assert.deepEqual(await request(page, path + "/access", 200, stay.sid), {
+      school_id: stay.sid, enabled: true, can_bill: false, assigned_rooms: [stay.room]
+    })
+    const before = await request(page, path, 200, stay.sid)
+    assert.deepEqual(before.rooms.map(room => room.id), [stay.room])
+    assert.equal(before.finance, false)
+    assert.equal(before.stays.length, 2)
+    await exportNames.waitFor()
+    northFixture("--revoke-north-room")
+    revoked = true
+    // Check an already rendered, now stale export button before the timer polls.
+    const [check] = await Promise.all([
+      page.waitForResponse(r => r.url() === access),
+      page.waitForEvent("framenavigated", {predicate: frame => frame === page.mainFrame(), timeout: 9000}),
+      exportNames.click()
+    ])
+    assert.equal(check.status(), 200)
+    assert.equal(check.headers()["cache-control"], "private, no-store")
+    assert.deepEqual((await check.json()).assigned_rooms, [])
+    await open.click()
+    await page.getByText("No rooms available to this account.").waitFor()
+    assert.equal(await exportNames.count(), 0)
+    assert.equal(await page.getByText("Drew north · Checked out").count(), 0)
+    const after = await request(page, path, 200, stay.sid)
+    for (const key of ["rooms", "stays", "students", "occupancy"]) assert.deepEqual(after[key], [])
+    assert.equal((await request(page, "schools/workspace", 200)).role, workspace.role)
+    await request(page, path + "/stays/" + stay.id, 404, stay.sid,
+      {school_id: stay.sid, action: "check_out"}, "POST")
+    assert.deepEqual(files, [])
+    console.log("PASS authenticated warden revocation", "same role, export blocked, private records cleared, stale action denied")
+  } finally {
+    page.off("download", track)
+    if (!revoked) northFixture("--revoke-north-room")
+    northFixture("--restore-north-admin")
+  }
+}
+
 async function visiblePermissionChange(page, seed) {
   // Only the browser timer is accelerated. The membership, cookie and requests are real.
   await page.clock.install()
@@ -1516,7 +1572,10 @@ async function exercise(browser, name, width, other) {
     const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
     const application = await admissions(page, name, width, sid, other?.application)
     const stay = await boarding(page, name, width, sid, other?.stay)
-    if (name === "north") await visiblePermissionChange(page, seed)
+    if (name === "north") {
+      await revokeWardenRoom(page, stay)
+      await visiblePermissionChange(page, seed)
+    }
     await offlineReturn(page, name)
     const background = await backgroundRegister(page, name, errors)
     const draftHistory = other ? await leaveBookingDraft(context, seed, errors) : null
