@@ -2,7 +2,7 @@
 
 import {DailyCorrection,LessonRegister} from "@/components/lesson-register"
 
-import { LeaveBoard, MonthlyReport } from "@/components/learner-leave"
+import { LeaveBoard, LeaveSettings, MonthlyReport } from "@/components/learner-leave"
 
 import { CalendarDays, ClipboardCheck } from "lucide-react"
 import { Dialog, DialogTrigger } from "@/components/ui/dialog"
@@ -34,6 +34,7 @@ function options(items:Item[]) {
 function Register({id,role,today}:{id:string;role:string;today:string}){
   const [data,setData] = useState<Options>()
   const [roomId,choose] = useState("")
+  const [settings,showSettings] = useState(false)
   const [day,setDay] = useState(today)
   const [list,setList] = useState<Row[]>()
   const [marks,setMarks] = useState<Record<string,string>>({})
@@ -263,6 +264,11 @@ function Register({id,role,today}:{id:string;role:string;today:string}){
         { label: "Assign teacher", icon: "add", dialog: true, busy, available: manager && role!=="registrar",
           content: <ClassSetup mode="assignment" school={id} room={room} data={data} update={setData} busy={busy} wait={setBusy}/> },
       ]}/>
+      {review&&<div className="space-y-3">
+        <Button type="button" variant="outline" aria-expanded={settings}
+          onClick={()=>showSettings(open=>!open)}>School attendance settings</Button>
+        {settings&&<LeaveSettings school={id} onSaved={()=>refresh(n=>n+1)}/>}
+      </div>}
     </>}
   </fieldset>
 }

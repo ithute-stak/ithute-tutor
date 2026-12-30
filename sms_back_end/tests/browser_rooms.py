@@ -308,6 +308,24 @@ def check_records():
             ]
             assert all((event.actor_id == actor) == (event.action != "learner_leave.request") for event in events)
             print("PASS attendance audit", name, "original marks restored, no fabricated marks, distinct actors")
+            from routes.learner_leave import config as leave_config
+            rules = leave_config(db, sid)
+            assert rules.maximum is None and rules.backdate is None
+            changes = db.execute(text("""SELECT actor_id, details FROM tutor_access_log
+                WHERE school_id=:sid AND action='learner_leave.configure'
+                ORDER BY (details->>'after')::int"""), dict(sid=sid)).all()
+            assert len(changes) == rules.revision > 0
+            for revision, event in enumerate(changes,1):
+                assert event.details["id"] == str(sid)
+                assert (event.details["before"], event.details["after"]) == (revision-1,revision)
+            limits = [(e.actor_id,e.details["changed"]) for e in changes
+                      if {"maximum","backdate"}.intersection(e.details["changed"])]
+            if name == "north":
+                assert limits == [(reviewer,["backdate"]), (reviewer,["maximum"]),
+                                  (reviewer,["backdate","maximum"])]
+            else:
+                assert not limits and all(e.actor_id == actor for e in changes)
+            print("PASS leave revision audit", name, rules.revision, "consecutive changes, original limits restored")
             learner = db.scalar(text("SELECT id FROM users WHERE school_id=:sid AND username=:user"),
                                 dict(sid=sid, user="Avery-"+name))
             assert learner and next(m for m in marks if m.student_id == learner).status == "absent"

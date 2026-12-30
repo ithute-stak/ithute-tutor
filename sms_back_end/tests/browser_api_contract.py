@@ -63,6 +63,7 @@ async def verify():
         assert not actor.get("required")
     print("PASS expected actor header on all seven room management operations")
     for endpoint, method in (("/workspace/register", "get"),
+                             ("/learner-leave/rules", "get"), ("/learner-leave/rules", "put"),
                              ("/learner-leave/report", "get"), ("/learner-leave/sheet", "get"),
                              ("/school-classes/{school_class_id}/capacity", "patch"),
                              ("/academic/assignments", "get"), ("/academic/assignments", "post"),

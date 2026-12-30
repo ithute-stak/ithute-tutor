@@ -215,8 +215,73 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   assert.match(await dialog.innerText(),/Casey north/)
   page.off("request",monitor)
   assert.deepEqual(calls,[[uri(sheet),"GET",actor],[uri(sheet),"GET",actor]])
-  assert.deepEqual(errors,[])
   console.log("PASS reports, previous actor denied, wrong reply concealed, explicit read-only retry and dated totals")
+  await page.keyboard.press("Escape")
+  await dialog.waitFor({state:"hidden"})
+
+  const rules = "learner-leave/rules"
+  const initial = await read(rules)
+  assert.equal(initial.school_id,sid)
+  assert.deepEqual([initial.maximum,initial.backdate],[null,null])
+  const put = (code,data,who=actor,school=sid) => request(page,rules,code,school,data,"PUT",who)
+  await request(page,rules,403,sid,undefined,"GET",previous)
+  await put(403,initial,previous)
+  await put(403,{...initial,school_id:south.sid})
+  await put(403,initial,actor,south.sid)
+  await button("School attendance settings").click()
+  const edit = button("Edit leave settings")
+  const maximum = dialog.getByLabel("Maximum school days per request")
+  const backdate = dialog.getByLabel("Days allowed in the past")
+  const saveRules = dialog.getByRole("button",{name:"Save settings",exact:true})
+  const feedback = pattern => page.getByRole("status").filter({hasText:pattern})
+  await edit.click()
+  await maximum.fill("7")
+  const rival = await put(200,{...initial,backdate:3})
+  assert.equal(rival.revision,initial.revision+1)
+  const [stale] = await Promise.all([
+    page.waitForResponse(r=>r.url()===uri(rules)&&r.request().method()==="PUT"),
+    saveRules.click()
+  ])
+  assert.equal(stale.status(),409)
+  await focused(feedback(/^Settings changed elsewhere/))
+  assert.deepEqual(await read(rules),rival)
+
+  await edit.click()
+  assert.equal(await maximum.inputValue(),"")
+  assert.equal(await backdate.inputValue(),"3")
+  await maximum.fill("7")
+  const observed = []
+  const observe = req => {
+    if ([uri(rules),uri("auth/refresh")].includes(req.url())) observed.push([
+      req.method(),req.url(),req.headers()["x-school-id"],req.headers()["x-tutor-expected-actor"]])
+  }
+  page.on("request",observe)
+  const lost = async route => {
+    if (route.request().method()==="PUT") return drop(route)
+    return route.abort("internetdisconnected")
+  }
+  await page.route(uri(rules),lost,{times:2})
+  await saveRules.click()
+  await focused(button("Check school settings"))
+  assert.equal(status,200)
+  assert.equal(await edit.count(),0)
+  await page.keyboard.press("Enter")
+  await focused(feedback(/^Save unconfirmed/))
+  page.off("request",observe)
+  assert.deepEqual(observed,["PUT","GET","GET"].map(method=>[method,uri(rules),sid,actor]))
+  const latest = {...rival,maximum:7,revision:rival.revision+1}
+  assert.deepEqual(await read(rules),latest)
+  await put(409,rival)
+  await edit.click()
+  assert.equal(await maximum.inputValue(),"7")
+  assert.equal(await backdate.inputValue(),"3")
+  await maximum.fill("")
+  await backdate.fill("")
+  await saveRules.click()
+  await focused(feedback(/^School settings saved/))
+  assert.deepEqual(await read(rules),{...initial,revision:initial.revision+3})
+  assert.deepEqual(errors,[])
+  console.log("PASS leave settings stale edit, scoped keyboard retry, lost response, one write, no cross-account or cross-school change")
 }
 
 

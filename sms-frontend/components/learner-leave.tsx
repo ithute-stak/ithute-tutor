@@ -23,7 +23,8 @@ function useLeave<T>(school:string,path:string,onDecision?:()=>void){
   const actor=useAppSelector(state=>state.auth.user?.id)
   const {verifySchoolSession}=useSchoolWorkspace()
   const review=path==="/review"
-  const scopedRead=review||path.startsWith("/sheet?")
+  const rules=path==="/rules"
+  const scopedRead=review||rules||path.startsWith("/sheet?")
   const [notice,announce]=useState("")
   const [error,fail]=useState("")
   const [busy,wait]=useState(false)
@@ -49,21 +50,23 @@ function useLeave<T>(school:string,path:string,onDecision?:()=>void){
   function reload(){refresh(n=>n+1)}
   async function save(action:string,body:object,source?:HTMLButtonElement){
     if(busy)return false
-    if(review){
+    if(review||rules){
       if(!actor||!source||!(await verifySchoolSession(source))||!source.isConnected||document.hidden)return false
       wait(true);announce("");fail("")
       let confirmed=false
       try{
-        await api.post(base+"/"+action,{...body,school_id:school},{
+        await api.request({method:rules?"put":"post",url:base+"/"+action,data:{...body,school_id:school},
           headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true
         })
         confirmed=true
-        announce("Decision saved. Review the updated requests.")
+        announce(rules?"School settings saved.":"Decision saved. Review the updated requests.")
       }catch(e){
         const status=isAxiosError(e)?e.response?.status:undefined
         if(status===401||status===403){window.location.reload();return false}
         if(status&&status!==408&&status!==409&&status<500){fail(failure(e));return false}
-        announce(status===409?"The request changed. Review its current status.":
+        if(rules)announce(status===409?"Settings changed elsewhere. Review the current version.":
+          "Save unconfirmed. Review the current settings before making another change.")
+        else announce(status===409?"The request changed. Review its current status.":
           "Decision unconfirmed. Check the current status before taking further action.")
       }finally{wait(false)}
       // A lost reply can follow a committed decision. Invalidate both views
@@ -73,7 +76,7 @@ function useLeave<T>(school:string,path:string,onDecision?:()=>void){
     }
     wait(true)
     try{
-      await api.request({...config(school),method:action==="rules"?"put":"post",url:base+"/"+action,data:{...body,school_id:school}})
+      await api.request({...config(school),method:"post",url:base+"/"+action,data:{...body,school_id:school}})
       toast.success("Saved")
       set(undefined);fail("");reload()
       return true
@@ -83,21 +86,50 @@ function useLeave<T>(school:string,path:string,onDecision?:()=>void){
   return {data,error,busy,reload,save,notice}
 }
 
-export function LeaveSettings({school}:{school:string}){
-  const {data,error,busy,reload,save}=useLeave<Rules>(school,"/rules")
+type SettingsProps={school:string;onSaved?:()=>void}
+
+export function LeaveSettings({school,onSaved}:SettingsProps){
+  const actor=useAppSelector(state=>state.auth.user?.id)
+  return actor?<SettingsBody key={school+actor} actor={actor} school={school} onSaved={onSaved}/>:null
+}
+
+function SettingsBody({school,actor,onSaved}:SettingsProps&{actor:string}){
+  const {data,error,busy,reload,save,notice}=useLeave<Rules>(school,"/rules",onSaved)
+  const retry=useRef<HTMLButtonElement>(null)
+  const feedback=useRef<HTMLParagraphElement>(null)
+  const description=useId()
   const [adding,add]=useState(false)
   const [rooms,setRooms]=useState<{id:string,name:string}[]>([])
   useEffect(()=>{
     const controller=new AbortController()
-    api.get("/api/workspace/register",{...config(school),signal:controller.signal}).then(res=>{
-      if(!controller.signal.aborted)setRooms(res.data.rooms)
+    const headers={"X-School-ID":school,"X-Tutor-Expected-Actor":actor}
+    api.get("/api/workspace/register",{headers,skipAuthRefresh:true,signal:controller.signal}).then(res=>{
+      if(controller.signal.aborted)return
+      if(res.headers["x-tutor-user-id"]!==actor){window.location.reload();return}
+      setRooms(res.data.rooms)
     }).catch(e=>{if(!controller.signal.aborted)toast.error(failure(e))})
     return ()=>controller.abort()
-  },[school])
-  if(!data)return <Load error={error} reload={reload}/>
+  },[school,actor])
+  useEffect(()=>{
+    if(!data)add(false)
+    if(busy)return
+    const target=!data&&error?retry.current:data&&notice?feedback.current:null
+    if(!target)return
+    const frame=requestAnimationFrame(()=>{
+      if(target.isConnected&&!document.hidden&&!target.closest('[inert],[aria-hidden="true"]'))target.focus()
+    })
+    return ()=>cancelAnimationFrame(frame)
+  },[data,notice,error,busy])
+  if(!data)return error?<div className="space-y-2">
+    <p role="alert" id={description}>{notice} {error}</p>
+    <Button ref={retry} aria-describedby={description} onClick={reload}>Check school settings</Button>
+  </div>:<p role="status">Loading school settings…</p>
   const exceptions=data.exceptions??[]
   return <section className={panel}>
     <h2 className="text-xl font-semibold">Attendance and learner leave</h2>
+    {notice&&<p role="status" tabIndex={-1} ref={feedback} className="rounded-lg bg-secondary p-3 focus-visible:ring-2">
+      {notice} Current revision {data.revision}.
+    </p>}
     <p>Lesson registers {data.lessons?"enabled":"disabled"} · Daily totals stay separate.</p>
     <p>{[data.guardians&&"Guardians",data.learners&&"Learners"].filter(Boolean).join(" · ")||"Requests disabled"} · {data.categories.length} categories</p>
     <p className={muted}>{data.locked_through?"Attendance locked through "+data.locked_through:"No additional attendance lock"}</p>
@@ -107,7 +139,8 @@ export function LeaveSettings({school}:{school:string}){
         const f=new FormData(e.currentTarget)
         void save("rules",{revision:data.revision,attendance_detail:f.has("attendance_detail"),lessons:f.has("lessons"),exceptions,guardians:f.has("guardians"),learners:f.has("learners"),reason_required:f.has("reason_required"),
           categories:String(f.get("categories")).split("\n").map(x=>x.trim()).filter(Boolean),
-          maximum:f.get("maximum")||null,backdate:f.get("backdate")||null,locked_through:f.get("locked_through")||null})
+          maximum:f.get("maximum")||null,backdate:f.get("backdate")||null,locked_through:f.get("locked_through")||null},
+          e.currentTarget.querySelector("button")??undefined)
       }}>
         <label className="block"><input name="attendance_detail" type="checkbox" defaultChecked={data.attendance_detail}/> Show daily absences and attendance details in the monthly report for school managers</label>
         <label className="block"><input name="lessons" type="checkbox" defaultChecked={data.lessons}/> Enable lesson attendance</label>
@@ -127,8 +160,8 @@ export function LeaveSettings({school}:{school:string}){
       <strong>{rooms.find(r=>r.id===w.room)?.name??"Class"} · {w.scope} · {w.day}</strong>
       <p>Through {w.through} · {w.teachers?"Managers and assigned teachers":"Managers only"}</p>
       <p>{w.reason}</p>
-      <Button variant="outline" disabled={busy} onClick={()=>{
-        if(window.confirm("Revoke this exception?"))void save("rules",{...data,exceptions:exceptions.filter(x=>x!==w)})
+      <Button variant="outline" disabled={busy} onClick={e=>{
+        if(window.confirm("Revoke this exception?"))void save("rules",{...data,exceptions:exceptions.filter(x=>x!==w)},e.currentTarget)
       }}>Revoke</Button>
     </div>)}
     {error&&!adding&&<p role="alert">{error}</p>}
@@ -137,7 +170,7 @@ export function LeaveSettings({school}:{school:string}){
       <form className="space-y-3" onSubmit={async e=>{
         e.preventDefault()
         const f=new FormData(e.currentTarget)
-        if(await save("rules",{...data,exceptions:[...exceptions,{...Object.fromEntries(f),teachers:f.has("teachers")}]}))add(false)
+        if(await save("rules",{...data,exceptions:[...exceptions,{...Object.fromEntries(f),teachers:f.has("teachers")}]},e.currentTarget.querySelector("button")??undefined))add(false)
       }}>
         <label className="block">Class<select required name="room" className={field}><option value="">Select class</option>
           {rooms.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>

@@ -93,16 +93,21 @@ def finish(db,ctx,event,key):
 
 
 @router.get("/rules")
-def settings(db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
+def settings(db: Session=Depends(get_db), context: SchoolContext=Depends(verified_roles(*REVIEWERS)),
+             response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-ID"] = str(context.user_id)
     return config(db,context.school_id)
 
 
 @router.put("/rules")
-def configure(p: Rules, db: Session=Depends(get_db), context: SchoolContext=Depends(manage)):
+def configure(p: Rules, db: Session=Depends(get_db), context: SchoolContext=Depends(verified_roles(*REVIEWERS))):
     begin(db,context,p)
-    if config(db,p.school_id).revision!=p.revision:
-        raise HTTPException(409,"Settings changed. Reload before saving.")
+    check_membership_after_lock(db,context)
     previous = config(db,p.school_id)
+    if previous.revision != p.revision:
+        raise HTTPException(409,"Settings changed. Reload before saving.")
     existing = previous.exceptions
     if previous.locked_through != p.locked_through:
         record(db,p.school_id,context.user_id,"attendance.lock",
@@ -131,7 +136,12 @@ def configure(p: Rules, db: Session=Depends(get_db), context: SchoolContext=Depe
     new=p.model_copy(update={"revision":p.revision+1})
     db.execute(text("""INSERT INTO learner_leave_rules VALUES (:sid,CAST(:data AS jsonb))
         ON CONFLICT(school_id) DO UPDATE SET data=excluded.data"""),dict(sid=p.school_id,data=new.model_dump_json()))
-    finish(db,context,"configure",p.school_id)
+    # Retain the original event and school key. Exclude free-text values
+    # from this revision summary, including categories and exception reasons.
+    changed = sorted(key for key in Rules.model_fields if getattr(previous,key) != getattr(p,key))
+    record(db, p.school_id, context.user_id, "learner_leave.configure",
+           dict(id=str(p.school_id), before=previous.revision, after=new.revision, changed=changed))
+    db.commit()
     return new
 
 

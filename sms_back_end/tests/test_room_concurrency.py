@@ -83,7 +83,7 @@ def race_for_reservation(engine, schema, first, second, message, *, expected_sta
     return winner
 
 
-@pytest.mark.parametrize("operation", ["booking", "correction", "lesson", "daily", "move", "capacity", "assignment"])
+@pytest.mark.parametrize("operation", ["booking", "correction", "lesson", "daily", "move", "capacity", "assignment", "leave_settings"])
 def test_role_change_while_waiting_for_school_lock(reservation_store, operation):
     from routes import lesson_register, register
     from database.multi_tenant_school_management.models import SchoolMembership, User
@@ -119,6 +119,10 @@ def test_role_change_while_waiting_for_school_lock(reservation_store, operation)
         # transaction commits. Keep this identity-map entry alive across the wait.
         member = db.get(SchoolMembership, previous.membership_id)
         assert member.is_active and member.role == "school_admin"
+        if operation == "leave_settings":
+            from routes import learner_leave
+            rules = learner_leave.Rules(school_id=sid, revision=0, lessons=True)
+            return learner_leave.configure(rules, db, previous)
         if operation == "capacity":
             from routes import school_classes
             return school_classes.update_capacity(room_id, 20, db, previous, expected_capacity=25)
@@ -154,7 +158,8 @@ def test_role_change_while_waiting_for_school_lock(reservation_store, operation)
         assert conn.scalar(text("SELECT count(*) FROM room_bookings")) == 0
         assert conn.scalar(text("""SELECT count(*) FROM tutor_access_log
             WHERE action IN ('booking.save', 'attendance.correction', 'attendance.lesson',
-                             'attendance.record', 'student.move', 'class.capacity', 'teaching.assign')""")) == 0
+                             'attendance.record', 'student.move', 'class.capacity', 'teaching.assign',
+                             'learner_leave.configure')""")) == 0
         event = conn.execute(text("SELECT actor_id, subject_id FROM tutor_access_log WHERE action='staff.access'")).one()
         assert tuple(event) == (owner.user_id, previous.user_id)
 
