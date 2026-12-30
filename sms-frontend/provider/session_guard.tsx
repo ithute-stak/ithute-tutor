@@ -1,6 +1,6 @@
 "use client"
 
-import { useLayoutEffect, useRef, useState, type RefObject } from "react"
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react"
 import { createPortal, flushSync } from "react-dom"
 import { AUTH_ENDPOINTS } from "@/api/auth/endpoint"
 import { useAppSelector } from "@/store/hooks"
@@ -41,6 +41,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
   const userId = useAppSelector(state => state.auth.user?.id)
   const scope = permissions(workspace)
   const dialog = useRef<HTMLDialogElement>(null)
+  const explanation = useId()
   const retryButton = useRef<HTMLButtonElement>(null)
   const retry = useRef<() => void>(() => {})
   const [failed, setFailed] = useState<"switch" | "check" | null>(null)
@@ -283,10 +284,10 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       onPointerDown={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()}
       onCancel={event => event.preventDefault()}>
-      <p>{failed === "switch" ? "Could not confirm the school switch. Check the active school before continuing."
+      <p id={explanation}>{failed === "switch" ? "Could not confirm the school switch. Check the active school before continuing."
         : failed ? "Could not verify your school session. Check your connection and try again."
         : "Checking your school session…"}</p>
-      {failed && <button ref={retryButton} type="button" className="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground"
+      {failed && <button ref={retryButton} aria-describedby={explanation} type="button" className="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground"
         onClick={() => retry.current()}>{failed === "switch" ? "Check active school" : "Try again"}</button>}
     </dialog>, document.body
   )

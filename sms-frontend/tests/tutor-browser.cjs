@@ -113,7 +113,9 @@ function speechProbe() {
     } finally {
       fs.closeSync(file)
     }
-    throw new Error("No complete Orca feedback for " + scenario + " after " + events + " speech events")
+    // Only fixed test phrases, never the private speech trace.
+    throw new Error("Incomplete Orca feedback for " + scenario + " after " + events +
+      " speech events. Missing " + [...remaining].join(", "))
   }
 }
 
@@ -617,6 +619,9 @@ async function attendance(browser, width, backgroundSwitch = false) {
       await retry.waitFor()
       assert.equal(await page.getByText(/North pupil/).first().isVisible(), false)
       assert.ok(await retry.evaluate(node => document.activeElement === node))
+      const explanation = guard.getByText(/^Could not verify your school session/)
+      const description = await retry.getAttribute("aria-describedby")
+      assert.ok(description && description === await explanation.getAttribute("id"))
       await scanScreen(page, "session-retry")
       await offlineSpeech("attendance offline retry", "could not verify", "try again")
       await page.keyboard.press("Enter")
