@@ -33,3 +33,13 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
       - name: Build Tutor
         run: pnpm build
+      - name: Check applicant and school workflows in Chrome
+        timeout-minutes: 4
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-fund --no-audit playwright-core@1.56.1
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
+          web=$!
+          trap 'kill "$web" 2>/dev/null || true' EXIT
+          curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:3217/apply >/dev/null
+          timeout 150 node tests/tutor-browser.cjs
