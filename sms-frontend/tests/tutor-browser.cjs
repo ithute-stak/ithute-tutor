@@ -140,7 +140,7 @@ async function checkTextContrast(target, label) {
   assert.ok(metrics.lines.length > 0)
   const image = await target.screenshot({
     scale: "css", animations: "disabled", timeout: 5000,
-    style: '[role="dialog"] * { -webkit-text-fill-color: transparent !important; text-shadow: none !important; }'
+    style: '[role="dialog"] *, button[aria-describedby], p[role="status"] { -webkit-text-fill-color: transparent !important; text-shadow: none !important; }'
   })
   const ratio = await target.evaluate(async (_, {encoded, color, lines}) => {
     const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0))
@@ -362,6 +362,19 @@ async function scanScreen(page, screen) {
   const result = await auditScreen(page, screen)
   const dark = await withDarkPalette(page, () => auditScreen(page, screen + "-dark"))
   if (screen === "receipt-retry") {
+    const retry = page.getByRole("button", {name:"Check receipt status",exact:true})
+    const reason = page.getByText(/^Receipt status unavailable\./)
+    const contrast = async theme => {
+      await checkTextContrast(reason, theme+"-reason")
+      await checkTextContrast(retry, theme+"-button")
+      assert.ok(await retry.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        return document.activeElement === el &&
+          el.contains(document.elementFromPoint(rect.x+rect.width/2, rect.y+rect.height/2))
+      }), "Receipt retry lost focus or is obscured")
+    }
+    await contrast("receipt")
+    await withDarkPalette(page, () => contrast("receipt-dark"))
     assert.equal(await page.getByRole("main").count(),1)
     assert.ok(![...result.issues,...dark.issues].some(rule=>rule.rule.startsWith("landmark-")))
   }
@@ -1602,6 +1615,17 @@ async function guardianReceipt(browser,width,recovery=false,switchAccount=false)
       }
       assert.deepEqual(events,expected)
       console.log("PASS receipt recovery",width,browser.browserType().name(),"one POST, failed read, wrong actor and publication concealed, focused outcome")
+      if(width===1280) {
+        // Only a new, explicit confirmation may submit after an authoritative
+        // negative status. Reopening the dialog alone must not write.
+        await keyboardOpen(button("Confirm receipt"))
+        await confirm.waitFor()
+        assert.deepEqual(events,expected)
+        await keyboardOpen(confirm)
+        await focused(page.getByText("Receipt confirmed",{exact:true}))
+        assert.deepEqual(events,[...expected,"verify","confirm","verify"])
+        console.log("PASS unrecorded receipt, explicit keyboard confirmation, one new POST, focused result")
+      }
       return
     }
     if(width===1280) {

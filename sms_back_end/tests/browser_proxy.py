@@ -390,23 +390,32 @@ def check_invoice_access(client, scope, other, mine, school, child, former, sout
     """Render one synthetic invoice on the disposable restore. No checkout or payments."""
     from sqlalchemy import text
     from browser_rooms import admin_scope
-    from database.multi_tenant_school_management.models import FeeInvoice
+    from database.multi_tenant_school_management.models import FeeInvoice, School, StudentEnrollment
+    from database.multi_tenant_school_management.models.academic_core import AcademicYear
     from database.session import SessionLocal
-    from routes.finance_management import family_invoices as invoices
+    from routes.finance_management import batches, family_invoices as invoices
     from utils.school_context import SchoolContext
 
-    invoice = uuid4()
-    path = f"/api/portal/family/{child}/invoices/{invoice}.pdf"
     with SessionLocal() as db:
         admin, sid = admin_scope(db, "north")
         assert sid == school
         ctx = SchoolContext(school_id=school, role="school_admin", user_id=admin)
         original = invoices.policy(db, school)
         assert not original.enabled
-        db.add(FeeInvoice(id=invoice, school_id=school, student_id=child,
-                          invoice_number="synthetic-"+invoice.hex, academic_year="2027",
-                          amount_due=10, amount_paid=0, balance=10, status="unpaid"))
+        place = db.query(StudentEnrollment).filter_by(
+            school_id=school, student_id=child, status="active", is_current=True).one()
+        year = db.get(AcademicYear, place.academic_year_id)
+        start = year.start_date.isoformat()
+        plan = dict(state="assigned", name="Synthetic PDF", student=str(child), year=str(year.id),
+                    summary=dict(currency=db.get(School, school).currency,
+                                 schedule=[dict(due=start, amount="10.00")]))
+        assignment = batches.log(db, ctx, "plan", plan, placement=place.id)
+        [issued] = batches.issue(db, school, dict(plan=plan, student=str(child), version=str(assignment)),
+                                 dict(year=year.name, start=start, end=year.end_date.isoformat()))
+        invoice = issued.id
         db.commit()
+
+    path = f"/api/portal/family/{child}/invoices/{invoice}.pdf"
 
     def unavailable():
         for browser, headers in ((client, scope), (other, mine)):
