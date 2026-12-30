@@ -118,23 +118,21 @@ async function application(browser, width) {
   })
 }
 
-async function attendance(browser, width) {
-  const memberships = [north, south].map((s, i) => ({
-    id: id(10 + i), school_id: s.id, school: s, role: i ? "registrar" : "school_admin",
+async function staff(browser, width, role, api, exercise, switchable = false) {
+  const memberships = (switchable ? [north, south] : [north]).map((s, i) => ({
+    id: id(10 + i), school_id: s.id, school: s, role: i ? "registrar" : role,
     is_default: i === 0, is_platform_admin: false, capabilities: []
   }))
   let active = memberships[0]
-  const reports = []
-  const rosters = []
   await fixture(browser, width, async (url, request) => {
     const path = url.pathname
     if (path === "/api/auth/me") return {
       id: id(99), name: "Staff Fixture", username: "fixture", email: "staff@example.invalid",
-      role: "school_admin", is_active: true, school_id: north.id
+      role, is_active: true, school_id: north.id
     }
     if (path === "/api/schools/mine") return memberships
     if (path === "/api/schools/workspace") return active
-    if (path === "/api/schools/" + south.id + "/activate") {
+    if (switchable && path === "/api/schools/" + south.id + "/activate") {
       assert.equal(request.method(), "POST")
       active = memberships[1]
       return {ok: true}
@@ -143,6 +141,15 @@ async function attendance(browser, width) {
       pins: [], widgets: [], theme: "light", audience: "admin",
       layout: {notifications: false, mobile: false, priority: [], pins_enabled: false}
     }
+    return api(url, request, active)
+  }, exercise)
+}
+
+async function attendance(browser, width) {
+  const reports = []
+  const rosters = []
+  await staff(browser, width, "school_admin", async (url, request, active) => {
+    const path = url.pathname
     const sid = active.school_id
     const room = sid === north.id ? id(20) : id(21)
     if (path.startsWith("/api/workspace/register") || path.startsWith("/api/learner-leave/")) {
@@ -188,6 +195,139 @@ async function attendance(browser, width) {
     assert.ok(rosters.includes(north.id) && rosters.includes(south.id))
     assert.deepEqual(reports, [north.id])
     console.log("PASS attendance", width, "absence filter, school headers and registrar switch")
+  }, true)
+}
+
+async function review(browser, width) {
+  const root = "/api/admissions"
+  const app = {
+    id: id(6), status: "under_review", applicant_first_name: "Synthetic", applicant_last_name: "Learner",
+    desired_grade_id: grade.id, date_of_birth: "2020-01-02", guardian_name: "Example Guardian",
+    intake: {register_name: register.name, academic_year: year.name, definition: register,
+      answers: ["Pending"], review_questions: [0], source: "online"}
+  }
+  const files = root + "/file/" + app.id
+  const record = {id: id(7), label: "School record", kind: "pdf", status: "verified"}
+  const letter = {id: id(8), label: "Transfer letter", kind: "pdf", status: "rejected", reason: "Unreadable"}
+  const writes = []
+  await staff(browser, width, "registrar", async (url, request) => {
+    const path = url.pathname
+    if (!path.startsWith(root + "/")) return
+    assert.equal(request.headers()["x-school-id"], north.id)
+    if (request.method() === "GET") {
+      if (path === root + "/intake") return {school: north.name, grades: [grade], registers: [register]}
+      if (path === root + "/applications") return [app]
+      if (path === root + "/placement/" + app.id) return {year: year.name, rooms: []}
+      if (path === files) return [record, letter]
+      return
+    }
+    writes.push(request.method() + " " + path)
+    if (path === files + "/" + id(8)) {
+      assert.equal(request.method(), "POST")
+      const form = await new Response(request.postDataBuffer(), {
+        headers: {"content-type": request.headers()["content-type"]}
+      }).formData()
+      assert.equal(form.get("document").name, "replacement.pdf")
+      Object.assign(letter, {id: id(9), status: "pending", reason: ""})
+      return {status: letter.status, id: letter.id}
+    }
+    assert.equal(request.method(), "PUT")
+    if (path === files + "/" + id(9)) {
+      assert.equal(letter.status, "pending")
+      assert.equal(request.postDataJSON().status, "verified")
+      letter.status = "verified"
+      return {status: letter.status}
+    }
+    assert.equal(path, root + "/applications/" + app.id + "/decision")
+    assert.equal(letter.status, "verified")
+    assert.deepEqual(request.postDataJSON(), {status: "accepted", eligibility_reviewed: true, verified_guardian: false})
+    app.status = "accepted"
+    return app
+  }, async page => {
+    await page.goto(origin + "/dashboard/admissions")
+    await page.getByRole("button", {name: /Synthetic Learner/}).click()
+    const dialog = page.getByRole("dialog")
+    const button = name => dialog.getByRole("button", {name, exact: true})
+    const flag = dialog.getByRole("checkbox", {name: /I reviewed the flagged answers/})
+    await dialog.getByText("Flagged for review").waitFor()
+    await flag.check()
+    assert.ok(await button("Approve").isDisabled())
+    await button("Documents").click()
+    await dialog.getByLabel("Upload replacement").setInputFiles({
+      name: "replacement.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 synthetic")
+    })
+    await dialog.getByText("Transfer letter · pending", {exact: true}).waitFor()
+    assert.equal(await dialog.getByLabel("Upload replacement").count(), 0)
+    await button("Decision").click()
+    assert.ok(await button("Approve").isDisabled())
+    assert.equal(await flag.isChecked(), false)
+    await button("Documents").click()
+    await button("Verify").last().click()
+    await dialog.getByText("Transfer letter · verified", {exact: true}).waitFor()
+    await button("Decision").click()
+    assert.ok(await button("Approve").isDisabled())
+    await flag.check()
+    await button("Approve").click()
+    await button("Placement and guardian").click()
+    await dialog.getByText(/Otherwise contact a school administrator/).waitFor()
+    assert.equal(await button("Enrol & link guardian").count(), 0)
+    assert.deepEqual(writes, ["POST " + files + "/" + id(8), "PUT " + files + "/" + id(9),
+      "PUT " + root + "/applications/" + app.id + "/decision"])
+    console.log("PASS admissions review", width, "replacement ID, document and eligibility gates, registrar scope")
+  })
+}
+
+async function occupancy(browser, width) {
+  const today = "2027-01-15"
+  const occupancy = [
+    {id: id(40), campus: "", hostel: "West", room: "A, 1", beds: 3, occupied: 1, reserved: 0, available: 1, held: 1, conflicts: 0},
+    {id: id(41), campus: "", hostel: "East", room: "B", beds: 1, occupied: 0, reserved: 0, available: 1, held: 0, conflicts: 0},
+    {id: id(42), campus: "Annex", hostel: "West", room: "C", beds: 1, occupied: 0, reserved: 1, available: 0, held: 0, conflicts: 0}
+  ]
+  const rooms = occupancy.map(({id, campus, hostel, room, beds, held}) => ({
+    id, campus, hostel, room, active: true, revision: 1,
+    beds: beds === 3 ? ["A", "B", "C"] : ["A"], holds: held ? ["C"] : []
+  }))
+  await staff(browser, width, "hostel_master", async (url, request) => {
+    if (url.pathname !== "/api/operations/boarding") return
+    assert.equal(request.method(), "GET")
+    assert.equal(request.headers()["x-school-id"], north.id)
+    return {
+      today, occupancy, rooms, currency: "LSL", finance: false, manage: false, operate: true, can_bill: false,
+      policy: {enabled: true, billing: "estimate", rent: "0.00", allow_wardens: true},
+      summary: {capacity: 4, occupied: 1, available: 2, held: 1, reserved: 1, conflicts: 0},
+      students: [], wardens: {}, terms: [],
+      stays: [0, 2].map(i => ({
+        id: id(50+i), room_id: rooms[i].id, name: "Private learner " + i, term: "First",
+        hostel: "West", room: rooms[i].room, bed: "A", status: i ? "reserved" : "in_house",
+        arrival: today, departure: "2027-01-22", estimate: "0.00", currency: "LSL"
+      }))
+    }
+  }, async page => {
+    await page.goto(origin + "/dashboard/operations")
+    await page.getByRole("button", {name: "Hostels and rent", exact: true}).click()
+    await page.getByText(/Private learner 0/).waitFor()
+    assert.equal(await page.getByText("Boarding settings", {exact: true}).count(), 0)
+    assert.equal(await page.getByText("Export rent CSV", {exact: true}).count(), 0)
+    const report = page.locator("details").filter({hasText: "Occupancy by room"})
+    await report.locator("summary").click()
+    await report.getByText("1 of 5 beds occupied · 20.00%").waitFor()
+    await report.getByLabel("Campus", {exact: true}).selectOption({label: "No campus assigned"})
+    await report.getByText("1 of 4 beds occupied · 25.00%").waitFor()
+    await report.getByLabel("Hostel", {exact: true}).selectOption({label: "West"})
+    await report.getByText("1 of 3 beds occupied · 33.33%").waitFor()
+    assert.equal(await report.locator("article").count(), 1)
+    const [file] = await Promise.all([
+      page.waitForEvent("download"),
+      report.getByRole("button", {name: "Export filtered CSV without names"}).click()
+    ])
+    assert.equal(file.suggestedFilename(), "room-occupancy-" + today + ".csv")
+    const csv = await require("node:stream/consumers").text(await file.createReadStream())
+    assert.deepEqual(csv.split(/\r?\n/), [
+      '"Date","Campus","Hostel","Room","Beds","Occupied","Reserved only","Available","Maintenance","Handovers","Occupancy (%)"',
+      '"2027-01-15","","West","A, 1","3","1","0","1","1","0","33.33"'
+    ])
+    console.log("PASS occupancy", width, "warden controls, campus and hostel filters, exact nameless CSV")
   })
 }
 
@@ -197,6 +337,8 @@ async function main() {
     for (const width of [390, 1280]) {
       await application(browser, width)
       await attendance(browser, width)
+      await review(browser, width)
+      await occupancy(browser, width)
     }
   } finally {
     await browser.close()

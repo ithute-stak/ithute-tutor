@@ -236,3 +236,49 @@ def test_occupancy_scopes_handover_and_early_checkout(workspace, monkeypatch):
     act(second, "check_out")
     assert current()["available"] == 2
     assert not db.query(FeeInvoice).filter_by(school_id=sid).count()
+
+
+def test_warden_occupancy_and_stays_follow_room_assignment(workspace, monkeypatch):
+    db, user, (_, school), _ = workspace
+    admin = select_school(db, user, school)
+    sid = school.id
+    today = date(2027, 1, 1)
+    monkeypatch.setattr(board, "school_today", lambda *_: today)
+    cmd, students, room, policy = setup_stays(db, admin, today)
+    warden = SchoolContext(sid, "hostel_master", uuid4())
+    uid = warden.user_id
+    db.add(User(id=uid, school_id=sid, username=str(uid), email=f"{uid}@example.invalid", role=warden.role))
+    db.flush()
+    db.add(SchoolMembership(school_id=sid, user_id=uid, role=warden.role, is_active=True))
+    db.commit()
+    cmd.policy_revision = board.configure(policy.model_copy(update={"allow_wardens": True}), db, admin).revision
+    assigned = board.save_room(room.model_copy(update={"warden": uid}), db, admin)
+    cmd.room_revision = assigned.revision
+    other = board.save_room(board.Room(school_id=sid, hostel="East", room="Suite", beds=["A"]), db, admin)
+    hidden = board.reserve(cmd.model_copy(update={
+        "room": other.id, "room_revision": other.revision, "student": students[1]
+    }), db, admin)["id"]
+    visible = board.reserve(cmd, db, warden)["id"]
+    arrival = board.Action(school_id=sid, action="check_in")
+    with pytest.raises(HTTPException, match="Stay unavailable") as denied:
+        board.change(hidden, arrival, db, warden)
+    assert denied.value.status_code == 404
+    db.rollback()
+    board.change(visible, arrival, db, warden)
+    view = board.dashboard(Response(), db, warden)
+    assert not view["finance"] and not view["manage"] and not view["can_bill"]
+    assert [r.id for r in view["rooms"]] == [assigned.id]
+    assert [s["id"] for s in view["stays"]] == [visible]
+    assert [row["id"] for row in view["occupancy"]] == [assigned.id]
+    assert view["occupancy"][0]["occupied"] == 1
+    assert view["summary"]["reserved"] == 0
+    assert board.dashboard(Response(), db, admin)["summary"]["reserved"] == 1
+
+    # Revoking the assignment removes the report and access to the outstanding stay.
+    board.save_room(assigned.model_copy(update={"warden": None}), db, admin)
+    revoked = board.dashboard(Response(), db, warden)
+    assert revoked["rooms"] == revoked["stays"] == revoked["occupancy"] == revoked["students"] == []
+    with pytest.raises(HTTPException, match="Stay unavailable"):
+        board.change(visible, board.Action(school_id=sid, action="check_out"), db, warden)
+    db.rollback()
+    assert board.dashboard(Response(), db, admin)["summary"]["occupied"] == 1
