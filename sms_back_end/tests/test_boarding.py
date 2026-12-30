@@ -282,3 +282,44 @@ def test_warden_occupancy_and_stays_follow_room_assignment(workspace, monkeypatc
         board.change(visible, board.Action(school_id=sid, action="check_out"), db, warden)
     db.rollback()
     assert board.dashboard(Response(), db, admin)["summary"]["occupied"] == 1
+
+
+def test_arrival_rechecks_remaining_nights_after_school_date_changes(workspace, monkeypatch):
+    db, user, (_, school), _ = workspace
+    ctx = select_school(db, user, school)
+    sid = school.id
+    today = date(2027, 1, 1)
+    monkeypatch.setattr(board, "school_today", lambda *_: today)
+    cmd, _, _, _ = setup_stays(db, ctx, today)
+    key = board.reserve(cmd, db, ctx)["id"]
+    arrival = board.Action(school_id=sid, action="check_in")
+    enrollment = db.query(StudentEnrollment).filter_by(school_id=sid, student_id=cmd.student).one()
+    term = db.get(AcademicTerm, cmd.term)
+    last_night = cmd.departure - timedelta(days=1)
+
+    def denied():
+        db.commit()
+        with pytest.raises(HTTPException, match="term and active enrolment") as error:
+            board.change(key, arrival, db, ctx)
+        assert error.value.status_code == 409
+        db.rollback()
+        assert board.dashboard(Response(), db, ctx)["stays"][0]["status"] == "reserved"
+        assert db.scalar(text("SELECT count(*) FROM boarding_nights WHERE school_id=:sid AND stay=:key"),
+                         {"sid": sid, "key": key}) == 7
+        assert not db.scalar(text("""SELECT count(*) FROM tutor_access_log
+            WHERE school_id=:sid AND action='boarding.check_in'"""), {"sid": sid})
+
+    enrollment.start_date = today + timedelta(days=1)
+    denied()
+    today += timedelta(days=1)
+    enrollment.end_date = last_night - timedelta(days=1)
+    denied()
+    enrollment.end_date = last_night
+    term.end_date = last_night - timedelta(days=1)
+    denied()
+    # A delayed arrival may still use the remaining nights up to both inclusive ends.
+    term.end_date = last_night
+    db.commit()
+    board.change(key, arrival, db, ctx)
+    stay = board.dashboard(Response(), db, ctx)["stays"][0]
+    assert stay["status"] == "in_house" and stay["checked_in"] == today

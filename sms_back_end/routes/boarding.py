@@ -129,6 +129,18 @@ def learners(db,sid):
         StudentEnrollment.school_id==sid,StudentEnrollment.is_current,StudentEnrollment.status=="active")
 
 
+def enrolled_for_stay(db, sid, student, term, arrival, departure):
+    # Departure is exclusive. Recheck the remaining nights on arrival because
+    # an enrolment may have been shortened since the reservation was made.
+    enrollment = StudentEnrollment
+    last_night = departure - timedelta(days=1)
+    return learners(db, sid).filter(
+        enrollment.student_id == student, enrollment.academic_year_id == term.academic_year_id,
+        enrollment.start_date.is_(None) | (enrollment.start_date <= arrival),
+        enrollment.end_date.is_(None) | (enrollment.end_date >= last_night),
+    ).with_for_update(of=enrollment).first() is not None
+
+
 def estimate(snapshot, arrival, departure):
     amount = Decimal(snapshot["rent"])
     if snapshot["proration"]=="per_night":
@@ -195,10 +207,7 @@ def reserve(cmd: Reservation, db: Session=Depends(get_db), ctx: SchoolContext=De
     term = terms(db,sid).filter(AcademicTerm.id==cmd.term).with_for_update(of=AcademicTerm).first()
     check(term and max(term.start_date,school_today(db,sid))<=cmd.arrival<cmd.departure<=term.end_date+timedelta(days=1),
           "Use at least one night within an open term, starting today or later.",422)
-    learner = learners(db,sid).filter(StudentEnrollment.student_id==cmd.student).with_for_update(of=StudentEnrollment).first()
-    check(learner and learner[0].academic_year_id==term.academic_year_id and
-          (not learner[0].start_date or learner[0].start_date<=cmd.arrival) and
-          (not learner[0].end_date or learner[0].end_date>=cmd.departure-timedelta(days=1)),
+    check(enrolled_for_stay(db, sid, cmd.student, term, cmd.arrival, cmd.departure),
           "Select an enrolled learner for this academic year.",422)
     snapshot = dict(currency=code, rent=str(room.rent if room.rent is not None else rules.rent),
                     proration=rules.proration,nights=(term.end_date-term.start_date).days+1,
@@ -342,10 +351,10 @@ def change(key: UUID, cmd: Action, db: Session=Depends(get_db), ctx: SchoolConte
     check(row and allowed_room(ctx,inventory(db,sid)[row.room]),"Stay unavailable.",404)
     if cmd.action=="check_in":
         check(row.status=="reserved" and row.arrival<=today<row.departure,"Check in during the reservation.")
-        term = terms(db,sid).filter(AcademicTerm.id==row.term).first()
-        check(term and term.start_date<=today<=term.end_date and learners(db,sid).filter(
-            StudentEnrollment.student_id==row.student,StudentEnrollment.academic_year_id==term.academic_year_id
-        ).with_for_update(of=StudentEnrollment).first(),"Check the term and active enrolment before arrival.")
+        term = terms(db, sid).filter(AcademicTerm.id == row.term).with_for_update(of=AcademicTerm).first()
+        check(term and term.start_date <= today and row.departure - timedelta(days=1) <= term.end_date
+              and enrolled_for_stay(db, sid, row.student, term, today, row.departure),
+              "Check the term and active enrolment before arrival.")
         check(not db.scalar(text("""SELECT 1 FROM boarding_stays WHERE school_id=:sid AND status='in_house'
             AND (student=:student OR (room=:room AND bed=:bed)) LIMIT 1"""),
             dict(sid=sid,student=row.student,room=row.room,bed=row.bed)),
