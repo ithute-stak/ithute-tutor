@@ -1514,22 +1514,37 @@ async function guardianReceipt(browser,width,recovery=false) {
         await locator.waitFor()
         await page.waitForFunction(el=>document.activeElement===el,await locator.elementHandle(),{timeout:4000})
       }
+      const retrySpeech=speechProbe()
+      let resultSpeech
       await keyboardOpen(confirm)
       for(let i=0;i<3;i++){
         await page.waitForFunction(()=>document.activeElement?.textContent==="Check receipt status" &&
-          document.activeElement.getAttribute("aria-disabled")!=="true",null,{timeout:4000})
+          document.activeElement.getAttribute("aria-disabled")!=="true",null,{timeout:4000}).catch(async e=>{
+          console.log("Receipt retry focus",i,events,await retry.evaluate(node=>({
+            active:document.activeElement?.tagName,visible:getComputedStyle(node).visibility,
+            disabled:node.getAttribute("aria-disabled"),modal:Boolean(document.querySelector("dialog[open]"))
+          })))
+          throw e
+        })
         assert.ok(await retry.evaluate(el=>document.activeElement===el))
         assert.deepEqual(events,expected)
         assert.equal(await button("Confirm receipt").count(),0)
         assert.equal(await page.getByText("Receipt confirmed",{exact:true}).count(),0)
         assert.match(await retry.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby")).textContent),
           /without resending/)
-        if(i===0 && browser.browserType()===chromium) await scanScreen(page,"receipt-retry")
+        if(i===0) {
+          if(browser.browserType()===chromium) await scanScreen(page,"receipt-retry")
+          await retrySpeech("guardian receipt retry","check receipt status")
+        }
+        if(i===2) resultSpeech=speechProbe()
         expected.push("verify","read")
         await Promise.all([page.waitForResponse(r=>r.url().startsWith(origin+base+"/"+term+"/receipt?")),
           retry.press("Enter")])
       }
-      if(width===390) await focused(page.getByText("Receipt confirmed",{exact:true}))
+      if(width===390) {
+        await focused(page.getByText("Receipt confirmed",{exact:true}))
+        await resultSpeech("guardian receipt recovered","receipt confirmed")
+      }
       else {
         await focused(page.getByText(/^No receipt is recorded/))
         assert.ok(await button("Confirm receipt").isEnabled())
@@ -1751,6 +1766,7 @@ async function main() {
       await review(browser, 1280)
       await occupancy(browser, 1280)
       await booking(browser, 1280)
+      await guardianReceipt(browser,390,true)
     } finally {
       await browser.close()
     }

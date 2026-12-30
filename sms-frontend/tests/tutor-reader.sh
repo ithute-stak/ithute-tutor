@@ -129,11 +129,12 @@ for label in ("monthly report", "show absences only", "try again", "review appli
               "flagged answers", "occupancy by room", "campus", "book room",
               "save booking", "weekly period already uses", "application accepted",
               "could not verify", "check out", "checkout saved", "refresh the stay",
-              "reload", "checked out"):
+              "reload", "checked out", "check receipt status", "receipt confirmed"):
     print("Orca match", label, sum(label in line for line in spoken))
 # Startup messages alone must never satisfy the control check. Keep individual
 # phrase counts above for manual review, including interrupted announcements.
 workflows = {
+    "guardian receipt": ("check receipt status", "receipt confirmed"),
     "attendance": ("monthly report", "show absences only", "could not verify", "try again"),
     "admissions": ("review application", "flagged answers", "application accepted"),
     "boarding": ("occupancy by room", "check out", "checkout saved", "refresh the stay"),

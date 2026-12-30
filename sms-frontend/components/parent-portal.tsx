@@ -252,9 +252,21 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
   const feedback=useRef<HTMLParagraphElement>(null)
   useEffect(()=>{
     if(busy||!message)return
-    const frame=requestAnimationFrame(()=>{
-      if(!document.hidden)(checking?retry:feedback).current?.focus()
-    })
+    // The native session dialog can still be returning focus when a
+    // fast read finishes. Only reclaim it while the page body owns it.
+    const target=(checking?retry:feedback).current
+    const deadline=performance.now()+400
+    let frame=0
+    function focusResult(){
+      if(!target?.isConnected||document.hidden||document.querySelector("dialog[open]"))return
+      if(document.activeElement===target)return
+      if(document.activeElement!==document.body&&document.activeElement!==retry.current)return
+      target.focus()
+      if(document.activeElement===document.body&&performance.now()<deadline){
+        frame=requestAnimationFrame(focusResult)
+      }
+    }
+    frame=requestAnimationFrame(focusResult)
     return ()=>cancelAnimationFrame(frame)
   },[checking,busy,message,outcome])
   useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url])
@@ -319,7 +331,7 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
     <div className="flex flex-wrap items-center gap-2">
       <Button disabled={busy} onClick={e=>url?setUrl(""):act("open",e.currentTarget)}>{url?"Close report":"Open report"}</Button>
       {received?<span ref={receipt} role="status" tabIndex={-1} className="rounded-sm focus-visible:ring-2">Receipt confirmed</span>:
-        checking?<Button ref={retry} aria-disabled={busy} aria-describedby={messageId}
+        checking?<Button ref={retry} className="transition-colors" aria-disabled={busy} aria-describedby={messageId}
           onClick={e=>act("check",e.currentTarget)}>Check receipt status</Button>:
         <FormDialog key={attempt} title="Confirm receipt" busy={busy}>
         <p>Confirm that you received the {period} report card. This stops reminders for this copy.</p>
