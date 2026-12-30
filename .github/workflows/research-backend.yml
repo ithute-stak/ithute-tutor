@@ -71,4 +71,6 @@ jobs:
           TUTOR_MIGRATION_DATABASE_URL="$DATABASE_URL" TUTOR_RUNTIME_ROLE=school_runtime \
             DATABASE_URL=postgresql+psycopg2://school_runtime:ci_only_runtime@127.0.0.1:5432/tutor_school_test \
             ./docker-entrypoint.sh python -c 'import main; from utils.startup_seed import run_startup_seed; run_startup_seed()'
+          timeout 15 python -m pip check
+          PYTHONPATH=. timeout -k 5s 35s python -u tests/browser_api_contract.py
           timeout -k 5s 240s python -m pytest -q tests --ignore=tests/test_market_research_postgres.py

@@ -64,6 +64,8 @@ announcements = [line.split("SPEECH OUTPUT:", 1)[1].lower()
 print("Orca checkout recovery events", len(announcements))
 for phrase in ("checked out", "stay register updated", "heading", "checkout saved"):
     print("Orca recovery match", phrase, sum(phrase in line for line in announcements))
+if not any("stay register updated" in line or "checked out" in line for line in announcements):
+    raise SystemExit("Orca missed the confirmed departure after reloading the register")
 # These are trace keywords, not counts of uncaught application errors.
 categories = {
     "defunct": ("defunct", "no longer exists", "invalid accessible"),
