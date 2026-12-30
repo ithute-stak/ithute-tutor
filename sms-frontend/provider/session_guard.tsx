@@ -17,8 +17,14 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
   const userId = useAppSelector(state => state.auth.user?.id)
   const scope = permissions(workspace)
   const dialog = useRef<HTMLDialogElement>(null)
+  const retryButton = useRef<HTMLButtonElement>(null)
   const retry = useRef<() => void>(() => {})
   const [failed, setFailed] = useState(false)
+
+  // The action appears only after the connection check fails, after showModal().
+  useLayoutEffect(() => {
+    if (failed && dialog.current?.open) retryButton.current?.focus()
+  }, [failed])
 
   useLayoutEffect(() => {
     if (!dialog.current || !userId) return
@@ -126,7 +132,7 @@ export function SchoolSessionGuard({ workspace }: { workspace: SchoolWorkspace }
       onCancel={event => event.preventDefault()}>
       <p>{failed ? "Could not verify your school session. Check your connection and try again."
         : "Checking your school session…"}</p>
-      {failed && <button type="button" className="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground"
+      {failed && <button ref={retryButton} type="button" className="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground"
         onClick={() => retry.current()}>Try again</button>}
     </dialog>, document.body
   )

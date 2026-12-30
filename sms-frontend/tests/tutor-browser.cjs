@@ -62,6 +62,34 @@ async function fixture(browser, width, api, exercise) {
   }
 }
 
+async function keyboardOpen(control) {
+  await control.focus()
+  assert.ok(await control.evaluate(node => document.activeElement === node))
+  await control.press("Enter")
+}
+
+async function scanScreen(page, screen) {
+  if (!await page.evaluate(() => Boolean(window.axe))) {
+    await page.addScriptTag({path: require.resolve("axe-core/axe.min.js")})
+  }
+  const result = await page.evaluate(async () => {
+    const {passes, violations, incomplete} = await window.axe.run(document)
+    return {
+      checked: passes.length,
+      review: incomplete.map(rule => rule.id),
+      issues: violations.map(rule => ({
+        impact: rule.impact, rule: rule.id, count: rule.nodes.length, example: rule.nodes[0].target
+      }))
+    }
+  })
+  assert.ok(result.checked > 0, "Accessibility scan did not run")
+  // Record the full screen, including the inherited shell. Incomplete results
+  // require manual review. A passing workflow alone cannot certify accessibility.
+  const blocked = result.issues.some(rule => ["critical", "serious"].includes(rule.impact))
+  console.log("ACCESSIBILITY", screen, page.viewportSize().width, blocked ? "BLOCKED" : "REVIEW",
+    JSON.stringify(result))
+}
+
 async function application(browser, width) {
   const endpoint = "/api/admissions/public/" + north.id
   let submitted = 0
@@ -176,15 +204,19 @@ async function attendance(browser, width, backgroundSwitch = false) {
   }, async page => {
     await page.goto(origin + "/dashboard/students/attendance")
     const report = page.getByRole("button", {name:"Monthly report",exact:true})
-    await report.click()
+    await keyboardOpen(report)
     const dialog = page.getByRole("dialog")
     await dialog.getByText("1 absent · 1 unmarked · 3 on register").waitFor()
     const list = dialog.locator("ul li")
     assert.equal(await list.count(), 1)
     assert.match(await list.first().textContent(), /North pupil 0/)
-    await dialog.getByLabel("Show absences only").uncheck()
+    const filter = dialog.getByLabel("Show absences only")
+    await filter.focus()
+    await page.keyboard.press("Space")
+    assert.equal(await filter.isChecked(), false)
     assert.equal(await list.count(), 3)
     assert.match(await list.nth(1).textContent(), /Approved leave/)
+    if (!backgroundSwitch) await scanScreen(page, "attendance")
     if (backgroundSwitch) {
       // Keep the report open while a second tab changes this user's active school.
       await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})))
@@ -196,7 +228,9 @@ async function attendance(browser, width, backgroundSwitch = false) {
       const retry = guard.getByRole("button", {name: "Try again"})
       await retry.waitFor()
       assert.equal(await page.getByText(/North pupil/).first().isVisible(), false)
-      await retry.click()
+      assert.ok(await retry.evaluate(node => document.activeElement === node))
+      await scanScreen(page, "session-retry")
+      await page.keyboard.press("Enter")
       await guard.waitFor({state: "hidden"})
       await dialog.getByText("1 absent · 1 unmarked · 3 on register").waitFor()
       assert.equal(await list.count(), 3)
@@ -214,6 +248,7 @@ async function attendance(browser, width, backgroundSwitch = false) {
     } else {
       await page.keyboard.press("Escape")
       await dialog.waitFor({state:"hidden"})
+      await page.waitForFunction(node => document.activeElement === node, await report.elementHandle(), {timeout: 3000})
       await page.getByRole("button", {name:"Switch school workspace"}).click()
       await page.getByRole("menuitem", {name:/South Fixture/}).click()
     }
@@ -274,12 +309,15 @@ async function review(browser, width) {
     return app
   }, async page => {
     await page.goto(origin + "/dashboard/admissions")
-    await page.getByRole("button", {name: /Synthetic Learner/}).click()
+    await keyboardOpen(page.getByRole("button", {name: /Synthetic Learner/}))
     const dialog = page.getByRole("dialog")
     const button = name => dialog.getByRole("button", {name, exact: true})
     const flag = dialog.getByRole("checkbox", {name: /I reviewed the flagged answers/})
     await dialog.getByText("Flagged for review").waitFor()
-    await flag.check()
+    await scanScreen(page, "admissions")
+    await flag.focus()
+    await page.keyboard.press("Space")
+    assert.ok(await flag.isChecked())
     assert.ok(await button("Approve").isDisabled())
     await button("Documents").click()
     await dialog.getByLabel("Upload replacement").setInputFiles({
@@ -339,8 +377,9 @@ async function occupancy(browser, width) {
     assert.equal(await page.getByText("Boarding settings", {exact: true}).count(), 0)
     assert.equal(await page.getByText("Export rent CSV", {exact: true}).count(), 0)
     const report = page.locator("details").filter({hasText: "Occupancy by room"})
-    await report.locator("summary").click()
+    await keyboardOpen(report.locator("summary"))
     await report.getByText("1 of 5 beds occupied · 20.00%").waitFor()
+    await scanScreen(page, "occupancy")
     await report.getByRole("combobox", {name: /^Campus/}).selectOption({label: "No campus assigned"})
     await report.getByText("1 of 4 beds occupied · 25.00%").waitFor()
     await report.getByRole("combobox", {name: /^Hostel/}).selectOption({label: "West"})
@@ -390,7 +429,7 @@ async function booking(browser, width) {
     await page.goto(origin + "/dashboard/timetable")
     await button("Rooms and bookings").click()
     await page.getByText("Weekly period", {exact: true}).waitFor()
-    await button("Book room").click()
+    await keyboardOpen(button("Book room"))
     const dialog = page.getByRole("dialog")
     await dialog.locator('select[name="room"]').selectOption(room.id)
     await dialog.getByLabel("Purpose").fill("Lab practical")
@@ -399,6 +438,7 @@ async function booking(browser, width) {
     await dialog.getByLabel("End time").fill("10:00")
     await button("Save booking").click()
     await dialog.getByText(conflict).waitFor()
+    await scanScreen(page, "booking")
     await dialog.getByLabel("Start time").fill("09:00")
     await button("Save booking").click()
     await page.getByText("Lab practical · 12 attending").waitFor()

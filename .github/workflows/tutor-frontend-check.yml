@@ -80,7 +80,7 @@ jobs:
       - name: Check applicant and school workflows in Chrome
         timeout-minutes: 4
         run: |
-          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-fund --no-audit playwright-core@1.56.1
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-fund --no-audit playwright-core@1.56.1 axe-core@4.10.3
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
           node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
           web=$!
