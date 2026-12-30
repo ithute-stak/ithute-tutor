@@ -101,7 +101,7 @@ class Proxy(QuietHandler):
         self.end_headers()
         self.wfile.write(response.content)
 
-    do_GET = do_POST = do_OPTIONS = forward
+    do_GET = do_POST = do_OPTIONS = do_PATCH = do_PUT = forward
 
 
 @contextmanager
@@ -177,6 +177,110 @@ def check_school(client):
     print("PASS middleware HTTPS forwarding, CORS, origin, secure cookie, school isolation and logout")
 
 
+def check_shared_session(client, trust):
+    """An administrator revokes one membership during an active two-school session."""
+    from secrets import token_urlsafe
+
+    from sqlalchemy import text
+
+    from browser_rooms import admin_scope
+    from database.multi_tenant_school_management.models import SchoolMembership, User
+    from database.session import SessionLocal
+    from utils.auth.local_school import activate, digest
+
+    uid, email, invite = uuid4(), "shared@example.org", token_urlsafe(32)
+    with SessionLocal() as db:
+        admin, north = admin_scope(db, "north")
+        db.add(User(id=uid, username="shared", school_id=north, role="principal",
+                    channel="local_school", email=email))
+        db.flush()
+        link = SchoolMembership(school_id=north, user_id=uid, role="principal")
+        db.add(link)
+        db.flush()
+        membership_id = link.id
+        db.execute(text("""INSERT INTO tutor_local_accounts
+            (user_id,email,invite_digest,invite_expires)
+            VALUES (:uid,:email,:digest,now()+interval '1 hour')"""),
+            dict(uid=uid, email=email, digest=digest(invite)))
+        db.commit()
+    with SessionLocal() as db:
+        _, south = admin_scope(db, "south")
+        db.add(SchoolMembership(school_id=south, user_id=uid, role="registrar"))
+        db.commit()
+    with SessionLocal() as db:
+        activate(db, email, invite, os.environ["BROWSER_PASSWORD"])
+
+    def login(browser, address):
+        response = browser.post("/api/auth/school/login", json={
+            "email": address, "password": os.environ["BROWSER_PASSWORD"]})
+        assert response.status_code == 200
+
+    def select(sid, role):
+        response = client.post(f"/api/schools/{sid}/activate")
+        assert response.status_code == 200 and response.json()["active_school_id"] == str(sid)
+        current = client.get("/api/schools/workspace")
+        assert current.status_code == 200 and current.json()["school"]["id"] == str(sid)
+        assert current.json()["role"] == role
+
+    login(client, email)
+    assert client.get("/api/schools/workspace").status_code == 409
+    memberships = client.get("/api/schools/mine")
+    assert memberships.status_code == 200
+    assert {(m["school_id"], m["role"]) for m in memberships.json()} == {
+        (str(north), "principal"), (str(south), "registrar")}
+    select(south, "registrar")
+    assert client.get("/api/rooms").status_code == 403
+    select(north, "principal")
+    calendar = "/api/rooms?day=2027-01-18"
+    response = client.get(calendar)
+    assert response.status_code == 200
+    bookings = response.json()["bookings"]
+    assert len(bookings) == 3 and bookings[0]["purpose"] == "north lesson"
+    saved = dict(school_id=str(north), room=bookings[0]["room"], purpose="Stale principal",
+                 revision=0, size=1, day="2027-01-18", starts="14:00", ends="15:00")
+    with httpx.Client(base_url=ORIGIN, headers={"Origin": ORIGIN}, trust_env=False,
+                      verify=trust, timeout=8) as manager:
+        login(manager, "north@example.org")
+        changed = manager.patch(f"/api/workspace/access/{membership_id}", json={
+            "role": "principal", "active": False, "expected_role": "principal",
+            "expected_active": True, "reason": "Synthetic one-school revocation"})
+        assert changed.status_code == 200 and changed.json()["active"] is False
+        assert manager.post("/api/auth/logout").status_code == 200
+
+    assert client.get("/api/schools/workspace").status_code == 403
+    assert client.get(calendar).status_code == 403
+    stale = {"X-School-ID": str(north)}
+    assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 403
+    assert client.post(f"/api/schools/{north}/activate").status_code == 403
+    select(south, "registrar")
+    assert client.get(calendar, headers=stale).status_code == 403
+    assert [m["school_id"] for m in client.get("/api/schools/mine").json()] == [str(south)]
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        assert db.scalar(text("SELECT count(*) FROM room_bookings")) == 5
+        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 5
+        event = db.execute(text("""
+            SELECT actor_id, school_id, details->>'active' FROM tutor_access_log
+            WHERE action='staff.access' AND subject_id=:uid
+        """), {"uid": uid}).one()
+        assert tuple(event) == (admin, north, "false")
+        expired = db.execute(text("""UPDATE tutor_local_accounts SET expires_at=now()-interval '1 second'
+            WHERE user_id=:uid AND email=:email AND expires_at>now() RETURNING user_id"""),
+            {"uid": uid, "email": email}).scalar_one()
+        assert expired == uid
+        db.commit()
+    with SessionLocal() as db:
+        admin_scope(db, "south")
+        assert db.scalar(text("""
+            SELECT count(*) FROM tutor_access_log WHERE action='staff.access' AND subject_id=:uid
+        """), {"uid": uid}) == 0
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/schools/workspace").status_code == 401
+    assert client.post(f"/api/schools/{south}/activate").status_code == 401
+    assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 401
+    print("PASS two-school proxy selection, role isolation, scoped revocation, denied stale save, audit and expiry")
+
+
 def check_renewal(client, issuer, settings):
     access, refresh = settings.AUTH_ACCESS_COOKIE_NAME, settings.AUTH_REFRESH_COOKIE_NAME
     client.cookies.set(refresh, "initial", domain=HOST, path="/")
@@ -223,6 +327,7 @@ def main():
                               verify=trust, timeout=8) as client:
                 check_school(client)
                 check_renewal(client, issuer, settings)
+                check_shared_session(client, trust)
 
 
 if __name__ == "__main__":
