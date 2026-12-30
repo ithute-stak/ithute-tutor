@@ -1,6 +1,6 @@
 "use client"
 
-import { useLayoutEffect, useRef, useState } from "react"
+import { useLayoutEffect, useRef, useState, type RefObject } from "react"
 import { createPortal, flushSync } from "react-dom"
 import { AUTH_ENDPOINTS } from "@/api/auth/endpoint"
 import { useAppSelector } from "@/store/hooks"
@@ -12,8 +12,14 @@ function permissions(workspace: SchoolWorkspace) {
     [...(workspace.capabilities ?? [])].sort()])
 }
 
+export type SchoolSwitchGuard = {
+  begin: () => boolean
+  failed: () => void
+}
+
 // Mounted only after the client has established a school workspace.
-export function SchoolSessionGuard({ workspace, memberships, onMemberships }: {
+export function SchoolSessionGuard({ workspace, memberships, onMemberships, switchGuard }: {
+  switchGuard: RefObject<SchoolSwitchGuard | null>
   workspace: SchoolWorkspace
   memberships: SchoolMembership[]
   onMemberships: (memberships: SchoolMembership[]) => void
@@ -25,9 +31,9 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships }: {
   const dialog = useRef<HTMLDialogElement>(null)
   const retryButton = useRef<HTMLButtonElement>(null)
   const retry = useRef<() => void>(() => {})
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<"switch" | "check" | null>(null)
 
-  // The action appears only after the connection check fails, after showModal().
+  // The action appears only after a switch or connection check fails, after showModal().
   useLayoutEffect(() => {
     if (failed && dialog.current?.open) retryButton.current?.focus()
   }, [failed])
@@ -35,6 +41,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships }: {
   useLayoutEffect(() => {
     if (!dialog.current || !userId) return
     const cover = dialog.current
+    let switching = false
     let active: AbortController | undefined
     let title: string | undefined
     let previousFocus: HTMLElement | undefined
@@ -71,13 +78,15 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships }: {
     }
 
     async function check(background = false) {
+      // A visibility change must not uncover the old workspace mid-switch.
+      if (switching) return
       if (background) {
         // Never replace a pending check or dismiss the offline retry dialog.
         if (document.hidden || active || cover.open) return
       } else {
         mask()
         if (document.hidden) return
-        setFailed(false)
+        setFailed(null)
       }
       const attempt = new AbortController()
       active = attempt
@@ -134,7 +143,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships }: {
         // A transient error keeps the draft mounted and concealed, without logging out.
         if (active === attempt && !document.hidden) {
           mask()
-          setFailed(true)
+          setFailed("check")
         }
       } finally {
         window.clearTimeout(timer)
@@ -153,12 +162,31 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships }: {
     // A role can change while a register is visible. Revalidate without
     // interrupting a form or moving focus while the same scope is valid.
     const poll = window.setInterval(() => void check(true), 60_000)
+    switchGuard.current = {
+      begin() {
+        if (switching || cover.open) return false
+        switching = true
+        mask()
+        // The selected menu item unmounts when the menu closes.
+        previousFocus = document.querySelector<HTMLButtonElement>(
+          'header button[aria-label="Switch school workspace"]'
+        ) ?? previousFocus
+        setFailed(null)
+        return true
+      },
+      failed() {
+        switching = false
+        mask()
+        setFailed("switch")
+      },
+    }
     retry.current = onVisibility
     document.addEventListener("visibilitychange", onVisibility)
     window.addEventListener("pagehide", mask)
     window.addEventListener("pageshow", restored)
     if (document.hidden) mask()
     return () => {
+      switchGuard.current = null
       window.clearInterval(poll)
       document.removeEventListener("visibilitychange", onVisibility)
       window.removeEventListener("pagehide", mask)
@@ -167,17 +195,18 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships }: {
       active = undefined
       reveal()
     }
-  }, [scope, userId, onMemberships])
+  }, [scope, userId, onMemberships, switchGuard])
 
   return createPortal(
     <dialog ref={dialog} className={styles.cover} aria-label="School session" aria-live="polite"
       onPointerDown={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()}
       onCancel={event => event.preventDefault()}>
-      <p>{failed ? "Could not verify your school session. Check your connection and try again."
+      <p>{failed === "switch" ? "Could not confirm the school switch. Check the active school before continuing."
+        : failed ? "Could not verify your school session. Check your connection and try again."
         : "Checking your school session…"}</p>
       {failed && <button ref={retryButton} type="button" className="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground"
-        onClick={() => retry.current()}>Try again</button>}
+        onClick={() => retry.current()}>{failed === "switch" ? "Check active school" : "Try again"}</button>}
     </dialog>, document.body
   )
 }

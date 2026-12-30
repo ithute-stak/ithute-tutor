@@ -417,7 +417,7 @@ async function application(browser, width) {
   })
 }
 
-async function staff(browser, width, role, api, exercise, switchable = false) {
+async function staff(browser, width, role, api, exercise, switchable = false, failAfterActivation = false) {
   const memberships = (switchable ? [north, south] : [north]).map((s, i) => ({
     id: id(10 + i), school_id: s.id, school: s, role: i ? "registrar" : role,
     is_default: i === 0, is_platform_admin: false, capabilities: []
@@ -434,6 +434,7 @@ async function staff(browser, width, role, api, exercise, switchable = false) {
     if (switchable && path === "/api/schools/" + south.id + "/activate") {
       assert.equal(request.method(), "POST")
       active = memberships[1]
+      if (failAfterActivation) return Response.json({detail: "Lost activation response"}, {status: 503})
       return {ok: true}
     }
     if (path === "/api/workspace/dashboard") return {
@@ -963,6 +964,71 @@ async function booking(browser, width) {
 }
 
 // Interrupt a focused school menu with a workspace change in a peer tab.
+// Simulate a denial before a change and an unavailable response after a change.
+// The user must be able to check the session without replaying either POST.
+async function uncertainSwitch(browser, width) {
+  await staff(browser, width, "school_admin", async (url, request, active) => {
+    if (url.pathname === "/api/workspace/register") {
+      assert.equal(request.headers()["x-school-id"], active.school_id)
+      return {year: year.id, rooms: [], teachers: [], subjects: [], lessons: false}
+    }
+  }, async page => {
+    const path = origin + "/api/schools/" + south.id + "/activate"
+    const attempts = []
+    page.on("request", request => {
+      if (request.url() === path) attempts.push(request.method())
+    })
+    const primary = page.getByRole("heading", {name: "North Fixture · Class register"})
+    const secondary = page.getByRole("heading", {name: "South Fixture · Class register"})
+    const cover = page.getByRole("dialog", {name: "School session"})
+    async function select() {
+      await keyboardOpen(page.getByRole("button", {name: "Switch school workspace"}))
+      await page.getByRole("menuitem", {name: /South Fixture/}).press("Enter")
+    }
+    async function confirm(label) {
+      const button = cover.getByRole("button", {name: label})
+      await button.waitFor({timeout: 5000})
+      await page.waitForFunction(el => document.activeElement === el, await button.elementHandle(), {timeout: 3000})
+      assert.equal(await primary.isVisible(), false)
+      assert.equal(await secondary.isVisible(), false)
+      await page.keyboard.press("Enter")
+    }
+
+    await page.goto(origin + "/dashboard/students/attendance")
+    await primary.waitFor()
+    const original = await primary.elementHandle()
+    let capture
+    const denied = new Promise((resolve, reject) => {
+      capture = resolve
+      AbortSignal.timeout(5000).addEventListener("abort", () => reject(Error("Missing activation request")))
+    })
+    await page.route(path, route => { capture(route) }, {times: 1})
+    const [held] = await Promise.all([denied, select()])
+    await cover.waitFor({timeout: 5000})
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")))
+    assert.equal(await primary.isVisible(), false)
+    assert.ok(await cover.isVisible())
+    await held.fulfill({status: 403, json: {detail: "Change denied"}})
+    await page.route(origin + "/api/auth/me", route => route.abort("internetdisconnected"), {times: 1})
+    await confirm("Check active school")
+    await confirm("Try again")
+    await primary.waitFor()
+    assert.ok(await original.evaluate(el => el.isConnected))
+    assert.ok(await page.getByRole("button", {name: "Switch school workspace"})
+      .evaluate(el => document.activeElement === el))
+    assert.deepEqual(attempts, ["POST"])
+
+    // This time the fixture changes its active membership before returning 503.
+    const [response] = await Promise.all([page.waitForResponse(r => r.url() === path), select()])
+    assert.equal(response.status(), 503)
+    await confirm("Check active school")
+    await secondary.waitFor()
+    assert.equal(await primary.count(), 0)
+    assert.deepEqual(attempts, ["POST", "POST"])
+    console.log("PASS uncertain switch", width, "403, offline retry, retained view, committed 503, no replay")
+  }, true, true)
+}
+
 async function openSchoolMenu(browser, width) {
   await staff(browser, width, "school_admin", async (url, request, active) => {
     if (url.pathname === "/api/workspace/register") {
@@ -1056,6 +1122,7 @@ async function main() {
     try {
       await attendance(engine, 390, true)
       await openSchoolMenu(engine, 390)
+      await uncertainSwitch(engine, 390)
       console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
     } finally {
       await engine.close()
@@ -1069,6 +1136,7 @@ async function main() {
       await attendance(browser, width)
       await attendance(browser, width, true)
       await openSchoolMenu(browser, width)
+      await uncertainSwitch(browser, width)
       await review(browser, width)
       await occupancy(browser, width)
       await booking(browser, width)
