@@ -41,6 +41,9 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_PASSWORD: browser_ci_only
+          # Authenticate the health check and recovery tools on the local socket too.
+          POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
+          PGPASSWORD: browser_ci_only
           POSTGRES_DB: tutor_browser_test
         ports:
           - "127.0.0.1:55432:5432"
@@ -76,6 +79,11 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           export DATABASE_URL=postgresql://postgres:browser_ci_only@127.0.0.1:55432/tutor_browser_test
+          auth_ok=$(timeout 10 psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -c "
+            SELECT count(*) > 0 AND bool_and(error IS NULL AND auth_method IS NOT DISTINCT FROM 'scram-sha-256')
+            FROM pg_hba_file_rules")
+          test "$auth_ok" = t
+          echo "PASS disposable PostgreSQL authentication on local and host connections"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE browser_runtime LOGIN PASSWORD 'runtime_ci_only' NOSUPERUSER NOBYPASSRLS"
           TUTOR_RUNTIME_ROLE=browser_runtime ./docker-entrypoint.sh true
       - name: Check applicant and school workflows in Chrome

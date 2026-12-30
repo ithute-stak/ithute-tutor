@@ -528,6 +528,8 @@ async function occupancy(browser, width) {
   let attempts = 0
   let departed = false
   let interrupt = false
+  let resumeRead
+  const pendingRead = new Promise(resolve => { resumeRead = resolve })
   await staff(browser, width, "hostel_master", async (url, request) => {
     if (url.pathname === "/api/operations/boarding/stays/" + id(50)) {
       assert.equal(request.method(), "POST")
@@ -547,6 +549,7 @@ async function occupancy(browser, width) {
       interrupt = false
       return Response.json({detail: "Register temporarily unavailable."}, {status: 503})
     }
+    if (departed) await pendingRead
     return {
       today, occupancy, rooms, currency: "LSL", finance: false, manage: false, operate: true, can_bill: false,
       policy: {enabled: true, billing: "estimate", rent: "0.00", allow_wardens: true},
@@ -616,13 +619,23 @@ async function occupancy(browser, width) {
       // Locate the recovery interval without reading or publishing the speech trace.
       console.log("ORCA_RELOAD_BEGIN", require("node:fs").statSync(process.env.ORCA_TRACE).size)
     }
-    await page.keyboard.press("Enter")
+    const live = await page.locator("#boarding-load").elementHandle()
+    try {
+      await page.keyboard.press("Enter")
+      await page.getByRole("status").filter({hasText: "Refreshing stay register…"}).waitFor()
+      assert.ok(await retry.isDisabled())
+      assert.equal(await page.getByText("Checked out. Stay register updated.").count(), 0)
+      assert.equal(attempts, 2)
+    } finally {
+      resumeRead()
+    }
     const result = page.getByRole("heading", {name: "Private learner 0 · Checked out"})
     await result.waitFor()
     await page.waitForFunction(el => document.activeElement === el, await result.elementHandle(), {timeout: 3000})
     assert.equal(await checkout.count(), 0)
     assert.equal(attempts, 2)
     await page.getByRole("status").filter({hasText: "Checked out. Stay register updated."}).waitFor()
+    assert.ok(await live.evaluate(el => el === document.getElementById("boarding-load") && el.isConnected))
     if (readerMode) {
       await page.waitForTimeout(2200)
       console.log("ORCA_RELOAD_END", require("node:fs").statSync(process.env.ORCA_TRACE).size)

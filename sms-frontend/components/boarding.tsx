@@ -44,6 +44,8 @@ export function Boarding({school}:{school:string}){
     }).catch(e=>{if(!controller.signal.aborted){set(undefined);fail(failure(e));start(false)}})
     return ()=>controller.abort()
   },[school,tick])
+  const confirmed=!!checkout&&!busy&&!error&&notice==="Checkout saved."&&
+    data?.stays?.some(stay=>stay.id===checkout&&stay.status==="departed")
   useEffect(()=>{
     if(!checkout||busy)return
     if(!data){
@@ -51,21 +53,18 @@ export function Boarding({school}:{school:string}){
       reload.current?.focus()
       return
     }
-    // A successful retry mounts a new register. Give assistive technology
-    // the heading and live region before announcing the confirmed state.
+    // Wait for the refreshed heading without stealing focus from another control.
     const frame=requestAnimationFrame(()=>{
       const target=result.current??feedback.current
       if(document.activeElement===document.body||document.activeElement===reload.current||document.activeElement===trigger.current){
         target?.focus()
       }
-      if(!error&&data.stays.some(stay=>stay.id===checkout&&stay.status==="departed")){
-        show(current=>current==="Checkout saved."?"Checked out. Stay register updated.":current)
-      }
+      if(confirmed)show("Checked out. Stay register updated.")
       trigger.current=null
       setCheckout(undefined)
     })
     return ()=>cancelAnimationFrame(frame)
-  },[checkout,busy,data,error])
+  },[checkout,busy,data,confirmed])
   const save:Save=async(url,body,method="put")=>{
     if(busy)return
     start(true);fail("");show("")
@@ -82,10 +81,20 @@ export function Boarding({school}:{school:string}){
       start(false)
     }
   }
-  if(!data)return <div className={panel}><p role="status" id="boarding-load">{error?(checkout?"Checkout saved. Could not refresh the register. "+error:error):"Loading boarding…"}</p>
+  // Keep one status node across a failed read, its retry and the refreshed
+  // register. Replacing it loses updates in desktop screen readers.
+  const message=data
+    ? error||(confirmed?"Checked out. Stay register updated.":notice)
+    : busy&&checkout?"Refreshing stay register…"
+    : error&&checkout?"Checkout saved. Could not refresh the register. "+error
+    : error||"Loading boarding…"
+  const status=<p role="status" id="boarding-load" aria-atomic="true" ref={feedback} tabIndex={-1}
+    className={!data?"":message?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{message}</p>
+  if(!data)return <div className={panel}>{status}
     {error&&<Button ref={reload} aria-describedby="boarding-load" variant="outline" disabled={busy} onClick={refresh}>Reload</Button>}</div>
   const {policy:p,summary:s}=data
   return <div className="min-w-0 space-y-4 wrap-anywhere">
+    {status}
     <section className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-xl font-semibold"><BedDouble/>Hostels and rent</h2>
@@ -126,7 +135,6 @@ export function Boarding({school}:{school:string}){
         {s.conflicts>0&&<p role="alert">{s.conflicts} reserved beds still have an occupant. Check departures before arrival.</p>}
       </>}
     </section>
-    <p role="status" aria-atomic="true" ref={feedback} tabIndex={-1} className={error||notice?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{error||notice}</p>
     {p.enabled&&<>
       {data.finance&&<RentReport data={data} busy={busy} save={save}/>}
       <section className={panel}>
