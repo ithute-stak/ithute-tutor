@@ -179,6 +179,7 @@ export function Boarding({school}:{school:string}){
     : error&&pending?(transition?.name??"Save")+(pending.acknowledged?" saved. ":" unconfirmed. ")+"Could not refresh the register. "+error
     : error||"Loading boarding…"
   const status=<p role="status" id="boarding-load" aria-atomic="true" ref={feedback} tabIndex={-1}
+    aria-label={data&&error&&!busy?error:undefined}
     className={!data?"":message?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{message}</p>
   if(!data)return <div className={panel}>{status}
     {error&&<Button ref={reload} aria-describedby="boarding-load" variant="outline" disabled={busy} onClick={refresh}>Reload</Button>}</div>
@@ -188,7 +189,8 @@ export function Boarding({school}:{school:string}){
     <section className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-xl font-semibold"><BedDouble/>Hostels and rent</h2>
-        <Button variant="outline" disabled={busy} onClick={refresh}>Refresh</Button>
+        <Button variant="outline" disabled={busy} onClick={refresh}
+          aria-describedby={error&&!busy?"boarding-load":undefined}>Refresh</Button>
       </div>
       <p className={muted}>{p.enabled?({estimate:"Estimates only",manual:"Approve rent after checkout",checkout:"Checkout issues rent invoices automatically. Overstays require approval."})[p.billing]:"Boarding is disabled for this school."}</p>
       {data.manage&&<details open={!p.enabled} key={p.revision}>

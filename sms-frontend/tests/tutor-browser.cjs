@@ -86,7 +86,7 @@ function speechProbe() {
     const deadline = performance.now() + 4000
     const remaining = new Set(phrases)
     const file = fs.openSync(path, "r")
-    let offset = start, partial = ""
+    let offset = start, partial = "", events = 0
     const bytes = Buffer.alloc(65536)
     try {
       while (performance.now() < deadline) {
@@ -101,6 +101,7 @@ function speechProbe() {
         for (const line of lines) {
           const speech = line.split("SPEECH OUTPUT:")[1]?.toLowerCase()
           if (!speech) continue
+          events++
           for (const phrase of remaining) if (speech.includes(phrase)) remaining.delete(phrase)
         }
         if (!remaining.size) {
@@ -111,7 +112,7 @@ function speechProbe() {
     } finally {
       fs.closeSync(file)
     }
-    throw new Error("No complete Orca feedback for " + scenario)
+    throw new Error("No complete Orca feedback for " + scenario + " after " + events + " speech events")
   }
 }
 
@@ -844,14 +845,19 @@ async function occupancy(browser, width) {
     const conflictSpeech = speechProbe()
     page.once("dialog", d => d.accept())
     await keyboardOpen(checkout)
-    const conflict = page.getByRole("status").filter({hasText: "Refresh the stay before checkout."})
+    const instruction = "Refresh the stay before checkout."
+    const conflict = page.getByRole("status", {name:instruction, exact:true}).filter({hasText:instruction})
     await conflict.waitFor()
     await page.waitForFunction(el => document.activeElement === el, await conflict.elementHandle(), {timeout: 3000})
     await conflictSpeech("checkout conflict", "refresh the stay")
     assert.equal(attempts, 1)
     assert.equal(departed, false)
     await report.getByText("1 of 3 beds occupied · 33.33%").waitFor()
-    await page.getByRole("button", {name: "Refresh", exact: true}).click()
+    const refresh = page.getByRole("button", {name: "Refresh", exact: true})
+    assert.equal(await refresh.getAttribute("aria-describedby"), await conflict.getAttribute("id"))
+    await keyboardOpen(refresh)
+    await conflict.waitFor({state:"hidden"})
+    assert.equal(await refresh.getAttribute("aria-describedby"), null)
     await page.waitForFunction(el => !el.disabled, await checkout.elementHandle(), {timeout: 3000})
     page.once("dialog", d => d.accept())
     await keyboardOpen(checkout)
