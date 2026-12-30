@@ -1753,7 +1753,7 @@ async function isolateRoutes(context, errors) {
     if (url.origin !== origin) return route.abort()
     const path = url.pathname
     if (["/api/academic/assignments", "/api/portal/me"].includes(path) && req.method() === "GET") return route.continue()
-    if (path === "/ready" || /^\/api\/(auth|schools|admissions|rooms|workspace\/register|learner-leave|operations\/boarding)(\/|$)/.test(path)) return route.continue()
+    if (path === "/ready" || /^\/api\/(auth|schools|admissions|rooms|workspace\/register|learner-leave|lesson-register|operations\/boarding)(\/|$)/.test(path)) return route.continue()
     if (req.method() !== "GET") {
       errors.push("Unexpected write " + path)
       return route.abort()

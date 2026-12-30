@@ -1334,6 +1334,61 @@ async function wardenAccess(browser, width) {
   })
 }
 
+// Exercise the teacher entry point separately from the authenticated
+// administrator flow. These are controlled responses in a real Next build.
+async function teacherCorrection(browser, width) {
+  const day = "2027-02-02"
+  const room = id(21)
+  const course = {id:id(22),subject_id:id(23),class_id:room,academic_year_id:year.id,
+    year:year.name,subject:"Science",classroom:"Fixture",grade:grade.name,current:true,
+    terms:[{id:id(24),name:"First",start:year.start,end:year.end,current:true}]}
+  const row = {id:id(25),name:"Taylor Fixture",number:"T1",current:true,correctable:true,
+    status:"absent",on_leave:false,revision:1}
+  await staff(browser, width, "teacher", async url => {
+    if (url.pathname === "/api/portal/me") return {
+      portal:"teacher",today:day,lessons:true,learning:false,teaching_assignments:[course],
+      pending_marking:[],schedule:[],notices:[]
+    }
+  }, async page => {
+    const base = origin + "/api/workspace/register/" + room
+    const scoped = {"x-tutor-user-id":id(99),"cache-control":"private, no-store"}
+    const calls = []
+    let posted
+    await page.route(base + "**", route => {
+      const req = route.request()
+      calls.push([req.method(),req.url(),req.headers()["x-school-id"],req.headers()["x-tutor-expected-actor"]])
+      if (req.method() === "POST") {
+        posted = req.postDataJSON()
+        return route.abort("failed")
+      }
+      if (calls.length === 3) return route.abort("internetdisconnected")
+      return route.fulfill({headers:scoped,json:[{...row,status:posted?"late":"absent"}]})
+    })
+    const dialog = page.getByRole("dialog")
+    const button = name => page.getByRole("button",{name,exact:true})
+    await page.goto(origin + "/dashboard?teach=attendance")
+    await button("Record attendance").click()
+    const mark = dialog.getByRole("combobox",{name:"Daily correction for Taylor Fixture"})
+    await mark.selectOption("late")
+    const correct = button("Correct attendance for Taylor Fixture")
+    await correct.click()
+    const retry = button("Check register")
+    await retry.waitFor()
+    assert.equal(await correct.count(),0)
+    await page.waitForFunction(el => document.activeElement===el,await retry.elementHandle(),{timeout:3500})
+    await page.keyboard.press("Enter")
+    const current = dialog.getByText("Review the current register before making another change.")
+    await current.waitFor()
+    await page.waitForFunction(el => document.activeElement===el,await current.elementHandle(),{timeout:3500})
+    assert.equal(await mark.inputValue(),"late")
+    assert.ok(await correct.isDisabled())
+    assert.deepEqual(posted,{school_id:north.id,student:row.id,day,previous:"absent",status:"late"})
+    const get = ["GET",base+"?day="+day,north.id,id(99)]
+    assert.deepEqual(calls,[get,["POST",base+"/correct",north.id,id(99)],get,get])
+    console.log("PASS teacher correction simulation", browser.browserType().name(), width, "lost reply and retry, one write, focus restored")
+  })
+}
+
 async function main() {
   if (readerMode) {
     const browser = await chromium.launch({channel: "chrome", headless: false, slowMo: 90,
@@ -1356,6 +1411,7 @@ async function main() {
       await uncertainSwitch(engine, 390)
       await wardenAccess(engine, 390)
       await visibleBookingSwitch(engine, 390)
+      await teacherCorrection(engine, 390)
       console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
     } finally {
       await engine.close()
@@ -1375,6 +1431,7 @@ async function main() {
       await occupancy(browser, width)
       await booking(browser, width)
       await visibleBookingSwitch(browser, width)
+      await teacherCorrection(browser, width)
     }
   } finally {
     await browser.close()
