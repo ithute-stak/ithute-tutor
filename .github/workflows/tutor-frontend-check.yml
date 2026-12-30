@@ -8,6 +8,12 @@ on:
       - "sms_back_end/tests/browser_rooms.py"
       - "sms_back_end/tests/browser_recovery.py"
       - "sms_back_end/tests/browser_load.py"
+      - "sms_back_end/tests/browser_proxy.py"
+      - "sms_back_end/main.py"
+      - "sms_back_end/utils/authContextMiddleware.py"
+      - "sms_back_end/utils/central_auth.py"
+      - "sms_back_end/utils/school_context.py"
+      - "sms_back_end/routes/workspace_access.py"
       - "sms_back_end/routes/academic_core.py"
       - "sms_back_end/routes/auth.py"
       - "sms_back_end/utils/auth/local_school.py"
@@ -113,6 +119,13 @@ jobs:
           PG_CONTAINER: ${{ job.services.postgres.id }}
           PYTHONPATH: .
         run: timeout -k 5s 140s python tests/browser_recovery.py
+      - name: Verify real middleware through isolated TLS and synthetic identity
+        working-directory: sms_back_end
+        timeout-minutes: 2
+        env:
+          DATABASE_URL: postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/tutor_browser_restore
+          PYTHONPATH: .
+        run: timeout -k 5s 65s python -u tests/browser_proxy.py
       - name: Check two-school request latency and competing saves on the restored copy
         working-directory: sms_back_end
         timeout-minutes: 3
