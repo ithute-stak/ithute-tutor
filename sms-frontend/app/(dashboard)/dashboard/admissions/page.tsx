@@ -187,6 +187,17 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
   const [error,setError]=useState("")
   const [busy,setBusy]=useState(false)
   const [tick,reload]=useState(0)
+  const [documentStatus,setDocumentStatus]=useState("")
+  const reloadButton=useRef<HTMLButtonElement>(null)
+  const reloadMessage=useRef<HTMLParagraphElement>(null)
+  const userReload=useRef(false)
+  const staleDecision=useRef(false)
+  useEffect(()=>{
+    if(error&&!busy&&staleDecision.current){
+      staleDecision.current=false
+      reloadButton.current?.focus()
+    }
+  },[error,busy])
   const [setup,setSetup]=useState("")
   const file=root+"/file/"+app.id
   const allocation=root+"/placement/"+app.id
@@ -195,15 +206,32 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     const c=new AbortController()
     const opts={headers:headers(school),signal:c.signal}
     Promise.all([api.get<Evidence[]>(file,opts),api.get<Placement>(allocation,opts)]).then(([d,p])=>{
-      if(!c.signal.aborted){setDocs(d.data);setPlace(p.data)}
-    }).catch(e=>{if(!c.signal.aborted)setError(failure(e))})
+      if(c.signal.aborted)return
+      setDocs(d.data)
+      setPlace(p.data)
+      if(userReload.current){
+        userReload.current=false
+        setBusy(false)
+        setDocumentStatus("Documents reloaded. Review the current files before deciding.")
+      }
+    }).catch(e=>{
+      if(c.signal.aborted)return
+      if(userReload.current){
+        userReload.current=false
+        setBusy(false)
+        staleDecision.current=true
+        setDocumentStatus("")
+      }
+      setError(failure(e))
+    })
     return ()=>c.abort()
   },[school,app.intake,file,allocation,tick])
   async function run(fn:()=>Promise<string>){
-    setBusy(true);setError("")
+    setBusy(true);setError("");setDocumentStatus("")
     try{const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setEligibilityReviewed(false);setRoom("")}}
     catch(e){
       if(app.intake && isAxiosError(e) && [404,409].includes(e.response?.status ?? 0)){
+        staleDecision.current=true
         setDocs([])
         confirm(false)
         setEligibilityReviewed(false)
@@ -251,6 +279,8 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     {app.notes&&<p className="break-words">{app.notes}</p>}
     {app.status==="accepted"&&app.intake?.offer_until&&<p>Respond before {new Date(app.intake.offer_until).toLocaleString()} (your time)</p>}
     {app.status!=="withdrawn"&&app.status!=="enrolled"&&<label className="block">Review note or reason for rejection<Input value={reason} maxLength={300} onChange={e=>setReason(e.target.value)}/></label>}
+    {app.intake&&<p role="status" aria-atomic="true" tabIndex={-1} ref={reloadMessage}
+      className="empty:hidden rounded-lg bg-secondary p-3 focus-visible:ring-2">{documentStatus}</p>}
     <TaskViews key={app.status} label="Application review" tasks={[
       { label: "Decision", icon: "review", available: Boolean(app.status!=="enrolled"&&app.status!=="withdrawn"), content: <>
         {reviewing && flagged.length > 0 && <label className="flex items-start gap-2 rounded-xl border p-3">
@@ -307,8 +337,12 @@ function Review({app,school,admin,options,update}:{app:Application,school:string
     ]}/>
         {setup&&<label className="block rounded-lg bg-muted p-3">Private guardian setup link · expires in 24 hours. Copy now and deliver only to the verified guardian.
       <Input readOnly value={setup} onClick={e=>e.currentTarget.select()}/></label>}
-    {error&&<p role="alert" className="text-destructive">{error}
-      {app.intake && <Button type="button" variant="link" onClick={()=>{
+    {error&&<p role="alert" className="text-destructive"><span id="review-error">{error}</span>
+      {app.intake && <Button ref={reloadButton} aria-describedby="review-error" type="button" variant="link" onClick={()=>{
+        userReload.current=true
+        setBusy(true)
+        setDocumentStatus("Reloading documents…")
+        requestAnimationFrame(()=>reloadMessage.current?.focus())
         setDocs([]);confirm(false);setEligibilityReviewed(false);setError("");reload(i=>i+1)
       }}>Reload documents</Button>}
     </p>}

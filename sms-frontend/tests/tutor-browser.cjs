@@ -570,8 +570,15 @@ async function booking(browser, width) {
     await page.goto(origin + "/dashboard/timetable")
     await button("Rooms and bookings").click()
     await page.getByText("Weekly period", {exact: true}).waitFor()
-    await keyboardOpen(button("Book room"))
+    const book = button("Book room")
+    await keyboardOpen(book)
     const dialog = page.getByRole("dialog")
+    await dialog.waitFor()
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({state: "hidden"})
+    await page.waitForFunction(node => document.activeElement === node, await book.elementHandle(), {timeout: 3000})
+    assert.deepEqual(attempts, [])
+    await page.keyboard.press("Enter")
     await dialog.locator('select[name="room"]').selectOption(room.id)
     await dialog.getByLabel("Purpose").fill("Lab practical")
     await dialog.getByLabel("People attending").fill("12")
@@ -586,13 +593,9 @@ async function booking(browser, width) {
     await page.getByText("Lab practical · 12 attending").waitFor()
     assert.deepEqual(attempts, ["08:59", "09:00"])
     assert.equal(await button("Reschedule").count(), 1)
-    const focus = await page.evaluate(() => {
-      const node = document.activeElement
-      return {tag: node.tagName, hidden: Boolean(node.closest('[inert],[aria-hidden="true"]')),
-        label: node.getAttribute("aria-label") || (node.tagName === "BUTTON" ? node.innerText : "")}
-    })
-    assert.equal(focus.hidden, false)
-    console.log("Booking focus after save", width, JSON.stringify(focus))
+    await page.waitForFunction(node => document.activeElement === node, await book.elementHandle(), {timeout: 3000})
+    assert.ok(await book.isVisible())
+    console.log("PASS booking focus", width, "Escape and successful save returned focus, conflict exposed as status")
     console.log("PASS room booking", width, "weekly conflict feedback, retry, adjacent booking and reload")
   })
 }

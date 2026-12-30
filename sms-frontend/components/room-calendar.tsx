@@ -1,6 +1,6 @@
 "use client"
 
-import {useEffect, useState, type FormEvent} from "react"
+import {useEffect, useRef, useState, type FormEvent} from "react"
 import api from "@/lib/axios-setup"
 import {failure} from "./school-services"
 import {Button} from "./ui/button"
@@ -23,6 +23,21 @@ const root="/api/rooms"
 export function RoomCalendar({school,assignments,label}:{school:string,assignments:TeachingAssignment[],label:(id:string)=>string}){
   const [day,select]=useState(""),[data,load]=useState<Calendar>(),[version,refresh]=useState(0)
   const [error,fail]=useState(""),[dialog,open]=useState<Dialog>(),[busy,wait]=useState(false)
+  const bookButton=useRef<HTMLButtonElement>(null)
+  const dateField=useRef<HTMLInputElement>(null)
+  const restoreBookingFocus=useRef(false)
+  // Saving refreshes the calendar and replaces the button that opened the form.
+  useEffect(()=>{
+    if(dialog||!data||!restoreBookingFocus.current)return
+    const frame=requestAnimationFrame(()=>{
+      restoreBookingFocus.current=false
+      if(document.activeElement!==document.body)return
+      const button=bookButton.current
+      if(button&&!button.disabled)button.focus()
+      else dateField.current?.focus()
+    })
+    return ()=>cancelAnimationFrame(frame)
+  },[dialog,data])
   useEffect(()=>{
     const ctl=new AbortController()
     api.get<Calendar>(root,{headers:{"X-School-ID":school},params:{day:day||undefined},signal:ctl.signal})
@@ -66,10 +81,13 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
   const events=[...data.lessons,...data.bookings,...data.interviews].sort((a,b)=>a.starts.localeCompare(b.starts))
   return <section className={card}>
     <div className="flex flex-wrap items-end gap-3">
-      <label className="min-w-0">School date<Input type="date" value={data.day} onChange={e=>change(e.target.value)}/></label>
+      <label className="min-w-0">School date<Input ref={dateField} type="date" value={data.day} onChange={e=>change(e.target.value)}/></label>
       <Button variant="outline" onClick={()=>open({kind:"rules"})}>Scheduling rules</Button>
       <Button onClick={()=>open({kind:"room"})}>Add room</Button>
-      <Button variant="outline" disabled={!data.rooms.length||!!data.holiday} onClick={()=>open({kind:"booking"})}>Book room</Button>
+      <Button ref={bookButton} variant="outline" disabled={!data.rooms.length||!!data.holiday} onClick={()=>{
+        restoreBookingFocus.current=true
+        open({kind:"booking"})
+      }}>Book room</Button>
     </div>
     {data.holiday&&<p role="status">{data.holiday} · Holiday. Review any existing bookings.</p>}
     {!data.rooms.length&&<p>Add a room or confirm a timetable name before booking.</p>}

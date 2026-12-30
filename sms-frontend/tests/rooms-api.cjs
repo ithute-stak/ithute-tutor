@@ -294,10 +294,35 @@ async function admissions(page, name, width, sid, other) {
   const [stale] = await Promise.all([onResponse(decision, "PUT"), button("Approve").click()])
   assert.equal(stale.status(), 409)
   assert.deepEqual(stale.request().postDataJSON().reviewed_document_ids, original.map(d => d.id))
-  await dialog.getByText(/Supporting documents changed/).waitFor()
+  const warning = dialog.getByRole("alert").filter({hasText: /Supporting documents changed/})
+  await warning.waitFor()
+  const retry = button("Reload documents")
+  await page.waitForFunction(node => document.activeElement === node, await retry.elementHandle(), {timeout: 3000})
+  assert.ok(await retry.evaluate(node =>
+    document.getElementById(node.getAttribute("aria-describedby"))?.textContent.includes("Supporting documents changed")))
   assert.ok(await button("Approve").isDisabled())
   assert.equal(await eligibility.isChecked(), false)
-  const [fresh] = await Promise.all([onResponse(files, "GET"), button("Reload documents").click()])
+  if (name === "north") {
+    const source = origin + "/api/" + path + files
+    await page.route(source, route => route.abort("internetdisconnected"), {times: 1})
+    await Promise.all([
+      page.waitForEvent("requestfailed", req => req.url() === source && req.method() === "GET"),
+      page.keyboard.press("Enter")
+    ])
+    await warning.waitFor({state: "hidden"})
+    await page.waitForFunction(node => document.activeElement === node, await retry.elementHandle(), {timeout: 3000})
+    assert.ok(await button("Approve").isDisabled())
+    assert.equal(await eligibility.isChecked(), false)
+    console.log("PASS interrupted document reload", width, "retry focused and approval still blocked")
+  }
+  const [fresh] = await Promise.all([onResponse(files, "GET"), page.keyboard.press("Enter")])
+  const reloaded = dialog.getByRole("status").filter({hasText: "Documents reloaded."})
+  await reloaded.waitFor()
+  await page.waitForFunction(node => document.activeElement === node, await reloaded.elementHandle(), {timeout: 3000})
+  assert.equal(await warning.count(), 0)
+  assert.ok(await button("Approve").isDisabled())
+  assert.equal(await eligibility.isChecked(), false)
+  console.log("PASS keyboard reload", width, "stale alert described, Enter reloaded, acknowledgement reset")
   const current = await fresh.json()
   assert.equal(current[1].id, replaced.body.id)
   await button("Documents").click()
