@@ -107,11 +107,21 @@ jobs:
           curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:3217/apply >/dev/null
           timeout 150 node tests/tutor-browser.cjs
       - name: Exercise synthetic workflows with the Orca screen reader
-        timeout-minutes: 6
+        timeout-minutes: 7
         run: |
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
-          timeout -k 5s 85s sudo apt-get -o Acquire::Languages=none -o Acquire::Retries=2 update
-          timeout -k 5s 115s sudo apt-get install -y --no-install-recommends orca speech-dispatcher speech-dispatcher-espeak-ng pulseaudio xdotool at-spi2-core dbus-x11 openbox xvfb xauth
+          packages=(orca speech-dispatcher speech-dispatcher-espeak-ng pulseaudio xdotool at-spi2-core dbus-x11 openbox xvfb xauth)
+          apt=(sudo apt-get -o Acquire::Languages=none -o Acquire::Retries=2
+               -o Acquire::http::Timeout=12 -o Acquire::https::Timeout=12)
+          timeout -k 5s 60s "${apt[@]}" update --error-on=any
+          fetch_reader_packages() {
+            timeout -k 5s 70s "${apt[@]}" install -y --download-only --no-install-recommends "${packages[@]}"
+          }
+          if ! fetch_reader_packages; then
+            echo "Retrying screen reader download using cached packages"
+            fetch_reader_packages
+          fi
+          timeout -k 5s 45s sudo apt-get install -y --no-download --no-install-recommends "${packages[@]}"
           timeout -k 5s 140s xvfb-run -a dbus-run-session -- bash tests/tutor-reader.sh
       - name: Check school session restoration in isolated WebKit
         working-directory: sms-frontend
