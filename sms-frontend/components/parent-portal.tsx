@@ -338,7 +338,7 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
       <Button disabled={busy} onClick={e=>url?setUrl(""):act("open",e.currentTarget)}>{url?"Close report":"Open report"}</Button>
       {/* Keep the live region mounted while a confirmation or retry is in flight.
           A newly inserted, already populated status can miss the change event. */}
-      <span ref={receipt} role="status" aria-atomic="true" tabIndex={received?-1:undefined}
+      <span ref={receipt} role="status" aria-live="polite" aria-relevant="text" aria-atomic="true" tabIndex={received?-1:undefined}
         className={received?"rounded-sm focus-visible:ring-2":"sr-only"}>{received?"Receipt confirmed":""}</span>
       {received?null:checking?<Button ref={retry} className="transition-colors" aria-disabled={busy} aria-describedby={messageId}
           onClick={e=>act("check",e.currentTarget)}>Check receipt status</Button>:
