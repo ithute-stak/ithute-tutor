@@ -26,14 +26,19 @@ const headers=(school:string)=>({"X-School-ID":school})
 
 export default function Admissions(){
   const {workspace,loading}=useSchoolWorkspace()
+  const reviewer=useAppSelector(state=>state.auth.user?.id)
   const admin=workspace?.is_platform_admin||["school_admin","principal","vice_principal"].includes(workspace?.role??"")
   if(loading)return <p className="p-6">Loading admissions…</p>
   if(!workspace||!(admin||["registrar","admissions_officer"].includes(workspace.role)))
     return <p className="p-6">Use the application link provided by your school to apply.</p>
-  return <Desk key={workspace.school.id} school={workspace.school.id} admin={admin}/>
+  if(!reviewer)return <p role="status">Checking your account…</p>
+  return <Desk key={workspace.school.id+":"+reviewer+":"+workspace.role} school={workspace.school.id} admin={admin} reviewer={reviewer}/>
 }
 
-function Desk({school,admin}:{school:string,admin:boolean}){
+function Desk({school,admin,reviewer}:{school:string,admin:boolean,reviewer:string}){
+  const [denied,deny]=useState(false)
+  const reopen=useRef<HTMLButtonElement>(null)
+  useEffect(()=>{if(denied)reopen.current?.focus()},[denied])
   const [options,setOptions]=useState<Intake>()
   const [rows,setRows]=useState<Application[]>([])
   const [tab,setTab]=useState("Register")
@@ -72,12 +77,26 @@ function Desk({school,admin}:{school:string,admin:boolean}){
   },[revision,selected,notice])
   useEffect(()=>{
     const c=new AbortController()
-    const opts={headers:headers(school),signal:c.signal}
+    const opts={headers:{...headers(school),"X-Tutor-Expected-Actor":reviewer},signal:c.signal,skipAuthRefresh:true}
     Promise.all([api.get<Intake>(root+"/intake",opts),api.get<Application[]>(root+"/applications",opts)])
-      .then(([intake,apps])=>{if(!c.signal.aborted){setOptions(intake.data);setRows(apps.data);setError("")}})
-      .catch(e=>{if(!c.signal.aborted)setError(failure(e))})
+      .then(([intake,apps])=>{
+        if(c.signal.aborted)return
+        if(intake.headers["x-tutor-user-id"]!==reviewer||apps.headers["x-tutor-user-id"]!==reviewer){
+          deny(true)
+          return
+        }
+        setOptions(intake.data);setRows(apps.data);setError("")
+      }).catch(e=>{
+        if(c.signal.aborted)return
+        if(isAxiosError(e)&&[401,403].includes(e.response?.status??0))deny(true)
+        else setError(failure(e))
+      })
     return ()=>c.abort()
-  },[school,revision])
+  },[school,revision,reviewer])
+  if(denied)return <main className="space-y-3 p-6">
+    <p id="admission-account" role="alert">Could not verify admissions access. Reload to check your account.</p>
+    <Button ref={reopen} aria-describedby="admission-account" onClick={()=>window.location.reload()}>Reload admissions</Button>
+  </main>
   const app=rows.find(r=>r.id===selected)
   const visible=rows.filter(r=>(!filter||r.status===filter)&&
     [r.applicant_first_name+" "+r.applicant_last_name,r.guardian_name,r.id,r.guardian_email,r.intake?.register_name??""].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
@@ -119,7 +138,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
       received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></FormDialog>}
     {options&&tab==="Register"&&<div className="space-y-4">
       {app?<FormDialog title="Review application" onDismiss={()=>{setReturnTo(app.id);select("")}} feedback={notice} feedbackRef={reviewResult}>
-        <Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}
+        <Review key={app.id} app={app} reviewer={reviewer} deny={deny} school={school} admin={admin} options={options} update={update}
           replace={current=>{
             if(current.status!==app.status)changedApplication.current=current.id
             setRows(rows=>rows.map(row=>row.id===current.id?current:row))
@@ -192,9 +211,8 @@ function Settings({school,options,admin,save}:{school:string,options:Intake,admi
   </fieldset>
 }
 
-function Review({app,school,admin,options,update,replace}:{app:Application,school:string,admin:boolean,options:Intake,update:(s:string)=>void,replace:(current:Application)=>void}){
+function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:Application,reviewer:string,deny:(value:true)=>void,school:string,admin:boolean,options:Intake,update:(s:string)=>void,replace:(current:Application)=>void}){
   const {verifySchoolSession}=useSchoolWorkspace()
-  const reviewer=useAppSelector(state=>state.auth.user?.id)
   const panelRef=useRef<HTMLFieldSetElement>(null)
   type PendingReview = "Decision" | "Placement"
   const [unconfirmed,setUnconfirmed]=useState<PendingReview | null>(null)
@@ -229,10 +247,15 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
   useEffect(()=>{
     if(!app.intake)return
     const c=new AbortController()
-    const opts={headers:{...headers(school),"X-Tutor-Expected-Reviewer":reviewer},signal:c.signal}
+    const opts={headers:{...headers(school),"X-Tutor-Expected-Reviewer":reviewer,"X-Tutor-Expected-Actor":reviewer},
+      signal:c.signal,skipAuthRefresh:true}
     Promise.all([api.get<Evidence[]>(file,opts),
       api.get<Placement>(allocation,opts)]).then(([d,p])=>{
       if(c.signal.aborted)return
+      if(d.headers["x-tutor-user-id"]!==reviewer||p.headers["x-tutor-user-id"]!==reviewer){
+        deny(true)
+        return
+      }
       setDocs(d.data)
       setPlace(p.data)
       if(userReload.current){
@@ -242,6 +265,10 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
       }
     }).catch(e=>{
       if(c.signal.aborted)return
+      if(isAxiosError(e)&&[401,403].includes(e.response?.status??0)){
+        deny(true)
+        return
+      }
       if(userReload.current){
         userReload.current=false
         setBusy(false)
@@ -251,7 +278,7 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
       setError(failure(e))
     })
     return ()=>c.abort()
-  },[school,app.intake,file,allocation,tick,reviewer])
+  },[school,app.intake,file,allocation,tick,reviewer,deny])
   async function run(fn:()=>Promise<string>,documentWrite=false){
     // A different reviewer can share the school, role and browser cookies.
     // Verification retry never resumes a pending decision or document action.
@@ -262,8 +289,9 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
     try{const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setEligibilityReviewed(false);setRoom("")}}
     catch(e){
       const code=isAxiosError(e)?e.response?.status:undefined
+      if(code===401||code===403){deny(true);return}
       const lost=documentWrite&&(!code||code===408||code>=500)
-      if(app.intake && (lost||[401,403,404,409].includes(code??0))){
+      if(app.intake && (lost||[404,409].includes(code??0))){
         staleDecision.current=true
         setDocs([])
         confirm(false)
@@ -272,7 +300,7 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
       setError(lost?"Document change unconfirmed. Reload documents to check what was saved.":failure(e))
     }finally{setBusy(false)}
   }
-  const config={headers:headers(school),skipAuthRefresh:true}
+  const config={headers:{...headers(school),"X-Tutor-Expected-Actor":reviewer},skipAuthRefresh:true}
   const reviewConfig={...config,headers:{...config.headers,"X-Tutor-Expected-Reviewer":reviewer}}
   async function readApplication(action:PendingReview,conflict?:string){
     // Confirm only the saved state. A lost reply cannot identify who placed the learner
@@ -292,13 +320,24 @@ function Review({app,school,admin,options,update,replace}:{app:Application,schoo
       if(action==="Placement"&&data.status==="enrolled")
         return "The register shows this learner as enrolled. Check the class and start date before renewing any pending guardian link."
       return "The register shows this application as "+title(data.status)+". Review it before taking further action."
-    }catch{
+    }catch(e){
+      if(isAxiosError(e)&&[401,403].includes(e.response?.status??0)){
+        deny(true)
+        return ""
+      }
       setUnconfirmed(action)
       return ""
     }
   }
   async function download(d:Evidence){
-    const {data}=await api.get<Blob>(file+"/"+d.id,{...reviewConfig,responseType:"blob"})
+    const panel=panelRef.current
+    const {data,headers:reply}=await api.get<Blob>(file+"/"+d.id,{...reviewConfig,responseType:"blob"})
+    if(!panel?.isConnected||panel!==panelRef.current||document.hidden)return ""
+    if(reply["x-tutor-user-id"]!==reviewer||!(await verifySchoolSession())){
+      deny(true)
+      return ""
+    }
+    if(!panel.isConnected||panel!==panelRef.current||document.hidden)return ""
     const a=document.createElement("a")
     a.href=URL.createObjectURL(data);a.download="document-"+d.id+"."+d.kind;a.click()
     setTimeout(()=>URL.revokeObjectURL(a.href),30000)

@@ -845,10 +845,49 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
                 {"sid":sid, "key":action["id"]}).all()
 
     assert audit() == [("learner_leave.request", child)]
+
+    admissions = "/api/admissions/"
+    applications = admissions+"applications"
+    register_view = read(client, applications, reviewer)
+    [pending_app] = [row for row in register_view if row["intake"]["source"] == "online"]
+    assert pending_app["status"] == "submitted"
+    key = pending_app["id"]
+    files = admissions+"file/"+key
+    docs = read(client, files, reviewer)
+    assert len(docs) == 2 and all(doc["status"] == "pending" for doc in docs)
+    download = files+"/"+docs[0]["id"]
+    admission_reads = [admissions+"intake", applications, applications+"/page", applications+"/"+key,
+                       files, admissions+"placement/"+key]
+
+    def admission_state():
+        views = [read(client, path, reviewer) for path in admission_reads]
+        document = client.get(download, headers=reviewer)
+        assert document.status_code == 200 and document.content
+        assert document.headers["x-tutor-user-id"] == str(uid)
+        assert document.headers["cache-control"] == "private, no-store"
+        with SessionLocal() as db:
+            admin_scope(db, "north")
+            history = db.execute(text("""SELECT id,action,actor_id,details FROM tutor_access_log
+                WHERE school_id=:sid AND action LIKE 'admissions.%' ORDER BY id"""), {"sid":sid}).all()
+        assert history
+        return views, document.content, history
+
+    initial_admissions = admission_state()
+    for path in [*admission_reads, download]:
+        wrong = client.get(path, headers=owner)
+        assert wrong.status_code == 403 and "x-tutor-user-id" not in wrong.headers
+    attempts = [("GET", path, None) for path in [*paths, *admission_reads, download]]
+    attempts.extend([
+        ("POST", root+"approve", action),
+        ("PUT", download, {"status":"verified", "expected_status":"pending"}),
+        ("PUT", applications+"/"+key+"/decision",
+         {"expected_status":"submitted", "expected_reviewer":str(uid), "status":"under_review"}),
+    ])
+
     # Use one waiter at a time. For every endpoint observe a real database
     # wait before committing the role change, then recover via the manager.
     with ThreadPoolExecutor(max_workers=1) as pool:
-        for path in [*paths, root+"approve"]:
+        for method, path, payload in attempts:
             with SessionLocal() as db:
                 assert admin_scope(db, "north") == (admin, sid)
                 member = db.query(SchoolMembership).filter_by(
@@ -856,10 +895,7 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
                 ctx = SchoolContext(school_id=sid, user_id=admin, role=member.role, membership_id=member.id)
                 db.execute(text("SET LOCAL statement_timeout='4s'"))
                 lock_admins(db, sid)
-                if path == root+"approve":
-                    waiting = pool.submit(client.post, path, headers=reviewer, json=action)
-                else:
-                    waiting = pool.submit(client.get, path, headers=reviewer)
+                waiting = pool.submit(client.request, method, path, headers=reviewer, json=payload)
                 wait_for_school_lock(db, waiting)
                 changed = change_access(membership, AccessAction(
                     expected_role="principal", expected_active=True, role="hostel_master",
@@ -874,6 +910,8 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
                 "expected_active":True, "reason":"Restore synthetic reviewer"})
             assert restored.status_code == 200 and restored.json()["role"] == "principal"
 
+    assert admission_state() == initial_admissions
+    print("PASS admissions TLS role changes, seven reads and two writes denied, files, register and audit intact")
     assert [read(manager, path, owner) for path in paths] == baseline
     assert audit() == [("learner_leave.request", child)]
     assert manager.post(root+"approve", headers=owner, json=action).status_code == 200
@@ -888,7 +926,7 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
     reset = manager.put(root+"rules", headers=owner, json={**original, "revision":enabled.json()["revision"]})
     assert reset.status_code == 200 and reset.json() == {**original, "revision":original["revision"]+2}
     print("PASS reviewer TLS role changes, seven blocked reads and one approval denied, manager recovery and marks restored")
-    return len(paths)+1
+    return len(attempts)
 
 
 def check_queued_boarding(manager, admin, school):

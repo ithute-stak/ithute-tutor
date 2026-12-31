@@ -22,6 +22,7 @@ from database.multi_tenant_school_management.models import (
 from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication as Application
 from routes.admissions import MANAGERS, private_applications
 from routes.service.admission_register import Register, registers
+from routes.service.school_actions import check_membership_after_lock, lock_school_read
 from routes.service.student_number import StudentAdmissionNumberService as Numbers
 from routes.service.intake_calendar import years, target_year, period
 from routes.workspace_access import record
@@ -137,6 +138,7 @@ def save_register(payload:Register, db:Session=Depends(get_db), context:SchoolCo
     if payload.school_id != sid:
         raise HTTPException(409, "School changed. Reload admissions.")
     school = _lock(db, sid)
+    check_membership_after_lock(db, context)
     existing = registers(db, sid)
     current = next((r for r, _ in existing if r.id == payload.id), None)
     if (payload.id and not current) or payload.revision != (current.revision if current else 0):
@@ -168,7 +170,7 @@ def _lock(db,sid):
 
 
 @router.get("/intake")
-def intake(db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def intake(db:Session=Depends(get_db),context:SchoolContext=Depends(private_applications)):
     return _options(db,db.get(School,context.school_id))
 
 
@@ -178,6 +180,7 @@ def configure(payload:Settings,db:Session=Depends(get_db),context:SchoolContext=
     if payload.school_id!=sid:
         raise HTTPException(409,"School changed. Reload admissions.")
     school=_lock(db,sid)
+    check_membership_after_lock(db, context)
     if _settings(db,sid)["revision"]!=payload.revision:
         raise HTTPException(409,"Settings changed. Reload admissions.")
     if payload.enabled and (not school.is_registered or not school.is_active or not _rooms(db,sid).first()):
@@ -300,6 +303,7 @@ def assisted(school_id:UUID,details:str=Form(...),documents:list[UploadFile]=Fil
         raise HTTPException(409,"School changed.")
     form,files=_parse(details,documents)
     _lock(db,school_id)
+    check_membership_after_lock(db, context)
     return _submit(db,school_id,form,files,context.user_id)
 
 
@@ -334,15 +338,15 @@ def check_reviewer(context, expected):
         raise HTTPException(403, "Reviewer account changed. Reload admissions.")
 
 
-@router.get("/file/{aid}", dependencies=[Depends(private_applications)])
-def evidence(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
+@router.get("/file/{aid}")
+def evidence(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(private_applications),
              expected: ExpectedReviewer = None):
     check_reviewer(context, expected)
     return _files(db,_app(db,context.school_id,aid))
 
 
 @router.get("/file/{aid}/{fid}")
-def download(aid:UUID,fid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
+def download(aid:UUID,fid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(private_applications),
              expected: ExpectedReviewer = None):
     check_reviewer(context, expected)
     row=db.execute(text("""SELECT kind,content FROM application_evidence
@@ -351,13 +355,15 @@ def download(aid:UUID,fid:UUID,db:Session=Depends(get_db),context:SchoolContext=
         raise HTTPException(404,"File unavailable.")
     return Response(bytes(row.content),media_type="application/octet-stream",headers={
         "Content-Disposition":f'attachment; filename="document-{fid}.{row.kind}"',
-        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
+        "X-Tutor-User-Id":str(context.user_id)})
 
 
 @router.put("/file/{aid}/{fid}")
 def review(aid:UUID,fid:UUID,payload:Review,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
            expected: ExpectedReviewer = None):
     check_reviewer(context, expected)
+    lock_school_read(db, context)
     app=_app(db,context.school_id,aid)
     if app.status not in ("submitted","under_review","waitlisted") or (
         payload.status=="rejected" and not payload.reason):
@@ -388,6 +394,7 @@ def replace(aid:UUID,fid:UUID,document:UploadFile=File(...),db:Session=Depends(g
             context:SchoolContext=Depends(manager), expected: ExpectedReviewer = None):
     check_reviewer(context, expected)
     kind,data=_read(document)
+    lock_school_read(db, context)
     app=_app(db,context.school_id,aid)
     if app.status not in ("submitted","under_review","waitlisted"):
         raise HTTPException(409,"Reopen the review first.")
@@ -454,8 +461,8 @@ def _guardian_scope(app):
     return dict(s=app.school_id, student=app.enrolled_student_id, email=app.guardian_email)
 
 
-@router.get("/placement/{aid}", dependencies=[Depends(private_applications)])
-def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
+@router.get("/placement/{aid}")
+def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(private_applications),
               expected: ExpectedReviewer = None):
     check_reviewer(context, expected)
     app=_app(db,context.school_id,aid)
@@ -522,6 +529,7 @@ def enrol(aid:UUID,payload:Placement,response:Response,db:Session=Depends(get_db
     if payload.school_id!=sid:
         raise HTTPException(409,"School changed.")
     _lock(db,sid)
+    check_membership_after_lock(db, context)
     app=_app(db,sid,aid)
     return _place(db, app, response, context.user_id, payload.class_id)
 
@@ -603,6 +611,7 @@ def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolCo
     """Rotate only an unclaimed invitation issued by the current school."""
     check_reviewer(context, expected)
     sid=context.school_id
+    lock_school_read(db, context)
     app=_app(db,sid,aid)
     if not app.intake or app.status!="enrolled":
         raise HTTPException(409,"An enrolled learner is required.")

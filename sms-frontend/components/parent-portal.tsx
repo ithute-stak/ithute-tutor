@@ -336,8 +336,11 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
     <p className={muted}>The school records report opens, downloads and receipt confirmations. Any of these stops reminders for this copy.</p>
     <div className="flex flex-wrap items-center gap-2">
       <Button disabled={busy} onClick={e=>url?setUrl(""):act("open",e.currentTarget)}>{url?"Close report":"Open report"}</Button>
-      {received?<span ref={receipt} role="status" tabIndex={-1} className="rounded-sm focus-visible:ring-2">Receipt confirmed</span>:
-        checking?<Button ref={retry} className="transition-colors" aria-disabled={busy} aria-describedby={messageId}
+      {/* Keep the live region mounted while a confirmation or retry is in flight.
+          A newly inserted, already populated status can miss the change event. */}
+      <span ref={receipt} role="status" aria-atomic="true" tabIndex={received?-1:undefined}
+        className={received?"rounded-sm focus-visible:ring-2":"sr-only"}>{received?"Receipt confirmed":""}</span>
+      {received?null:checking?<Button ref={retry} className="transition-colors" aria-disabled={busy} aria-describedby={messageId}
           onClick={e=>act("check",e.currentTarget)}>Check receipt status</Button>:
         <FormDialog key={attempt} title="Confirm receipt" busy={busy}>
         <p>Confirm that you received the {period} report card. This stops reminders for this copy.</p>

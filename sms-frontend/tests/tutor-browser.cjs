@@ -689,10 +689,14 @@ async function review(browser, width) {
     if (!path.startsWith(root + "/")) return
     assert.equal(request.headers()["x-school-id"], north.id)
     if (request.method() === "GET") {
-      if (path === root + "/intake") return {school: north.name, grades: [grade], registers: [register]}
-      if (path === root + "/applications") return [app]
-      if (path === root + "/placement/" + app.id) return {year: year.name, rooms: []}
-      if (path === files) return [record, letter]
+      const owned = data => {
+        assert.equal(request.headers()["x-tutor-expected-actor"], id(99))
+        return Response.json(data, {headers: {"X-Tutor-User-Id":id(99)}})
+      }
+      if (path === root + "/intake") return owned({school: north.name, grades: [grade], registers: [register]})
+      if (path === root + "/applications") return owned([app])
+      if (path === root + "/placement/" + app.id) return owned({year: year.name, rooms: []})
+      if (path === files) return owned([record, letter])
       return
     }
     writes.push(request.method() + " " + path)
@@ -721,8 +725,36 @@ async function review(browser, width) {
     app.status = "accepted"
     return app
   }, async page => {
-    await page.goto(origin + "/dashboard/admissions")
     const applicant = page.getByRole("button", {name: /Synthetic Learner/})
+    if (!readerMode && width === 390) {
+      const retry = page.getByRole("button",{name:"Reload admissions",exact:true})
+      const attempts = []
+      page.on("download", () => attempts.push("download"))
+      const recover = async () => {
+        await retry.waitFor()
+        assert.equal(await retry.getAttribute("aria-describedby"), "admission-account")
+        await page.waitForFunction(el=>el===document.activeElement,await retry.elementHandle(),{timeout:3000})
+        assert.equal(await page.getByText(/Synthetic Learner|Example Guardian/).count(),0)
+        assert.equal(await page.getByRole("dialog").count(),0)
+        assert.deepEqual(writes,[])
+        await Promise.all([page.waitForEvent("framenavigated",f=>f===page.mainFrame()),page.keyboard.press("Enter")])
+        await applicant.waitFor()
+      }
+      await page.route(origin+root+"/applications", r=>r.fulfill({json:[app]}),{times:1})
+      await page.goto(origin + "/dashboard/admissions")
+      await recover()
+      const headers = {"X-Tutor-User-Id":id(88)}
+      await page.route(origin+files, r=>r.fulfill({headers,json:[record,letter]}),{times:1})
+      await applicant.click()
+      await recover()
+      await page.route(origin+files+"/"+record.id,r=>r.fulfill({headers,body:"%PDF-1.4 synthetic"}),{times:1})
+      await applicant.click()
+      await page.getByRole("dialog").getByRole("button",{name:"Documents",exact:true}).click()
+      await page.getByRole("button",{name:"Download",exact:true}).first().click()
+      await recover()
+      assert.deepEqual(attempts,[])
+      console.log("PASS admissions missing identity, changed document owner and download denied, keyboard recovery")
+    } else await page.goto(origin + "/dashboard/admissions")
     const search = page.getByLabel("Search applications")
     await search.fill("Synthetic")
     await page.getByLabel("Application status").selectOption("under_review")
@@ -1632,6 +1664,9 @@ async function guardianReceipt(browser,width,recovery=false,switchAccount=false)
           if(browser.browserType()===chromium) await scanScreen(page,"receipt-retry")
           await retrySpeech("guardian receipt retry","check receipt status")
         }
+        // Let speech for the preceding failed check settle before the next
+        // keypress. Only new events after the final probe can satisfy it.
+        if(readerMode) await page.waitForTimeout(650)
         if(i===2) resultSpeech=speechProbe()
         expected.push("verify","read")
         await Promise.all([page.waitForResponse(r=>r.url().startsWith(origin+base+"/"+term+"/receipt?")),

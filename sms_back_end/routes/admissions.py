@@ -12,6 +12,7 @@ from database.multi_tenant_school_management.models.classes import Class
 from database.multi_tenant_school_management.models.school_class import SchoolClass
 from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication, StudentDocument
 from database.session import get_db
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
 router = APIRouter(prefix="/admissions", tags=["Admissions"])
@@ -99,15 +100,20 @@ def validate_admission_transition(current: str, target: str) -> None:
         raise HTTPException(409, "Invalid admission status transition")
 
 
-def private_applications(response: Response):
+def private_applications(response: Response, db: Session = Depends(get_db),
+                         context: SchoolContext = Depends(verified_roles(*MANAGERS))) -> SchoolContext:
+    """Resolve the current reviewer under the school lock before reading files or applications."""
+    lock_school_read(db, context)
     response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return context
 
 
-@router.get("/applications", dependencies=[Depends(private_applications)])
+@router.get("/applications")
 def list_applications(
     status: str | None = None,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+    context: SchoolContext = Depends(private_applications),
 ):
     query = db.query(AdmissionApplication).filter(AdmissionApplication.school_id == context.school_id)
     if status:
@@ -115,13 +121,13 @@ def list_applications(
     return query.order_by(AdmissionApplication.created_at.desc()).all()
 
 
-@router.get("/applications/page", dependencies=[Depends(private_applications)])
+@router.get("/applications/page")
 def page_applications(
     status: Literal["draft", "submitted", "under_review", "accepted", "waitlisted", "rejected", "declined", "withdrawn", "expired", "enrolled"] | None = None,
     offset: int = Query(0, ge=0, le=1000000),
     limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+    context: SchoolContext = Depends(private_applications),
 ):
     query = db.query(AdmissionApplication).filter(AdmissionApplication.school_id == context.school_id)
     if status:
@@ -131,12 +137,11 @@ def page_applications(
     return {"items": items, "total": total, "offset": offset, "limit": limit}
 
 
-@router.get("/applications/{application_id}", dependencies=[Depends(private_applications)])
+@router.get("/applications/{application_id}")
 def get_application(
     application_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
-    response: Response = None,
+    context: SchoolContext = Depends(private_applications),
 ):
     application = db.query(AdmissionApplication).filter(
         AdmissionApplication.id == application_id,
@@ -144,8 +149,6 @@ def get_application(
     ).first()
     if application is None:
         raise HTTPException(404, "Admission application not found")
-    if response is not None:
-        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     return application
 
 
@@ -155,6 +158,7 @@ def create_application(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
 ):
+    lock_school_read(db, context)
     if payload.date_of_birth and payload.date_of_birth > date.today():
         raise HTTPException(422, "Date of birth cannot be in the future")
     if payload.desired_class_id or payload.desired_grade_id:
@@ -185,6 +189,7 @@ def decide_application(
     if payload.expected_reviewer is not None and payload.expected_reviewer != context.user_id:
         raise HTTPException(403, "Reviewer account changed. Reload admissions.")
     _lock(db,context.school_id)
+    check_membership_after_lock(db, context)
     application = db.query(AdmissionApplication).filter(
         AdmissionApplication.id == application_id,
         AdmissionApplication.school_id == context.school_id,
@@ -297,6 +302,7 @@ def link_enrolled_student(
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
 ):
+    lock_school_read(db, context)
     application = db.query(AdmissionApplication).filter(
         AdmissionApplication.id == application_id,
         AdmissionApplication.school_id == context.school_id,

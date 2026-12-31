@@ -601,6 +601,19 @@ async function admissions(page, name, width, sid, other) {
     assert.equal((await loaded.json())[1].id, replaced.body.id)
     await replacementTab.getByText("Transfer letter · pending",{exact:true}).waitFor()
     assert.equal(await input.count(), 0)
+    const [reply,download] = await Promise.all([
+      replacementTab.waitForResponse(r => r.url() === listingUrl+"/"+replaced.body.id),
+      replacementTab.waitForEvent("download"),
+      actionButton("Download").last().click()
+    ])
+    assert.equal(reply.status(),200)
+    assert.equal(reply.headers()["cache-control"],"private, no-store")
+    assert.equal(reply.headers()["x-tutor-user-id"],reviewer)
+    assert.equal(reply.request().headers()["x-tutor-expected-actor"],reviewer)
+    assert.equal(reply.request().headers()["x-tutor-expected-reviewer"],reviewer)
+    assert.equal(download.suggestedFilename(),"document-"+replaced.body.id+".pdf")
+    assert.equal(await require("node:stream/consumers").text(await download.createReadStream()),"%PDF-1.4 new letter")
+    console.log("PASS admission download",name,"reviewer, no-store and exact replacement bytes")
     assert.deepEqual(mutations, [["POST",uploadUrl,reviewer]])
     assert.deepEqual(errors, [])
     console.log("PASS interrupted document replacement", name, "four changed-account denials, stale review blocked, one upload and keyboard read")
