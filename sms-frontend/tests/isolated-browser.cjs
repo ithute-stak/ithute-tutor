@@ -209,6 +209,8 @@ async function guardianSwitch() {
     console.log("PASS learner Chrome TLS, versioned download without marks, no guardian status or confirmation")
 
     phase="offline learner"
+    // Capture the node before the session cover removes it from the accessibility tree.
+    const oldButton=await download.elementHandle()
     await page.route(origin+"/api/schools/workspace",route=>route.abort("internetdisconnected"),{times:1})
     await page.evaluate(()=>{
       window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}))
@@ -217,7 +219,8 @@ async function guardianSwitch() {
     const again=page.getByRole("dialog",{name:"School session"}).getByRole("button",{name:"Try again"})
     await again.waitFor()
     assert.ok(!await download.isVisible())
-    await download.evaluate(button=>{
+    await oldButton.evaluate(button=>{
+      if(!button.isConnected||getComputedStyle(button).visibility!=="hidden")throw Error("Missing cover")
       function observe(){
         if(button.isConnected&&button.getClientRects().length&&getComputedStyle(button).visibility==="visible")
           sessionStorage.setItem("visible-old-report","yes")
