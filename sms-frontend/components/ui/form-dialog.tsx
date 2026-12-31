@@ -40,7 +40,9 @@ export function FormDialog({title, children, trigger, feedback, feedbackRef, bus
     if (!next && onDismiss) onDismiss()
     else setOpen(next)
   }}>
-    {!onDismiss && <DialogTrigger asChild>
+    {/* The portal has no target while closed. Let Radix supply the
+        generated relationship only while the dialog is mounted. */}
+    {!onDismiss && <DialogTrigger asChild {...(!open && {"aria-controls":undefined})}>
       <Button type="button" className="min-w-0 max-w-full">{trigger ?? title}</Button>
     </DialogTrigger>}
     <CustomDialogContent title={title} bodyClassName="form-workspace" preventOutsideDismiss>

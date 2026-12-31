@@ -400,6 +400,13 @@ async function auditScreen(page, screen) {
     return {
       checked: passes.length,
       review: incomplete.map(rule => rule.id),
+      // Keep incomplete ARIA checks visible without exposing names or IDs.
+      references: incomplete.filter(rule=>rule.id==="aria-valid-attr-value").flatMap(rule=>
+        rule.nodes.map(({element})=>({
+          tag:element.tagName,expanded:element.getAttribute("aria-expanded"),
+          missing:["aria-controls","aria-describedby","aria-labelledby"].filter(name=>
+            element.getAttribute(name)?.split(/\s+/).some(id=>id&&!document.getElementById(id)))
+        }))),
       issues: violations.map(rule => ({
         impact: rule.impact, rule: rule.id, count: rule.nodes.length, targets: rule.nodes.map(node => node.target),
         contrast: rule.id === "color-contrast" ? rule.nodes.map(node => {
@@ -1271,14 +1278,29 @@ async function booking(browser, width) {
         assert.ok(await field.evaluate(el=>el===document.activeElement),name+" label did not focus control")
       }
       await verifyLabel(page,"Term")
-      await keyboardOpen(button("Add period"))
+      const trigger = button("Add period")
+      await trigger.waitFor()
+      const handle = await trigger.elementHandle()
+      assert.equal(await trigger.getAttribute("aria-expanded"),"false")
+      assert.equal(await trigger.getAttribute("aria-controls"),null)
+      await keyboardOpen(trigger)
       const editor = page.getByRole("dialog")
       await editor.waitFor()
+      // The dialog hides the opener from the accessibility tree while open.
+      // Keep its handle to verify the live relationship in the DOM.
+      const targetId = await editor.getAttribute("id")
+      assert.ok(targetId)
+      assert.equal(await handle.getAttribute("aria-expanded"),"true")
+      assert.equal(await handle.getAttribute("aria-controls"),targetId)
       for (const name of ["Teaching assignment","Day","Start","End","Room"]) await verifyLabel(editor,name)
       await scanScreen(page,"period-fields")
       await page.keyboard.press("Escape")
       await editor.waitFor({state:"hidden"})
-      console.log("PASS timetable labels",width,"term and five period fields")
+      await page.waitForFunction(el=>document.activeElement===el,handle,{timeout:3000})
+      assert.equal(await trigger.getAttribute("aria-expanded"),"false")
+      assert.equal(await trigger.getAttribute("aria-controls"),null)
+      assert.equal(await page.evaluate(id=>!!document.getElementById(id),targetId),false)
+      console.log("PASS timetable labels",width,"term and five period fields, live dialog link and focus return")
     }
     const book = button("Book room")
     await keyboardOpen(book)
