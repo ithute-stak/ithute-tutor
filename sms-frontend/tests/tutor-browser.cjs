@@ -817,7 +817,8 @@ async function occupancy(browser, width) {
       return Response.json({detail: "Register temporarily unavailable."}, {status: 503})
     }
     if (departed) await pendingRead
-    return {
+    assert.equal(request.headers()["x-tutor-expected-actor"],id(99))
+    return Response.json({
       today, occupancy, rooms, currency: "LSL", finance: false, manage: false, operate: true, can_bill: false,
       policy: {enabled: true, revision: 3, billing: "estimate", rent: "0.00", allow_wardens: true},
       summary: {capacity: 4, occupied: departed ? 0 : 1, available: departed ? 3 : 2, held: 1, reserved: 1, conflicts: 0},
@@ -827,7 +828,7 @@ async function occupancy(browser, width) {
         hostel: "West", room: rooms[i].room, bed: "A", status: i ? "reserved" : departed ? "departed" : "in_house", checked_out: !i && departed ? today : null,
         arrival: today, departure: "2027-01-22", estimate: "0.00", currency: "LSL"
       }))
-    }
+    },{headers:{"X-Tutor-User-Id":id(99)}})
   }, async page => {
     await page.goto(origin + "/dashboard/operations")
     const sections = page.getByRole("group", {name:"School operations", exact:true})
@@ -859,6 +860,7 @@ async function occupancy(browser, width) {
     assert.equal(await report.locator("article").count(), 1)
     let exportChecks = 0
     await page.route(origin + "/api/operations/boarding/access", route => {
+      assert.equal(route.request().headers()["x-tutor-expected-actor"],id(99))
       exportChecks++
       return route.fulfill({headers: {"X-Tutor-User-Id": id(99)}, json: {
         school_id: north.id, enabled: true, can_bill: false, assigned_rooms: rooms.map(r => r.id).sort()
@@ -1287,7 +1289,8 @@ async function wardenAccess(browser, width) {
     if (url.pathname !== base) return
     assert.equal(req.headers()["x-school-id"], north.id)
     assert.equal(req.method(), "GET")
-    return {
+    assert.equal(req.headers()["x-tutor-expected-actor"],id(99))
+    return Response.json({
       today: "2027-01-15", currency: "LSL", manage: false, operate: true, finance: false,
       can_bill: false, policy: {enabled: true, billing: "estimate", allow_wardens: true},
       rooms: assigned ? [room] : [], occupancy: assigned ? [{...room, beds: 1, held: 0,
@@ -1297,11 +1300,12 @@ async function wardenAccess(browser, width) {
       stays: assigned ? [{id: id(51), room_id: room.id, name: "Warden fixture", term: "First",
         room: "Suite", hostel: "West", bed: "A", status: "in_house", checked_in: "2027-01-10",
         departure: "2027-01-18", currency: "LSL", estimate: "0.00"}] : []
-    }
+    },{headers:{"X-Tutor-User-Id":id(99)}})
   }, async page => {
     if (width === 1280) await page.clock.install()
     const url = origin + base + "/access"
     await page.route(url, route => {
+      assert.equal(route.request().headers()["x-tutor-expected-actor"],id(99))
       reads++
       if (width === 390 && reads === 1) return route.abort("internetdisconnected")
       return route.fulfill({headers: {"X-Tutor-User-Id": id(99), "Cache-Control": "private, no-store"},
@@ -1314,8 +1318,26 @@ async function wardenAccess(browser, width) {
       window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}))
     })
     await page.goto(origin + "/dashboard/operations")
-    await open.click()
+    // Withhold the response identity once, then send a different identity.
+    // Neither response may populate the register or enable exports.
+    const reload = page.locator('button[aria-describedby="boarding-load"]').filter({hasText:"Reload"})
+    for(const headers of [{},{"X-Tutor-User-Id":id(88)}]) {
+      await page.route(origin+base,route=>route.fulfill({headers,json:{
+        policy:{enabled:false,billing:"estimate"},manage:true,operate:true,can_bill:false
+      }}),{times:1})
+      const refreshed=page.waitForResponse(origin+base)
+      if(!Object.keys(headers).length) await open.click()
+      else await reload.press("Enter")
+      await refreshed
+      await reload.waitFor()
+      await page.waitForFunction(el=>!el.disabled,await reload.elementHandle(),{timeout:3000})
+      await page.getByText(/Could not verify the boarding account/).waitFor()
+      assert.equal(await page.getByText("Boarding settings",{exact:true}).count(),0)
+      assert.equal(await page.getByRole("button",{name:/Export bed list/}).count(),0)
+    }
+    await reload.press("Enter")
     await record.waitFor()
+    console.log("PASS boarding identity missing and mismatched, verified retry",width)
     const old = await record.elementHandle()
     await record.focus()
     const cover = page.getByRole("dialog", {name: "School session"})

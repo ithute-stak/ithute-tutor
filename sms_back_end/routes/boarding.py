@@ -18,13 +18,14 @@ from database.multi_tenant_school_management.models import (
 from database.multi_tenant_school_management.models.academic_core import AcademicTerm, AcademicYear
 from routes.finance_management.batches import log as fee_action
 from routes.finance_management.planning import Fields, Label, Money
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 from routes.workspace_access import lock_admins, record
 from utils.school_context import SchoolContext, require_school_roles
 from utils.school_date import school_today
 
 router = APIRouter(prefix="/operations/boarding", tags=["Accommodation"])
 admin = require_school_roles("school_admin")
-staff = require_school_roles("school_admin", "hostel_master", "hostel_matron", "bursar")
+staff = verified_roles("school_admin", "hostel_master", "hostel_matron", "bursar")
 operators = require_school_roles("school_admin", "hostel_master", "hostel_matron")
 
 
@@ -101,6 +102,9 @@ def access(db, ctx, cmd=None):
         if cmd.expected_actor is not None:
             check(cmd.expected_actor == ctx.user_id, "Account changed. Reload boarding.", 403)
         lock_admins(db,sid)
+        check_membership_after_lock(db,ctx)
+    else:
+        lock_school_read(db,ctx)
     rules = policy(db,sid)
     if not ctx.is_platform_admin and ctx.role!="school_admin":
         allowed = rules.allow_bursar if ctx.role=="bursar" else rules.allow_wardens

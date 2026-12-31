@@ -891,6 +891,87 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
     return len(paths)+1
 
 
+def check_queued_boarding(manager, admin, school):
+    """Revoke admin privileges on the restored copy while each request waits."""
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy import text
+    from browser_rooms import admin_scope
+    from database.session import SessionLocal
+    from database.multi_tenant_school_management.models import SchoolMembership
+    from routes.workspace_access import AccessAction, change_access, lock_admins
+    from utils.school_context import SchoolContext
+
+    root = "/api/operations/boarding"
+    paths = (root, root+"/access", "/api/rooms?day=2027-01-18")
+    headers = {"X-School-ID":str(school), "X-Tutor-Expected-Actor":str(admin)}
+    with SessionLocal() as db:
+        reviewer, sid = admin_scope(db, "north-reviewer")
+        assert sid == school and reviewer != admin
+        def membership(user):
+            return db.query(SchoolMembership).filter_by(
+                school_id=sid, user_id=user, role="school_admin", is_active=True).one().id
+        ctx = SchoolContext(school_id=sid, user_id=reviewer, role="school_admin", membership_id=membership(reviewer))
+        target = membership(admin)
+        previous = set(db.scalars(text("SELECT id FROM tutor_access_log WHERE school_id=:sid"), {"sid":sid}))
+
+    def snapshot():
+        views = []
+        for path in paths:
+            result = manager.get(path, headers=headers)
+            assert result.status_code == 200 and result.headers["x-tutor-user-id"] == str(admin)
+            assert result.headers["cache-control"] == "private, no-store"
+            views.append(result.json())
+        return views
+
+    before = snapshot()
+    board, scope, calendar = before
+    assert board["manage"] and scope["enabled"] and board["policy"]["billing"] == "estimate"
+    assert len(board["stays"]) == 2 and len(calendar["bookings"]) == 3
+    for path in paths:
+        wrong = manager.get(path, headers={**headers, "X-Tutor-Expected-Actor":str(reviewer)})
+        assert wrong.status_code == 403 and "x-tutor-user-id" not in wrong.headers
+
+    def change(db, current, new):
+        action = AccessAction(expected_role=current, expected_active=True, role=new,
+                              active=True, reason="Synthetic boarding reviewer change")
+        assert change_access(target, action, db, ctx)["role"] == new
+
+    room = dict(school_id=str(sid), expected_actor=str(admin), hostel="North", room="Stale room", beds=["A"])
+    policy = dict(board["policy"], expected_actor=str(admin), due_days=7)
+    attempts = [(path, None) for path in paths] + [(root+"/rooms", room), (root+"/policy", policy)]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for path, payload in attempts:
+            with SessionLocal() as db:
+                assert admin_scope(db, "north-reviewer") == (reviewer, sid)
+                db.execute(text("SET LOCAL statement_timeout='4s'"))
+                lock_admins(db, sid)
+                if payload is None:
+                    waiting = pool.submit(manager.get, path, headers=headers)
+                else:
+                    waiting = pool.submit(manager.put, path, headers=headers, json=payload)
+                wait_for_school_lock(db, waiting)
+                change(db, "school_admin", "registrar")
+            denied = waiting.result(timeout=6)
+            assert denied.status_code == 403 and "x-tutor-user-id" not in denied.headers
+            assert denied.json() == {"detail":"School permissions changed. Reload the workspace."}
+            assert manager.get(root, headers=headers).status_code == 403
+            with SessionLocal() as db:
+                assert admin_scope(db, "north-reviewer") == (reviewer, sid)
+                change(db, "registrar", "school_admin")
+
+    assert snapshot() == before
+    with SessionLocal() as db:
+        admin_scope(db, "north-reviewer")
+        rows = db.execute(text("""SELECT id,action,actor_id,subject_id,details->>'expected_role',details->>'role'
+            FROM tutor_access_log WHERE school_id=:sid"""), {"sid":sid}).all()
+        assert previous <= {row.id for row in rows}
+        assert Counter(tuple(row)[1:] for row in rows if row.id not in previous) == {
+            ("staff.access",reviewer,admin,"school_admin","registrar"):len(attempts),
+            ("staff.access",reviewer,admin,"registrar","school_admin"):len(attempts)}
+    print("PASS queued calendar, boarding access, register, room and policy denied, original views and audit preserved")
+
+
 def check_shared_session(client, trust):
     """An administrator revokes one membership during an active two-school session."""
     from secrets import token_urlsafe
@@ -981,6 +1062,7 @@ def check_shared_session(client, trust):
                       verify=trust, timeout=8) as manager:
         check_school(manager)
         rounds = check_reviewer_change(client, manager, uid, membership_id, admin, north)
+        check_queued_boarding(manager, admin, north)
         changed = manager.patch(f"/api/workspace/access/{membership_id}", json={
             "role": "principal", "active": False, "expected_role": "principal",
             "expected_active": True, "reason": "Synthetic one-school revocation"})

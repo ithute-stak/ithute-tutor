@@ -21,7 +21,7 @@ async function request(page, path, status, school, body, method = "GET", reviewe
   return result.data
 }
 
-async function attendance(browser, page, name, width, sid, other) {
+async function attendance(browser, page, name, width, sid, other, expectOutage) {
   const date = "2025-02-03"
   const register = "workspace/register"
   const options = await request(page, register, 200, sid)
@@ -204,9 +204,13 @@ async function attendance(browser, page, name, width, sid, other) {
     const reviewUrl = origin + "/api/learner-leave/review"
     // Lose both the successful write reply and the first status read. The
     // recovery button may only recheck access and fetch the queue.
-    if (drop) await page.route(reviewUrl, route=>route.fulfill({
-      status:503, json:{detail:"Synthetic interruption"}
-    }),{times:1})
+    if (drop) await page.route(reviewUrl, route => {
+      const req = route.request()
+      assert.equal(req.method(), "GET")
+      assert.equal(req.headers()["x-tutor-expected-actor"], actor)
+      expectOutage(req)
+      return route.fulfill({status:503, json:{detail:"Synthetic interruption"}})
+    }, {times:1})
     page.on("request", track)
     page.once("dialog", prompt => prompt.accept())
     let [response] = await Promise.all([
@@ -2251,7 +2255,7 @@ async function exercise(browser, name, width, other) {
     if (path.startsWith("/api/admissions/applicant/") && path.endsWith("/options") && !response.ok()) {
       errors.push("Applicant options returned " + response.status())
     }
-    // Only the exact GET intercepted below may return the injected 503.
+    // Allow a 503 only for the exact GET intercepted by each outage scenario.
     if (response.request() === injectedRead && response.status() === 503) {
       observedOutages++
       return
@@ -2482,7 +2486,12 @@ async function exercise(browser, name, width, other) {
       console.log("PASS visible booking permission change", "registrar recovered, no draft sent, same bookings")
     }
     const linked = await linkedBookings(page, seed, other?.linked)
-    const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope)
+    const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope, req => {
+      assert.equal(injectedRead, undefined)
+      injectedRead = req
+    })
+    assert.equal(observedOutages, 2) // Calendar and leave status, one each.
+    injectedRead = undefined
     const application = await admissions(page, name, width, sid, other?.application)
     const stay = await boarding(page, name, width, sid, other?.stay)
     if (name === "north") {

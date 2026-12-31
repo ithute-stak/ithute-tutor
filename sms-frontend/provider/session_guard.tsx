@@ -215,7 +215,10 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
         // A warden can lose a room while retaining the same school role.
         // Check only when there is a private register to uncover.
         if (boardingAccess.current) {
-          const access = await fetch("/api/operations/boarding/access", options)
+          if(!userId)return resetWorkspace()
+          const access = await fetch("/api/operations/boarding/access", {
+            ...options, headers: {"X-Tutor-Expected-Actor":userId}
+          })
           if (active !== attempt || document.hidden) return
           if ([401, 403, 404, 409].includes(access.status)) return resetWorkspace()
           if (!access.ok) throw new Error()

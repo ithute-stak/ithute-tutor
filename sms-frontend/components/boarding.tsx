@@ -70,13 +70,16 @@ export function Boarding({school}:{school:string}){
   useEffect(()=>{
     const controller=new AbortController()
     const reference=receipt.current
-    api.get<Data>(path,{headers:{...config(school).headers,"Cache-Control":"no-cache"},signal:controller.signal,
+    if(!actor){set(undefined);return}
+    api.get<Data>(path,{headers:{...config(school).headers,"Cache-Control":"no-cache","X-Tutor-Expected-Actor":actor},
+      signal:controller.signal,skipAuthRefresh:true,
       params:reference?{reservation_ref:reference}:undefined}).then(r=>{
       if(controller.signal.aborted)return
       const owner=r.headers["x-tutor-user-id"]
-      if(owner&&owner!==actor){
+      if(owner!==actor){
         set(undefined)
-        window.location.reload()
+        fail("Could not verify the boarding account. Reload the workspace.")
+        start(false)
         return
       }
       receipt.current=undefined

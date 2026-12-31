@@ -14,7 +14,7 @@ from database.multi_tenant_school_management.models.academic_core import (
 )
 from routes.workspace_access import lock_admins, record
 from utils.school_context import SchoolContext
-from routes.service.school_actions import check_membership_after_lock, verified_roles
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 from utils.school_policy import rules_for
 from utils.school_date import school_today
 
@@ -87,6 +87,7 @@ def holiday(db,sid,day):
 @router.get("")
 def calendar(day: date | None = None, db: Session=Depends(get_db), context: SchoolContext=Depends(manage),
              response: Response = None):
+    lock_school_read(db, context)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-Id"] = str(context.user_id)
