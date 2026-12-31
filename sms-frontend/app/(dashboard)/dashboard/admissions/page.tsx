@@ -4,7 +4,7 @@ import {ApplicantSettings,Interview,type Meeting} from "@/components/applicant-m
 import {RegisterEditor} from "@/components/register-editor"
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
-import {useEffect,useRef,useState} from "react"
+import {useEffect,useId,useRef,useState} from "react"
 import {GraduationCap,Inbox,Plus,Search} from "lucide-react"
 import Link from "next/link"
 import {Button} from "@/components/ui/button"
@@ -452,8 +452,13 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
       return ""
     }
   }
+  const decisionHint=useId()
   const reviewing=["submitted","under_review","waitlisted"].includes(app.status)
   const ready=!app.intake || (docs.length>0&&docs.every(d=>d.status==="verified"))
+  const needsReview=flagged.length>0&&!eligibilityReviewed
+  const guidance=!ready?"Verify all supporting documents first.":needsReview?
+    "Check the flagged answers and confirm eligibility first.":
+    "Acceptance and placement are separate steps."
   if(unconfirmed)return <fieldset ref={panelRef} disabled={busy} className={panel}>
     <p id="decision-unconfirmed" role="alert">{unconfirmed} unconfirmed. Reload the current application before continuing.</p>
     <Button ref={retryStatus} type="button" aria-describedby="decision-unconfirmed" onClick={()=>run(()=>readApplication(unconfirmed))}>Reload application</Button>
@@ -483,10 +488,11 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
           <input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
           I verified the learner’s identity, the guardian’s authority and their email. Allow this guardian to accept or decline online and enrol automatically on acceptance.
         </label>}
-        <div className="flex flex-wrap gap-2">
+        {reviewing&&<p id={decisionHint} className="text-sm text-muted-foreground">{guidance}</p>}
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Application decision">
           {app.status!=="enrolled"&&app.status!=="under_review"&&<Button variant="outline" onClick={()=>run(()=>decide("under_review"))}>Review</Button>}
           {reviewing&&<>
-            <Button disabled={!ready || (flagged.length > 0 && !eligibilityReviewed)} onClick={()=>run(()=>decide("accepted"))}>Approve</Button>
+            <Button aria-describedby={decisionHint} disabled={!ready||needsReview} onClick={()=>run(()=>decide("accepted"))}>Approve</Button>
             {app.status!=="waitlisted"&&<Button variant="outline" onClick={()=>run(()=>decide("waitlisted"))}>Waitlist</Button>}
             <Button disabled={!reason.trim()} variant="outline" onClick={()=>run(()=>decide("rejected"))}>Reject application</Button>
           </>}

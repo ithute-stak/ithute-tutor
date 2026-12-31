@@ -147,17 +147,6 @@ function speechProbe() {
   }
 }
 
-// Orca tracks real desktop key events as well as accessibility tree changes.
-// Keep the key path on the focused loopback fixture in the private X display.
-async function tabToApproval(page) {
-  if (!readerMode) return page.keyboard.press("Tab")
-  assert.ok(process.env.ORCA_TRACE && process.env.GITHUB_ACTIONS==="true")
-  assert.equal(new URL(page.url()).origin,origin)
-  assert.ok(await page.evaluate(()=>document.hasFocus()&&!document.hidden))
-  require("node:child_process").execFileSync("xdotool",
-    ["key","--clearmodifiers","Tab"],{timeout:2000,stdio:"ignore"})
-}
-
 async function keyboardOpen(control) {
   await control.focus()
   assert.ok(await control.evaluate(node => document.activeElement === node))
@@ -887,11 +876,18 @@ async function review(browser, width) {
     const flag = dialog.getByRole("checkbox", {name: /I reviewed the flagged answers/})
     await dialog.getByText("Flagged for review").waitFor()
     await scanScreen(page, "admissions")
+    const approval = dialog.getByRole("group",{name:"Application decision",exact:true})
+      .getByRole("button",{name:"Approve",exact:true})
+    async function checkHint(message) {
+      const hint = await approval.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby"))?.innerText)
+      assert.equal(hint,message)
+    }
     await flag.focus()
     if (readerMode) await page.waitForTimeout(750)
     await page.keyboard.press("Space")
     assert.ok(await flag.isChecked())
-    assert.ok(await button("Approve").isDisabled())
+    assert.ok(await approval.isDisabled())
+    await checkHint("Verify all supporting documents first.")
     await button("Documents").click()
     await dialog.getByLabel("Upload replacement").setInputFiles({
       name: "replacement.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 synthetic")
@@ -905,7 +901,8 @@ async function review(browser, width) {
     await button("Verify").last().click()
     await dialog.getByText("Transfer letter · verified", {exact: true}).waitFor()
     await keyboardOpen(button("Decision"))
-    assert.ok(await button("Approve").isDisabled())
+    assert.ok(await approval.isDisabled())
+    await checkHint("Check the flagged answers and confirm eligibility first.")
     // Tab across the task controls instead of jumping over the replaced
     // document panel. The checkbox must be reachable before any save.
     for (let step=0;step<6 && !await flag.evaluate(el=>el===document.activeElement);step++) {
@@ -917,15 +914,17 @@ async function review(browser, width) {
     const checkedSpeech = speechProbe()
     await page.keyboard.press("Space")
     assert.ok(await flag.isChecked())
-    const approval = button("Approve")
     assert.ok(await approval.isEnabled())
+    await checkHint("Acceptance and placement are separate steps.")
     // A checked DOM node does not establish that Orca has processed the
     // change. Do not advance until the reader confirms the new state.
     await checkedSpeech("eligibility checked","checked")
     if (readerMode) await page.waitForTimeout(500)
     assert.ok(await flag.evaluate(el=>el===document.activeElement))
     const readySpeech = speechProbe()
-    await tabToApproval(page)
+    // Keep the same keyboard source from the checkbox through Enter.
+    // The help text deliberately contains neither required speech phrase.
+    await page.keyboard.press("Tab")
     await page.waitForFunction(el=>el===document.activeElement,await approval.elementHandle(),{timeout:3000})
     // Observe the reader on the replacement panel before activating it.
     // A focus announcement must never satisfy the decision result check.
