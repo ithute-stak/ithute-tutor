@@ -15,7 +15,7 @@ from database.multi_tenant_school_management.models import (
 )
 from database.multi_tenant_school_management.models.academic_core import AcademicTerm, AcademicYear
 from routes.workspace_access import lock_admins, record
-from routes.service.school_actions import check_membership_after_lock, verified_roles
+from routes.service.school_actions import check_membership_after_lock, lock_family_read, verified_roles
 from utils.school_context import SchoolContext, require_school_roles
 from utils.school_date import school_today
 from utils.school_policy import rules_for
@@ -237,6 +237,9 @@ def review(db: Session=Depends(get_db), context: SchoolContext=Depends(verified_
 @router.get("/mine")
 def mine(student: UUID, db: Session=Depends(get_db), context: SchoolContext=Depends(family),
          response: Response = None):
+    # Wait for a pending guardian unlink or access change before reading
+    # the policy and private leave history for the displayed learner.
+    lock_family_read(db,context)
     access(db,context,student)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"

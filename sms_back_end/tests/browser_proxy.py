@@ -611,7 +611,8 @@ def check_queued_unlink(browser, headers, school, uid, sibling, retained):
     access = "/api/portal/family/access"
     portal = "/api/portal/me"
     with ThreadPoolExecutor(max_workers=1) as pool:
-        for count, path in enumerate((statement, access, portal), 1):
+        leave = f"/api/learner-leave/mine?student={sibling}"
+        for count, path in enumerate((statement, access, portal, leave), 1):
             with SessionLocal() as db:
                 assert admin_scope(db, "north")[1] == school
                 link = uuid4()
@@ -620,6 +621,8 @@ def check_queued_unlink(browser, headers, school, uid, sibling, retained):
             allowed = browser.get(statement, headers=headers)
             assert allowed.status_code == 200 and allowed.content.startswith(b"%PDF-")
             assert set(browser.get(access, headers=headers).json()["active"]) == {str(sibling), str(retained)}
+            if path == leave:
+                assert browser.get(leave, headers=headers).status_code == 200
             with SessionLocal() as db:
                 reviewer, sid = admin_scope(db, "north-reviewer")
                 assert sid == school
@@ -632,8 +635,13 @@ def check_queued_unlink(browser, headers, school, uid, sibling, retained):
                 wait_for_school_lock(db, pending)
                 assert unlink(link, db, ctx) == {"removed":True}
             result = pending.result(timeout=6)
-            if path == statement:
+            if path in (statement, leave):
                 assert result.status_code == 403 and b"%PDF-" not in result.content
+                if path == leave:
+                    assert "requests" not in result.json() and str(sibling) not in result.text
+                    assert browser.get(leave, headers=headers).status_code == 403
+                    kept_leave = browser.get(f"/api/learner-leave/mine?student={retained}", headers=headers)
+                    assert kept_leave.status_code == 200 and kept_leave.json()["requests"] == []
                 assert "x-tutor-user-id" not in result.headers
             else:
                 assert result.status_code == 200 and str(sibling) not in result.text
@@ -653,7 +661,7 @@ def check_queued_unlink(browser, headers, school, uid, sibling, retained):
                     WHERE school_id=:school AND subject_id=:uid AND action='family.remove'"""),
                     dict(school=school, uid=uid)).all()
                 assert len(events) == count and set(events) == {(reviewer, str(sibling))}
-    print("PASS queued statement, family access and portal through TLS, sibling preserved, three reviewer audits")
+    print("PASS queued statement, family access, portal and leave history through TLS, sibling preserved, four reviewer audits")
 
 
 def check_other_guardian(client, trust, scope, school, child, former, term, stamp, south, learner):
