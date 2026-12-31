@@ -80,7 +80,11 @@ function speechProbe() {
   const path = process.env.ORCA_TRACE
   const start = fs.statSync(path).size
   return async (scenario, ...phrases) => {
-    const deadline = performance.now() + 4000
+    // Replacing and verifying the file emits a burst of desktop events.
+    // Orca can still be announcing the checkbox after Chrome has moved on.
+    // Keep the action boundary and required phrases, allow its queue to drain.
+    const deadline = performance.now() +
+      (["approval control","admission decision"].includes(scenario) ? 10000 : 4000)
     const remaining = new Set(phrases)
     const file = fs.openSync(path, "r")
     let offset = start, partial = "", events = 0
@@ -891,7 +895,7 @@ async function review(browser, width) {
     assert.ok(await flag.isChecked())
     const approval = button("Approve")
     assert.ok(await approval.isEnabled())
-    if (readerMode) await page.waitForTimeout(1000)
+    if (readerMode) await page.waitForTimeout(2400)
     assert.ok(await flag.evaluate(el=>el===document.activeElement))
     const readySpeech = speechProbe()
     await approvalKey(page,"Tab")
