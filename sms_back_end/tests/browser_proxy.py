@@ -809,7 +809,7 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
 
     original = read(manager, root+"rules", owner)
     enabled = manager.put(root+"rules", headers=owner, json={
-        **original, "learners":True, "categories":["Trip"], "attendance_detail":True})
+        **original, "learners":True, "categories":["Trip"], "attendance_detail":True, "lessons":True})
     assert enabled.status_code == 200
     with SessionLocal() as db:
         assert admin_scope(db, "north") == (admin, sid)
@@ -829,11 +829,14 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
     action = {"school_id":str(sid), "id":str(pending["id"])}
     query = f"?room={room}&month={day}"
     paths = [root+"review", root+"rules", root+"report"+query, root+"sheet"+query,
-             register, f"{register}/{room}?day={day}"]
+             register, f"{register}/{room}?day={day}", f"/api/lesson-register?room={room}&day=2025-02-11"]
     baseline = [read(client, path, reviewer) for path in paths]
     [item] = [r for r in baseline[0] if r["id"] == action["id"]]
     assert item["status"] == "pending" and item["reason"] == "Private reviewer check"
     assert baseline[3]["detail"] and len(baseline[2]) == len(baseline[5]) == 3
+    [lesson] = baseline[6]
+    assert any(row["status"] == "late" for row in lesson["rows"])
+
     def audit():
         with SessionLocal() as db:
             admin_scope(db, "north")
@@ -884,7 +887,7 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
                        ("learner_leave.request",child)]
     reset = manager.put(root+"rules", headers=owner, json={**original, "revision":enabled.json()["revision"]})
     assert reset.status_code == 200 and reset.json() == {**original, "revision":original["revision"]+2}
-    print("PASS reviewer TLS role changes, six blocked reads and one approval denied, manager recovery and marks restored")
+    print("PASS reviewer TLS role changes, seven blocked reads and one approval denied, manager recovery and marks restored")
     return len(paths)+1
 
 

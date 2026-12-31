@@ -197,13 +197,21 @@ export function LeaveBoard({school,student,changed}:{school:string,student?:stri
   const retry=useRef<HTMLButtonElement>(null)
   const description=useId()
   useEffect(()=>{
-    if(!student||data||!error||!notice)return
+    if(data||!error||(!student&&!notice))return
     const frame=requestAnimationFrame(()=>{if(!document.hidden)retry.current?.focus()})
     return ()=>cancelAnimationFrame(frame)
   },[student,data,error,notice])
-  if(student&&!data&&error)return <div className="space-y-3">
+  const {verifySchoolSession}=useSchoolWorkspace()
+  async function checkAgain(){
+    const button=retry.current
+    if(!button||!(await verifySchoolSession(button))||!button.isConnected||document.hidden)return
+    reload()
+  }
+  if((student||notice)&&!data&&error)return <div className="space-y-3">
     <p role="alert" id={description}>{notice} {error}</p>
-    <Button ref={retry} aria-describedby={description} onClick={reload}>Check my requests</Button>
+    <Button ref={retry} aria-describedby={description} onClick={checkAgain}>
+      {student?"Check my requests":"Check leave decisions"}
+    </Button>
   </div>
   if(!data)return <Load error={error} reload={reload}/>
   const mine=Array.isArray(data)?null:data

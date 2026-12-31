@@ -201,12 +201,35 @@ async function attendance(browser, page, name, width, sid, other) {
         seen.push([req.method(), req.headers()["x-tutor-expected-actor"]])
       }
     }
+    const reviewUrl = origin + "/api/learner-leave/review"
+    // Lose both the successful write reply and the first status read. The
+    // recovery button may only recheck access and fetch the queue.
+    if (drop) await page.route(reviewUrl, route=>route.fulfill({
+      status:503, json:{detail:"Synthetic interruption"}
+    }),{times:1})
     page.on("request", track)
     page.once("dialog", prompt => prompt.accept())
-    const [response] = await Promise.all([
-      page.waitForResponse(r => r.url() === origin + "/api/learner-leave/review"),
+    let [response] = await Promise.all([
+      page.waitForResponse(reviewUrl),
       row.getByRole("button", {name: action, exact: true}).click()
     ])
+    if (drop) {
+      assert.equal(response.status(),503)
+      const retry = button("Check leave decisions")
+      await retry.waitFor()
+      await page.waitForFunction(el=>document.activeElement===el,await retry.elementHandle(),{timeout:3500})
+      const warning = dialog.getByRole("alert").filter({hasText:/Decision unconfirmed/})
+      assert.equal(await retry.getAttribute("aria-describedby"),await warning.getAttribute("id"))
+      assert.equal(await row.count(),0)
+      assert.equal(await button(action).count(),0)
+      const [fresh,verified] = await Promise.all([
+        page.waitForResponse(reviewUrl),
+        page.waitForResponse(origin+"/api/schools/workspace"),
+        page.keyboard.press("Enter")
+      ])
+      assert.equal(verified.headers()["x-tutor-user-id"],actor)
+      response = fresh
+    }
     assert.equal(response.status(), 200)
     assert.equal(response.headers()["x-tutor-user-id"], actor)
     if (drop) assert.deepEqual(accepted, [200, body.id])
@@ -215,7 +238,8 @@ async function attendance(browser, page, name, width, sid, other) {
     await feedback.waitFor()
     await page.waitForFunction(el => document.activeElement === el, await feedback.elementHandle(), {timeout:3500})
     page.off("request", track)
-    assert.deepEqual(seen, [["POST",actor],["GET",actor]])
+    assert.deepEqual(seen, drop ? [["POST",actor],["GET",actor],["GET",actor]] : [["POST",actor],["GET",actor]])
+    if(drop) console.log("PASS lost leave decision and status reply",name,action,"focused keyboard recovery, verified actor, no replay")
     await request(page, path, 409, sid, body, "POST", actor)
     console.log("PASS leave decision", name, action, drop ? "lost reply" : "acknowledged", "actor, focus, single write, stale retry denied")
     await close()

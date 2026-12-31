@@ -12,7 +12,7 @@ from database.session import get_db
 from database.multi_tenant_school_management.models import Person, Student, Teacher, Subject, StudentEnrollment
 from database.multi_tenant_school_management.models.academic_core import TeachingAssignment
 from routes import learner_leave as leave, register, rooms
-from routes.service.school_actions import check_membership_after_lock
+from routes.service.school_actions import check_membership_after_lock, lock_school_read
 from routes.workspace_access import record
 from utils.registration import excluded_placements
 from utils.school_context import SchoolContext
@@ -86,6 +86,7 @@ def sheet(db,ctx,room,day,item):
 @router.get("")
 def read(room: UUID, day: date, assignment: UUID | None=None, db: Session=Depends(get_db),
          context: SchoolContext=Depends(register.readers), response: Response = None):
+    lock_school_read(db, context)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-Id"] = str(context.user_id)
