@@ -812,6 +812,50 @@ async function admissionsSwitch(browser,width) {
   })
 }
 
+// Compare the document representation with Chromium's exposed accessibility
+// nodes. Never print the tree, including in failed assertions.
+async function checkRecoveryTree(page, stage) {
+  const session = stage !== "calendar"
+  const action = session ? "Try again" : "Check calendar"
+  const reason = session ? "Could not verify your school session" : "Could not confirm the change"
+  const privateReview = /Private review draft|Synthetic Learner|Review note|Approve/i
+  const waiting = stage === "checking"
+  const tree = await page.locator("body").ariaSnapshot()
+  if (session) {
+    assert.ok(tree.includes("School session"), "Session dialog missing from the document")
+    assert.ok(!privateReview.test(tree), "Covered review exposed in document")
+  } else {
+    assert.ok(!tree.includes("Confirm cancellation"), "Stale cancellation control in document")
+  }
+  if (!waiting) assert.ok(tree.includes(action) && tree.includes(reason), "Missing retry or explanation")
+  if (page.context().browser().browserType().name() !== "chromium") return
+
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    const {nodes} = await cdp.send("Accessibility.getFullAXTree")
+    const shown = nodes.filter(node => !node.ignored)
+    const named = (role, name) => shown.filter(node =>
+      node.role?.value === role && node.name?.value === name)
+    if (session) {
+      assert.equal(named("dialog", "School session").length, 1)
+      assert.ok(!shown.some(node => [node.name, node.value, node.description]
+        .some(item => privateReview.test(item?.value ?? ""))), "Covered review exposed in Chromium")
+    } else {
+      assert.equal(named("button", "Confirm cancellation").length, 0)
+    }
+    const buttons = named("button", action)
+    assert.equal(buttons.length, waiting ? 0 : 1)
+    if (!waiting) {
+      assert.ok(buttons[0].description?.value?.includes(reason), "Accessible description missing")
+      assert.ok(buttons[0].properties?.some(p => p.name === "focused" && p.value.value === true),
+        "Recovery action missing exposed focus")
+    }
+    console.log("PASS Chromium accessibility tree", stage, page.viewportSize().width)
+  } finally {
+    await cdp.detach()
+  }
+}
+
 // Hold a decoded response beyond the session deadline. Simulate both a
 // running timer and a suspended tab whose wall clock advanced first.
 async function delayedReview(page, change, approve, note, writes) {
@@ -834,6 +878,7 @@ async function delayedReview(page, change, approve, note, writes) {
   await page.waitForFunction(() => !!window.finishDelayedReview, null, {timeout:4000})
   const guard = page.getByRole("dialog", {name:"School session"})
   const retry = guard.getByRole("button", {name:"Try again"})
+  await checkRecoveryTree(page, "checking")
   const finish = () => page.evaluate(() => window.finishDelayedReview())
   if (running) {
     await page.clock.fastForward(10001)
@@ -847,6 +892,11 @@ async function delayedReview(page, change, approve, note, writes) {
   assert.ok(await retry.evaluate(el => el === document.activeElement))
   assert.equal(await page.getByLabel(/Review note/).isVisible(), false)
   assert.deepEqual(writes, [])
+  for (const key of ["Shift+Tab", "Tab", "Escape"]) {
+    await page.keyboard.press(key)
+    assert.ok(await retry.evaluate(el => el === document.activeElement))
+  }
+  await checkRecoveryTree(page, "retry")
   await page.keyboard.press("Enter")
   await guard.waitFor({state:"hidden"})
   if (running) await finish()
@@ -1546,6 +1596,7 @@ async function booking(browser, width) {
     assert.match(await check.evaluate(node=>document.getElementById(node.getAttribute("aria-describedby")).textContent),
       /Could not confirm the change/)
     assert.equal(await confirm.count(),0)
+    await checkRecoveryTree(page, "calendar")
     await scanScreen(page,"cancel-recovery")
     await warningSpeech("cancellation recovery","could not confirm the change","check calendar")
     const currentSpeech = speechProbe()
@@ -2070,6 +2121,7 @@ async function guardianReceipt(browser,width,recovery=false,switchAccount=false)
       expected.push("verify")
       if(width===390) {
         await focused(page.getByText("Receipt confirmed",{exact:true}))
+        await page.getByRole("status",{name:"Receipt confirmed",exact:true}).waitFor()
         await resultSpeech("guardian receipt recovered","receipt confirmed")
       }
       else {

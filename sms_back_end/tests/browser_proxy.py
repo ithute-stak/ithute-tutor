@@ -19,7 +19,7 @@ import uvicorn
 from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy.engine import make_url
 
-from browser_recovery import RUNTIME
+from browser_recovery import RUNTIME, runtime_url
 
 HOST = "127.0.0.1"
 ORIGIN = "https://127.0.0.1:3219"
@@ -122,12 +122,12 @@ def listening(server):
 
 
 @contextmanager
-def application():
+def application(runtime):
     from main import app
     from database.session import engine
     from database.config.config import settings
 
-    assert engine.url == make_url(RUNTIME)
+    assert engine.url == make_url(runtime)
     assert settings.auth_jwks_url == ISSUER + "/.well-known/jwks.json"
     assert settings.auth_refresh_url == ISSUER + "/v1/auth/refresh"
     assert settings.auth_logout_url == ISSUER + "/v1/auth/logout"
@@ -1325,10 +1325,78 @@ def check_renewal(client, issuer, settings):
     print("PASS proxy synthetic issuer outage, retry, renewal, signature validation, logout and expiry")
 
 
+def check_cold_restart(client, restart):
+    """Exercise the recovered runtime through TLS before and after an app restart."""
+    from browser_load import DAY, SCHOOLS, snapshot
+
+    # snapshot also verifies the entire actor/booking audit multiset under RLS.
+    baseline = {name: snapshot(name) for name in SCHOOLS}
+    assert len({sid for sid, _ in baseline.values()}) == len(SCHOOLS) == 2
+    saved = {}
+    for name in SCHOOLS:
+        sid, rows = baseline[name]
+        assert len(rows) == (6 if restart else 5)
+        [room] = [str(r.room) for r in rows.values() if r.purpose == name + " lesson"]
+        purpose = name + " recovery check"
+        previous = [key for key, row in rows.items() if row.purpose == purpose]
+        assert len(previous) == int(restart)
+        check_denied_workspace(client, 401)
+        login = client.post("/api/auth/school/login", json={
+            "email": name + "@example.org", "password": os.environ["BROWSER_PASSWORD"]})
+        assert login.status_code == 200
+        identity = client.get("/api/auth/me")
+        assert identity.status_code == 200
+        actor = identity.json()["id"]
+        headers = {"X-School-ID": sid, "X-Tutor-Expected-Actor": actor}
+        [other] = [item[0] for key, item in baseline.items() if key != name]
+        denied = client.get("/api/rooms", headers={**headers, "X-School-ID": other})
+        assert denied.status_code == 403 and "bookings" not in denied.json()
+        payload = dict(school_id=sid, room=room, purpose=purpose, revision=0,
+                       day=DAY, starts="11:00", ends="11:01", size=1)
+        reply = client.put("/api/rooms/booking", headers=headers, json=payload)
+        if restart:
+            assert reply.status_code == 409
+            assert reply.json()["detail"] == "Room, teacher or class already reserved."
+            [saved[name]] = previous
+        else:
+            assert reply.status_code == 200
+            saved[name] = reply.json()["id"]
+            assert saved[name] not in rows
+
+        result = client.get("/api/rooms", params={"day": DAY}, headers=headers)
+        assert result.status_code == 200 and result.headers["cache-control"] == "private, no-store"
+        assert result.headers["x-tutor-user-id"] == actor and result.headers["x-tutor-school-id"] == sid
+        visible = result.json()["bookings"]
+        expected = {key for key, row in rows.items() if str(row.day) == DAY} | {saved[name]}
+        assert len(visible) == len(expected) == 4 and {r["id"] for r in visible} == expected
+        [created] = [r for r in visible if r["id"] == saved[name]]
+        assert created["purpose"] == purpose and created["revision"] == 1
+        assert client.post("/api/auth/logout").status_code == 200
+        check_denied_workspace(client, 401)
+
+    assert len(set(saved.values())) == 2
+    for name, (sid, before) in baseline.items():
+        school, after = snapshot(name)
+        assert school == sid and set(after) == set(before) | {saved[name]}
+        assert all(after[key] == row for key, row in before.items())
+        row = after[saved[name]]
+        assert row.purpose == name + " recovery check" and (row.revision, row.size) == (1, 1)
+        assert str(row.day) == DAY and (str(row.starts), str(row.ends)) == ("11:00:00", "11:01:00")
+    stage = "restart and duplicate refusal" if restart else "first writes"
+    print("PASS independent cluster TLS", stage, "both calendars, actors, audits and logout matched")
+
+
 def main():
+    mode = sys.argv[1:]
+    if mode not in ([], ["--cold-write"], ["--cold-restart"]):
+        raise RuntimeError("Unexpected proxy test mode")
+    runtime = runtime_url(cold=True) if mode else RUNTIME
     if (not __debug__ or os.getenv("GITHUB_ACTIONS") != "true" or not os.getenv("BROWSER_PASSWORD")
-            or os.getenv("DATABASE_URL") != RUNTIME):
+            or os.getenv("DATABASE_URL") != runtime):
         raise RuntimeError("Requires the isolated browser recovery job")
+    if mode:
+        PORTS.remove(55432)
+        PORTS.add(55433)
     sys.addaudithook(loopback)
     os.environ.update(AUTH_ISSUER=ISSUER, AUTH_INTERNAL_BASE_URL=ISSUER, AUTH_AUDIENCE="fixture",
                       AUTH_JWKS_URL=ISSUER + "/.well-known/jwks.json", TUTOR_FRONTEND_URL=ORIGIN,
@@ -1344,9 +1412,12 @@ def main():
         issuer.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         issuer.public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(issuer.key.public_key()))
         issuer.public.update(kid="fixture", alg="RS256", use="sig")
-        with listening(issuer), application() as settings, listening(proxy):
+        with listening(issuer), application(runtime) as settings, listening(proxy):
             with httpx.Client(base_url=ORIGIN, headers={"Origin": ORIGIN}, trust_env=False,
                               verify=trust, timeout=8) as client:
+                if mode:
+                    check_cold_restart(client, mode == ["--cold-restart"])
+                    return
                 check_restored_family(client, trust)
                 check_renewal(client, issuer, settings)
                 check_shared_session(client, trust)

@@ -1,4 +1,5 @@
 "use client"
+import {focusStatus} from "@/lib/focus-status"
 import {Sandbox,type Offer} from "./payment-operations"
 
 import { FamilyLeave } from "@/components/learner-leave"
@@ -248,7 +249,8 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
   const feedback=useRef<HTMLParagraphElement>(null)
   useEffect(()=>{
     if(!outcome||busy)return
-    const target=received&&!confirmed?receipt.current:message?(checking?retry:feedback).current:null
+    if(received&&!confirmed&&receipt.current)return focusStatus(receipt.current,true)
+    const target=message?(checking?retry:feedback).current:null
     if(!target)return
     // Both dialogs can finish restoring focus after the first successful
     // frame. Repair a stranded body focus only until the user takes over.
@@ -338,7 +340,8 @@ function ParentReport({student,term,stamp,confirmed,period}:{period:string;stude
       <Button disabled={busy} onClick={e=>url?setUrl(""):act("open",e.currentTarget)}>{url?"Close report":"Open report"}</Button>
       {/* Keep the live region mounted while a confirmation or retry is in flight.
           A newly inserted, already populated status can miss the change event. */}
-      <span ref={receipt} role="status" aria-live="polite" aria-relevant="text" aria-atomic="true" tabIndex={received?-1:undefined}
+      <span ref={receipt} role="status" aria-live="polite" aria-relevant="additions text" aria-atomic="true"
+        aria-label={received?"Receipt confirmed":undefined} tabIndex={received?-1:undefined}
         className={received?"rounded-sm focus-visible:ring-2":"sr-only"}>{received?"Receipt confirmed":""}</span>
       {received?null:checking?<Button ref={retry} className="transition-colors" aria-disabled={busy} aria-describedby={messageId}
           onClick={e=>act("check",e.currentTarget)}>Check receipt status</Button>:

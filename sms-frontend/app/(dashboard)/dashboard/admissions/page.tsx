@@ -1,4 +1,5 @@
 "use client"
+import {focusStatus} from "@/lib/focus-status"
 
 import {ApplicantSettings,Interview,type Meeting} from "@/components/applicant-management"
 import {RegisterEditor} from "@/components/register-editor"
@@ -101,23 +102,7 @@ function Desk({school,admin,reviewer}:{school:string,admin:boolean,reviewer:stri
     if(!notice||!changed||changed!==selected)return
     const result=reviewResult.current
     if(!result)return
-    // Replacing the decision panel removes the focused control. Give
-    // assistive technology a separate event turn to process the live
-    // region before moving focus, even on high refresh rate displays.
-    const timer=window.setTimeout(()=>{
-      stop()
-      if(!result.isConnected||document.hidden||document.querySelector("dialog[open]")||
-        result.closest('[inert],[aria-hidden="true"]'))return
-      result.focus()
-    },200)
-    function stop(){
-      window.clearTimeout(timer)
-      document.removeEventListener("keydown",stop,true)
-      document.removeEventListener("pointerdown",stop,true)
-    }
-    document.addEventListener("keydown",stop,true)
-    document.addEventListener("pointerdown",stop,true)
-    return stop
+    return focusStatus(result)
   },[revision,selected,notice])
   useEffect(()=>{
     const c=new AbortController()
@@ -278,6 +263,11 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
   const [documentStatus,setDocumentStatus]=useState("")
   const reloadButton=useRef<HTMLButtonElement>(null)
   const reloadMessage=useRef<HTMLParagraphElement>(null)
+  // The renewal control can unmount before the warning is shown. Focusing
+  // from the network callback can race the still-hidden status and fieldset.
+  useEffect(()=>{
+    if(documentStatus&&!busy&&reloadMessage.current)return focusStatus(reloadMessage.current)
+  },[documentStatus,busy])
   const userReload=useRef(false)
   const staleDecision=useRef(false)
   useEffect(()=>{
@@ -451,7 +441,6 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
       setDocumentStatus(uncertain
         ?"Link renewal unconfirmed. Do not use the previous link. Check the placement before requesting a new link."
         :"The invitation changed. Check with the other administrator before renewing a pending link.")
-      requestAnimationFrame(()=>reloadMessage.current?.focus())
       return ""
     }
   }
@@ -479,7 +468,7 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
     {app.notes&&<p className="break-words">{app.notes}</p>}
     {app.status==="accepted"&&app.intake?.offer_until&&<p>Respond before {new Date(app.intake.offer_until).toLocaleString()} (your time)</p>}
     {app.status!=="withdrawn"&&app.status!=="enrolled"&&<label className="block">Review note or reason for rejection<Input value={reason} maxLength={300} onChange={e=>setReason(e.target.value)}/></label>}
-    {app.intake&&<p role="status" aria-atomic="true" tabIndex={-1} ref={reloadMessage}
+    {app.intake&&<p role="status" aria-atomic="true" tabIndex={-1} ref={reloadMessage} aria-label={documentStatus||undefined}
       className="empty:hidden rounded-lg bg-secondary p-3 focus-visible:ring-2">{documentStatus}</p>}
     <TaskViews key={app.status} label="Application review" tasks={[
       { label: "Decision", icon: "review", available: Boolean(app.status!=="enrolled"&&app.status!=="withdrawn"), content: <>
@@ -540,7 +529,6 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
         userReload.current=true
         setBusy(true)
         setDocumentStatus("Reloading documents…")
-        requestAnimationFrame(()=>reloadMessage.current?.focus())
         setDocs([]);confirm(false);setEligibilityReviewed(false);setError("");reload(i=>i+1)
       }}>Reload documents</Button>}
     </p>}

@@ -1020,6 +1020,7 @@ async function checkGuardianRenewal(page, url, reviewer, originalExpiry) {
     assert.ok(latest && latest !== originalExpiry)
     const warning = page.getByText(/Link renewal unconfirmed/)
     await warning.waitFor()
+    await page.getByRole("status", {name:/Link renewal unconfirmed/}).waitFor()
     await page.waitForFunction(el => document.activeElement === el, await warning.elementHandle(), {timeout:3500})
     assert.equal(await privateLink(page).count(), 0)
     assert.deepEqual(attempts, [[reviewer, originalExpiry]])
@@ -1030,7 +1031,9 @@ async function checkGuardianRenewal(page, url, reviewer, originalExpiry) {
     ])
     assert.equal(denied.status(), 412)
     assert.equal((await current.json()).invite_expires, latest)
-    await second.getByText(/The invitation changed/).waitFor()
+    const changed = second.getByRole("status", {name:/The invitation changed/})
+    await changed.waitFor()
+    await second.waitForFunction(el => document.activeElement === el, await changed.elementHandle(), {timeout:3500})
     assert.equal(await privateLink(second).count(), 0)
     assert.deepEqual(attempts, [[reviewer, originalExpiry], [reviewer, originalExpiry]])
 

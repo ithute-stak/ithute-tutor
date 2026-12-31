@@ -210,6 +210,16 @@ jobs:
           PG_COLD_CONTAINER: ${{ job.services.recoverydb.id }}
           PYTHONPATH: .
         run: timeout -k 5s 140s python -u tests/browser_recovery.py --cold
+      - name: Check independent recovery through TLS across two fresh application processes
+        if: ${{ !cancelled() && steps.cold.outcome == 'success' }}
+        working-directory: sms_back_end
+        timeout-minutes: 2
+        env:
+          DATABASE_URL: postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55433/tutor_browser_restore
+          PYTHONPATH: .
+        run: |
+          timeout -k 4s 35s python -u tests/browser_proxy.py --cold-write
+          timeout -k 4s 35s python -u tests/browser_proxy.py --cold-restart
       - name: Verify real middleware through isolated TLS and synthetic identity
         id: proxy
         if: ${{ !cancelled() && steps.recovery.outcome == 'success' }}
