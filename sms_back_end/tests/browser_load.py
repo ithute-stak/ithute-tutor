@@ -286,12 +286,15 @@ async def exercise_move_races(first, reviewer, learner, guardian, ids):
         workspace = space.json()
         assert workspace["role"] == "student" and workspace["school"]["id"] == str(sid)
         [key] = workspace["learner_placements"]
-        assert key.split("|")[0:4] == [child, room["enrollment"], "active", room["class_id"]]
+        assert len(key) == 64 and child not in key
         family = await guardian.get("/api/portal/family/access")
         assert family.status_code == 200 and family.json()["active"] == [child]
         assert family.json()["placements"] == [key]
         mine = await learner.get("/api/portal/me", headers=headers(child))
-        assert mine.status_code == 200 and mine.json()["placement"] == key
+        assert mine.status_code == 200
+        actual = mine.json()["enrollment"]
+        assert (actual["student_id"], actual["id"], actual["status"], actual["class_id"]) == (
+            child, room["enrollment"], "active", room["class_id"])
         assert (await learner.get("/api/portal/me", headers=headers(other))).status_code == 403
         return key
 

@@ -112,8 +112,7 @@ def _profile(db, sid, enrollment):
         SchoolClass, SchoolClass.class_id == Class.id).filter(
         SchoolClass.school_id == sid, Class.id == enrollment.class_id).first()
     year = db.query(AcademicYear.name).filter_by(school_id=sid, id=enrollment.academic_year_id).scalar()
-    return dict(placement=placement_key(enrollment),
-                admission_number=db.query(Student.admission_number).filter_by(id=enrollment.student_id).scalar(),
+    return dict(admission_number=db.query(Student.admission_number).filter_by(id=enrollment.student_id).scalar(),
                 grade=room[1] if room else None, classroom=room[0] if room else None,
                 year=year or enrollment.academic_year, start=enrollment.start_date)
 
@@ -207,6 +206,7 @@ def _academic_snapshot(db, context, student):
 
 def _family_snapshot(db, context, student):
     data = _academic_snapshot(db, context, student)
+    data["placement"] = placement_key(data["enrollment"])
     data["statement"] = _statement(db, context.school_id, student)
     return data
 
@@ -386,7 +386,7 @@ def _portal(db, context):
         return {
             "portal": "parent",
             "scheduled": [dict(name=f"{person.first_name} {person.last_name}", student_id=e.student_id,
-                               **_profile(db, context.school_id, e)) for e,person in upcoming.all()],
+                               placement=placement_key(e), **_profile(db, context.school_id, e)) for e,person in upcoming.all()],
             "children": [_family_snapshot(db, context, link.student_id) for link in links.all()],
         }
 

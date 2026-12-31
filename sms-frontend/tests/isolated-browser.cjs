@@ -207,6 +207,43 @@ async function guardianSwitch() {
       await download.elementHandle(),{timeout:3000})
     assert.deepEqual([writes,reads,downloads,failed],[1,1,1,false])
     console.log("PASS learner Chrome TLS, versioned download without marks, no guardian status or confirmation")
+
+    phase="offline learner"
+    await page.route(origin+"/api/schools/workspace",route=>route.abort("internetdisconnected"),{times:1})
+    await page.evaluate(()=>{
+      window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}))
+      window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))
+    })
+    const again=page.getByRole("dialog",{name:"School session"}).getByRole("button",{name:"Try again"})
+    await again.waitFor()
+    assert.ok(!await download.isVisible())
+    await download.evaluate(button=>{
+      function observe(){
+        if(button.isConnected&&button.getClientRects().length&&getComputedStyle(button).visibility==="visible")
+          sessionStorage.setItem("visible-old-report","yes")
+        requestAnimationFrame(observe)
+      }
+      requestAnimationFrame(observe)
+    })
+    phase="withdrawn learner"
+    const fs=require("node:fs")
+    const ack=Buffer.alloc(1)
+    assert.equal(fs.writeSync(fixture.syncFd,Buffer.from("?")),1)
+    assert.equal(fs.readSync(fixture.syncFd,ack,0,1,null),1)
+    assert.equal(ack.toString(),"!")
+    const [updated,denied]=await Promise.all([
+      page.waitForResponse(origin+"/api/schools/workspace"),
+      page.waitForResponse(origin+"/api/portal/me"),
+      again.press("Enter")
+    ])
+    assert.equal(updated.headers()["x-tutor-user-id"],fixture.child)
+    assert.equal(updated.status(),200)
+    assert.equal(denied.status(),404)
+    await page.getByRole("alert").filter({hasText:"contact your school office"}).waitFor()
+    assert.equal(await download.count(),0)
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem("visible-old-report")),null)
+    assert.deepEqual([writes,reads,downloads,failed],[1,1,1,false])
+    console.log("PASS learner Chrome TLS, retry after withdrawal, same session, no stale report or replay")
   } catch (e) {
     // No cookies, headers or response bodies in CI diagnostics.
     console.error("Guardian fixture failed",phase,e.name,e.stack?.split("\n").find(x=>x.includes("at guardianSwitch"))?.trim())

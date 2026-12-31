@@ -408,7 +408,10 @@ module.exports.parent = async function parent(admin,origin,request,isolateRoutes
     ])
     assert.equal(reply.headers()["cache-control"],"private, no-store")
     assert.equal(reply.headers()["x-tutor-user-id"],actor)
-    assert.deepEqual(scope,{school_id:sid,active:[avery,blake].sort(),scheduled:[]})
+    const placements = family.children.map(c=>c.placement).sort()
+    assert.equal(new Set(placements).size,2)
+    for(const key of placements) assert.match(key,/^[a-f0-9]{64}$/)
+    assert.deepEqual(scope,{school_id:sid,active:[avery,blake].sort(),scheduled:[],placements})
     const mine = "learner-leave/mine?student="+avery
     assert.equal((await get(mine)).enabled,false)
     policy = await configure({...before,guardians:true,categories:["Trip"]})
@@ -470,7 +473,8 @@ module.exports.parent = async function parent(admin,origin,request,isolateRoutes
     assert.equal(await choose.count(),0)
     assert.equal(await dialog.count(),0)
     assert.equal(await tab.getByText(/Avery|Private family test/).count(),0)
-    assert.deepEqual(await get(access),{school_id:sid,active:[blake],scheduled:[]})
+    assert.deepEqual(await get(access),{school_id:sid,active:[blake],scheduled:[],
+      placements:[family.children.find(c=>c.student_id===blake).placement]})
     assert.equal((await get("schools/workspace")).role,"parent")
     assert.equal((await get("auth/me")).id,actor)
     await get(mine,403)

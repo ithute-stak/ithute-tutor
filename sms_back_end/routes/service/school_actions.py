@@ -1,4 +1,5 @@
 """Bind school actions to the displayed account, including across a lock wait."""
+from hashlib import sha256
 from uuid import UUID
 
 from fastapi import Depends, Header, HTTPException
@@ -34,9 +35,11 @@ def check_membership_after_lock(db: Session, ctx: SchoolContext) -> None:
 
 def placement_key(placement: StudentEnrollment) -> str:
     """Comparable server snapshot for browser revalidation, never an access grant."""
-    return "|".join(str(value) if value is not None else "" for value in (
-        placement.student_id, placement.id, placement.status, placement.class_id,
+    # Do not add raw enrolment IDs or dates to reserved-place access checks.
+    fields = "|".join(str(value) if value is not None else "" for value in (
+        placement.school_id, placement.student_id, placement.id, placement.status, placement.class_id,
         placement.academic_year_id, placement.start_date, placement.end_date))
+    return sha256(fields.encode()).hexdigest()
 
 
 def lock_family_read(db: Session, ctx: SchoolContext) -> None:

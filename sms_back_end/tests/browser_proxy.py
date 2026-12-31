@@ -244,7 +244,7 @@ def check_restored_family(client, trust):
         if path == access:
             rights = allowed.json()
             [placement] = rights.pop("placements")
-            assert placement.startswith(str(retained)+"|")
+            assert len(placement) == 64 and str(retained) not in placement
             assert rights == dict(school_id=str(school), active=[str(retained)], scheduled=[])
         elif path == portal:
             assert [c["student_id"] for c in allowed.json()["children"]] == [str(retained)]
@@ -488,9 +488,44 @@ def check_invoice_access(client, scope, other, mine, school, child, former, sout
     print("PASS synthetic invoice through TLS, opt-in and withdrawal audited, racing download refused, both guardians, unchanged amounts")
 
 
+@contextmanager
+def ended_placement(child, school):
+    """Temporary fixture change in the isolated restore. No school action is simulated as an audit."""
+    from sqlalchemy import text
+    from database.session import SessionLocal
+    from database.multi_tenant_school_management.models import StudentEnrollment
+    from browser_rooms import admin_scope
+    from routes.workspace_access import lock_admins
+
+    def placement(db):
+        assert admin_scope(db, "north")[1] == school
+        db.execute(text("SET LOCAL statement_timeout='3s'"))
+        lock_admins(db, school)
+        return db.query(StudentEnrollment).filter_by(school_id=school, student_id=child).one()
+
+    with SessionLocal() as db:
+        row = placement(db)
+        assert row.is_current and row.status == "active"
+        original = row.id, row.class_id, row.academic_year_id, row.start_date, row.end_date
+        row.is_current, row.status, row.end_date = False, "completed", row.start_date
+        db.commit()
+    try:
+        yield
+    finally:
+        with SessionLocal() as db:
+            row = placement(db)
+            assert not row.is_current and row.status == "completed"
+            assert (row.id, row.class_id, row.academic_year_id, row.start_date) == original[:4]
+            assert row.end_date == row.start_date
+            row.is_current, row.status, row.end_date = True, "active", original[4]
+            db.commit()
+
+
 def check_browser_switch(client, other, learner, scope, mine, child, term):
     """Only the disposable TLS check can supply these short-lived local sessions."""
+    import socket
     import subprocess
+    from uuid import UUID
 
     root = Path(__file__).resolve().parents[2] / "sms-frontend"
     env = {name:os.environ[name] for name in ("PATH","HOME","RUNNER_TEMP")}
@@ -515,8 +550,44 @@ def check_browser_switch(client, other, learner, scope, mine, child, term):
                     time.sleep(.1)
                 else:
                     raise AssertionError("Local Next build unavailable")
-            subprocess.run(["node","tests/isolated-browser.cjs","--guardian"], cwd=root,
-                           env=env, input=json.dumps(data), text=True, timeout=32, check=True)
+            # Anonymous local socket only. The browser signals when its offline
+            # cover is visible. Never expose a fixture control route to the app.
+            control, signal = socket.socketpair()
+            with control, signal:
+                control.settimeout(20)
+                data["syncFd"] = signal.fileno()
+                with subprocess.Popen(["node","tests/isolated-browser.cjs","--guardian"], cwd=root,
+                                      env=env, stdin=subprocess.PIPE, pass_fds=(signal.fileno(),)) as test:
+                    signal.close()
+                    deadline = time.monotonic() + 32
+                    try:
+                        test.stdin.write(json.dumps(data).encode())
+                        test.stdin.close()
+                        assert control.recv(1) == b"?"
+                        with ended_placement(child, UUID(scope["X-School-ID"])):
+                            # Neither a valid cookie nor the saved publication
+                            # authorizes the old report after a withdrawal.
+                            path = f"/api/academic/report-cards/{child}/pdf"
+                            own = {**scope, "X-Tutor-Expected-Actor":str(child)}
+                            space = learner.get("/api/schools/workspace", headers=own)
+                            assert space.status_code == 200 and space.json()["role"] == "student"
+                            assert space.json()["learner_placements"] == []
+                            assert space.headers["x-tutor-user-id"] == str(child)
+                            access = client.get("/api/portal/family/access", headers=scope)
+                            assert access.status_code == 200 and access.json()["active"] == []
+                            assert access.json()["placements"] == []
+                            for session, headers in ((learner, own), (client, scope)):
+                                denied = session.get(path, params={"term_id":str(term)}, headers=headers)
+                                assert denied.status_code == 403 and b"%PDF-" not in denied.content
+                            control.sendall(b"!")
+                            assert test.wait(timeout=max(.1, deadline-time.monotonic())) == 0
+                    finally:
+                        if test.poll() is None:
+                            test.kill()
+                            test.wait(timeout=2)
+            restored = learner.get("/api/portal/me", headers=own)
+            assert restored.status_code == 200 and restored.json()["reports"][0]["id"] == str(term)
+            print("PASS restored learner placement, both report reads denied while inactive, history retained")
         finally:
             web.terminate()
             try:
