@@ -1389,7 +1389,8 @@ async function scheduleRecovery(page, sid, actor, date, period, focused, createT
         req.headers()["x-tutor-expected-actor"]])
     }
   }
-  async function action(kind, label, outcome, message) {
+  async function action(kind, label, outcome, message, booking) {
+    const url = booking ? calendar + "&review_booking=" + booking.id : calendar
     await button(label).click()
     const confirm = button(kind === "cancel" ? "Confirm cancellation" : "Confirm change")
     const path = "/api/rooms/" + kind
@@ -1420,7 +1421,7 @@ async function scheduleRecovery(page, sid, actor, date, period, focused, createT
       assert.equal(await confirm.count(), 0)
       // A second outage must leave only read recovery, never another POST.
       if (outcome === "committed") {
-        await page.route(calendar, route => route.abort("failed"), {times:1})
+        await page.route(url, route => route.abort("failed"), {times:1})
         await page.keyboard.press("Enter")
         const retry = page.getByRole("status").filter({hasText:"Could not refresh the calendar."})
           .getByRole("button", {name:"Retry"})
@@ -1428,13 +1429,15 @@ async function scheduleRecovery(page, sid, actor, date, period, focused, createT
         await focused(retry)
         assert.equal(await confirm.count(), 0)
       }
-      const [fresh] = await Promise.all([page.waitForResponse(calendar), page.keyboard.press("Enter")])
+      const [fresh] = await Promise.all([page.waitForResponse(url), page.keyboard.press("Enter")])
       assert.equal(fresh.request().method(), "GET")
       assert.equal(fresh.request().headers()["cache-control"], "no-cache")
       assert.equal(fresh.headers()["x-tutor-user-id"], actor)
       assert.equal(fresh.headers()["x-tutor-school-id"], sid)
       const state = await fresh.json()
       assert.equal(state.day, date)
+      if (booking) assert.deepEqual(state.review_booking, outcome === "committed"
+        ? {id:booking.id,day:null,revision:null} : {id:booking.id,day:date,revision:booking.revision})
       const notice = page.getByRole("status").filter({hasText:message})
       await notice.waitFor()
       await focused(notice)
@@ -1454,9 +1457,9 @@ async function scheduleRecovery(page, sid, actor, date, period, focused, createT
   const temporary = await createTemporary()
   const conflict = await action("restore","Restore lesson","conflict",skipped)
   assert.deepEqual(conflict.bookings.map(row => row.id), [temporary.id])
-  const untouched = await action("cancel","Cancel booking","disconnected","The booking is still listed.")
+  const untouched = await action("cancel","Cancel booking","disconnected","The booking is still listed.",temporary)
   assert.deepEqual(untouched.bookings, conflict.bookings)
-  const cleared = await action("cancel","Cancel booking","committed","The booking is no longer listed on this date.")
+  const cleared = await action("cancel","Cancel booking","committed","The booking is no longer listed on this date.",temporary)
   assert.deepEqual(cleared.bookings, [])
   assert.deepEqual(cleared.changes, changed.changes)
   const restored = await action("restore","Restore lesson","committed",scheduled)
@@ -1465,8 +1468,6 @@ async function scheduleRecovery(page, sid, actor, date, period, focused, createT
   console.log("PASS schedule recovery", page.viewportSize().width, "skip, conflict, cancellation and restoration, no replay")
 }
 
-// Move another occurrence into the skipped slot. Interrupt the accepted
-// write and then let a competing revision win before a second move.
 async function reviewReschedule(page, seed, actor, focused, other) {
   const sid = seed.school_id
   const button = name => page.getByRole("button", {name, exact:true})
@@ -1607,6 +1608,8 @@ async function reviewReschedule(page, seed, actor, focused, other) {
   return retained.id
 }
 
+// Move another occurrence into the skipped slot. Interrupt the accepted
+// write and then let a competing revision win before a second move.
 async function moveOccurrence(page, sid, actor, original, destination, period, room, focused) {
   const button = name => page.getByRole("button", {name, exact:true})
   const dialog = page.getByRole("dialog")

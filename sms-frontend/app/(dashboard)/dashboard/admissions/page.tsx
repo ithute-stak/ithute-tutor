@@ -101,18 +101,17 @@ function Desk({school,admin,reviewer}:{school:string,admin:boolean,reviewer:stri
     if(!notice||!changed||changed!==selected)return
     const result=reviewResult.current
     if(!result)return
-    // Let the updated live region and replacement panel paint before
-    // focusing the result. A new user action takes precedence.
-    let frame=requestAnimationFrame(()=>{
-      frame=requestAnimationFrame(()=>{
-        stop()
-        if(!result.isConnected||document.hidden||document.querySelector("dialog[open]")||
-          result.closest('[inert],[aria-hidden="true"]'))return
-        result.focus()
-      })
-    })
+    // Replacing the decision panel removes the focused control. Give
+    // assistive technology a separate event turn to process the live
+    // region before moving focus, even on high refresh rate displays.
+    const timer=window.setTimeout(()=>{
+      stop()
+      if(!result.isConnected||document.hidden||document.querySelector("dialog[open]")||
+        result.closest('[inert],[aria-hidden="true"]'))return
+      result.focus()
+    },200)
     function stop(){
-      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
       document.removeEventListener("keydown",stop,true)
       document.removeEventListener("pointerdown",stop,true)
     }

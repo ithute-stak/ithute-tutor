@@ -21,9 +21,9 @@ type ReservationState={id:string,day:string|null,revision:number|null}
 type Calendar={review_booking?:ReservationState,rules:Rules,assessments:Exam[],interviews:Period[],changes:(Period & {moved_to:string|null})[],day:string,holiday:string|null,rooms:Room[],unconfirmed:string[],lessons:Period[],bookings:Booking[]}
 type PendingSlot={day:string,room:string,starts:string,ends:string}
 type SettingsReview={review:"room"|"rules",day:string}
-type ActionReview={review:"cancel"|"skip"|"restore",day:string,target:string}
+type ActionReview={review:"skip"|"restore",day:string,target:string}
 type MoveReview={review:"move",day:string,target:string,requested:string,previous:string}
-type EditReview={review:"reschedule",day:string,target:string,requested:string,revision:number}
+type EditReview={review:"reschedule"|"cancel",day:string,target:string,requested:string,revision:number}
 type CalendarReview=SettingsReview|ActionReview|MoveReview|EditReview
 type CalendarNotice={id:string}|{unconfirmed:true}|CalendarReview
 
@@ -39,9 +39,10 @@ function reviewResult(review:CalendarReview,calendar:Calendar){
       " Review the current reservation on "+calendar.day+" at "+row.starts.slice(0,5)+" before editing again."
   }
   if(review.review==="cancel"){
-    return calendar.bookings.some(row=>row.id===review.target)
-      ?"The booking is still listed. Review it before cancelling again."
-      :"The booking is no longer listed on this date."
+    const row=calendar.bookings.find(b=>b.id===review.target)
+    if(!row)return "The booking is no longer listed on this date."
+    if(row.revision===review.revision)return "The booking is still listed. Review it before cancelling again."
+    return "The booking has changed. Review it on "+calendar.day+" at "+row.starts.slice(0,5)+" before cancelling again."
   }
   const change=calendar.changes.find(row=>row.period===review.target)
   if(change?.moved_to)return "The lesson moved to "+change.moved_to+". Review the new date."
@@ -149,7 +150,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
     if(!actor)return
     const ctl=new AbortController()
     const review=dateCheck.current
-    const bookingId=review?.review==="reschedule"?review.target:undefined
+    const bookingId=review&&"revision" in review?review.target:undefined
     async function read(date:string){
       const reply=await api.get<Calendar>(root,{
         headers:{...roomHeaders(school,actor),"Cache-Control":"no-cache"},params:{day:date||undefined,review_booking:bookingId},
@@ -161,7 +162,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
     async function refreshDay(){
       const source=await read(day)
       if(!source||!review||ctl.signal.aborted)return source
-      if(review.review==="reschedule"){
+      if("revision" in review){
         const current=source.review_booking
         if(!current||!consistentReservation(source,review,current))return null
         const dates=new Set([review.requested])
@@ -201,7 +202,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
     return ()=>ctl.abort()
   },[school,day,version,actor])
   function change(date:string,result?:CalendarNotice){
-    dateCheck.current=result&&"review" in result&&(result.review==="move"||result.review==="reschedule")?result:null
+    dateCheck.current=result&&"review" in result&&"requested" in result?result:null
     setNotice(result)
     load(undefined);select(date);fail("");refresh(v=>v+1)
   }
@@ -293,7 +294,9 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
       if((dialog.kind==="cancel"||dialog.kind==="skip"||dialog.kind==="restore")&&(unknown||status===409)){
         const identity=dialog.kind==="cancel"?dialog.item.id:dialog.lesson.period
         if(!identity){window.location.reload();return}
-        setPending({review:dialog.kind,day:data.day,target:identity})
+        setPending(dialog.kind==="cancel"
+          ?{review:"cancel",day:data.day,target:identity,revision:dialog.item.revision,requested:data.day}
+          :{review:dialog.kind,day:data.day,target:identity})
         fail((unknown?"Could not confirm the change.":failure(e))+" Check calendar to review the current schedule before trying again.")
       }else if((dialog.kind==="rules"||dialog.kind==="room")&&unknown){
         setPending({review:dialog.kind,day:data.day})

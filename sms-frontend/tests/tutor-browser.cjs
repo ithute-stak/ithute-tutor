@@ -856,9 +856,20 @@ async function review(browser, width) {
     await dialog.getByText("Transfer letter · verified", {exact: true}).waitFor()
     await button("Decision").click()
     assert.ok(await button("Approve").isDisabled())
-    await flag.check()
+    await flag.focus()
+    await flag.press("Space")
+    assert.ok(await flag.isChecked())
+    const approval = button("Approve")
+    assert.ok(await approval.isEnabled())
+    const readySpeech = speechProbe()
+    await approval.focus()
+    assert.ok(await approval.evaluate(node=>node===document.activeElement))
+    // Observe the reader on the replacement panel before activating it.
+    // A focus announcement must never satisfy the decision result check.
+    await readySpeech("approval control","approve")
+    if (readerMode) await page.waitForTimeout(650)
     const decisionSpeech = speechProbe()
-    await keyboardOpen(button("Approve"))
+    await approval.press("Enter")
     const result = dialog.getByRole("status",{name:"Application accepted.",exact:true})
     await result.waitFor()
     assert.equal(await result.getAttribute("aria-live"),"polite")
@@ -1192,23 +1203,41 @@ async function booking(browser, width) {
   const bookings = []
   const conflict = "Weekly period already uses this room, teacher or class."
   const attempts = []
+  const movedDay = "2027-01-19"
+  const checks = []
   let cancellations = 0
   await staff(browser, width, "school_admin", async (url, request) => {
     if (!url.pathname.startsWith("/api/rooms")) return
     assert.equal(request.headers()["x-school-id"], north.id)
     if (url.pathname === "/api/rooms") {
       assert.equal(request.method(), "GET")
-      if (bookings.length) assert.equal(url.searchParams.get("day"), day)
-      return Response.json({day, rooms: [room], bookings, interviews: [], assessments: [], changes: [],
+      const date = url.searchParams.get("day") || day
+      const review = url.searchParams.get("review_booking")
+      let state
+      if (review) {
+        assert.equal(review,id(63))
+        assert.equal(request.headers()["x-tutor-expected-actor"],id(99))
+        assert.equal(request.headers()["cache-control"],"no-cache")
+        checks.push(date)
+        // The first reply lacks review metadata. Do not present the empty old
+        // date as a confirmed cancellation. The next read locates the edit.
+        if (checks.length>1) state = {id:review,day:bookings[0]?.day??null,revision:bookings[0]?.revision??null}
+      } else if (bookings.length) assert.equal(date, day)
+      return Response.json({day:date, rooms:[room], bookings:bookings.filter(row=>row.day===date),
+        review_booking:state, interviews:[], assessments:[], changes:[],
         rules: {closed_days: []}, holiday: null, unconfirmed: [],
-        lessons: [{period: id(61), assignment: id(62), room: room.name, starts: "08:00:00", ends: "09:00:00"}]},
+        lessons: date===day?[{period: id(61), assignment: id(62), room: room.name, starts: "08:00:00", ends: "09:00:00"}]:[]},
         {headers:{"X-Tutor-User-Id":id(99),"X-Tutor-School-Id":north.id}})
     }
     if (url.pathname === "/api/rooms/cancel") {
       assert.equal(request.method(),"POST")
       assert.equal(request.headers()["x-tutor-expected-actor"],id(99))
-      assert.deepEqual(request.postDataJSON(),{school_id:north.id,id:id(63),revision:1})
       cancellations++
+      assert.deepEqual(request.postDataJSON(),{school_id:north.id,id:id(63),revision:cancellations})
+      if (cancellations===1) {
+        bookings[0]={...bookings[0],day:movedDay,revision:2}
+        return Response.json({detail:"Reservation changed. Refresh and try again."},{status:409})
+      }
       bookings.length = 0
       return Response.json({detail:"Synthetic lost acknowledgement"}, {status:503})
     }
@@ -1263,9 +1292,33 @@ async function booking(browser, width) {
     await keyboardOpen(button("Cancel booking"))
     const confirm = button("Confirm cancellation")
     await confirm.waitFor()
-    const warningSpeech = speechProbe()
     await keyboardOpen(confirm)
     const check = button("Check calendar")
+    await check.waitFor()
+    await page.waitForFunction(node=>document.activeElement===node,await check.elementHandle(),{timeout:3500})
+    await page.keyboard.press("Enter")
+    const retry = button("Retry")
+    await retry.waitFor()
+    await page.waitForFunction(node=>document.activeElement===node,await retry.elementHandle(),{timeout:3500})
+    assert.deepEqual(checks,[day])
+    assert.equal(await button("Cancel booking").count(),0)
+    const movedSpeech = speechProbe()
+    await keyboardOpen(retry)
+    const moved = page.getByRole("status").filter({hasText:"The booking has changed."})
+    await moved.waitFor()
+    await page.waitForFunction(node=>document.activeElement===node,await moved.elementHandle(),{timeout:3500})
+    assert.ok((await moved.innerText()).includes(movedDay))
+    assert.equal(await page.getByLabel("School date").inputValue(),movedDay)
+    assert.deepEqual(checks,[day,day,movedDay])
+    assert.equal(cancellations,1)
+    await scanScreen(page,"booking-revision")
+    await movedSpeech("booking revision","booking has changed","before cancelling again")
+    console.log("PASS cancellation revision",width,"unverified calendar refused, moved booking focused without another write")
+
+    await keyboardOpen(button("Cancel booking"))
+    await confirm.waitFor()
+    const warningSpeech = speechProbe()
+    await keyboardOpen(confirm)
     await check.waitFor()
     await page.waitForFunction(node=>document.activeElement===node,await check.elementHandle(),{timeout:3500})
     assert.match(await check.evaluate(node=>document.getElementById(node.getAttribute("aria-describedby")).textContent),
@@ -1280,8 +1333,9 @@ async function booking(browser, width) {
     await page.waitForFunction(node=>document.activeElement===node,await current.elementHandle(),{timeout:3500})
     await currentSpeech("cancellation result","no longer listed")
     assert.equal(await button("Cancel booking").count(),0)
-    assert.equal(cancellations,1)
-    console.log("PASS keyboard cancellation",width,"described retry, current state focused, one request")
+    assert.deepEqual(checks,[day,day,movedDay,movedDay])
+    assert.equal(cancellations,2)
+    console.log("PASS keyboard cancellation",width,"described retry, current state focused, one request per explicit confirmation")
     if (!readerMode) {
       await sameRoleReturn(page, width, width === 390)
       assert.deepEqual(attempts, ["08:59", "09:00"])
