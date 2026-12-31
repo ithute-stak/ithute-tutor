@@ -328,13 +328,16 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
     return ()=>c.abort()
   },[school,app.intake,file,allocation,tick,reviewer,deny])
   async function run(fn:()=>Promise<string>,documentWrite=false){
-    // A different reviewer can share the school, role and browser cookies.
-    // Verification retry never resumes a pending decision or document action.
+    // Lock before the asynchronous identity check. A double activation can
+    // otherwise enter two preflights while the first one is still pending.
     const original=panelRef.current
-    if(busy||!reviewer||!original||!(await verifySchoolSession())||
-      !original.isConnected||original!==panelRef.current||document.hidden)return
+    if(busy||!reviewer||!original||!original.isConnected||document.hidden)return
     setBusy(true);setError("");setDocumentStatus("")
-    try{const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setEligibilityReviewed(false);setRoom("")}}
+    try{
+      if(!(await verifySchoolSession())||!original.isConnected||
+        original!==panelRef.current||document.hidden)return
+      const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setEligibilityReviewed(false);setRoom("")}
+    }
     catch(e){
       const code=isAxiosError(e)?e.response?.status:undefined
       if(code===401||code===403){deny(true);return}
