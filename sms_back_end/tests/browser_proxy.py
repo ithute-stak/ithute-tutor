@@ -856,8 +856,16 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
     docs = read(client, files, reviewer)
     assert len(docs) == 2 and all(doc["status"] == "pending" for doc in docs)
     download = files+"/"+docs[0]["id"]
+    student_files = admissions+f"students/{child}/documents"
+    synthetic = {"document_type":"reference", "title":"Fixture", "storage_url":"urn:synthetic:reference"}
+    assert read(manager, student_files, owner) == []
+    created = manager.post(student_files, headers=owner, json=synthetic)
+    assert created.status_code == 200 and created.json()["status"] == "pending"
+    doc_id = created.json()["id"]
+    review_file = admissions+"documents/"+doc_id+"/review"
+    assert read(client, student_files, reviewer) == [created.json()]
     admission_reads = [admissions+"intake", applications, applications+"/page", applications+"/"+key,
-                       files, admissions+"placement/"+key]
+                       files, admissions+"placement/"+key, student_files]
 
     def admission_state():
         views = [read(client, path, reviewer) for path in admission_reads]
@@ -879,6 +887,11 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
     attempts = [("GET", path, None) for path in [*paths, *admission_reads, download]]
     attempts.extend([
         ("POST", root+"approve", action),
+        ("POST", student_files, synthetic),
+        ("PUT", review_file, {"status":"verified"}),
+        ("POST", applications, {"applicant_first_name":"Stale","applicant_last_name":"Request",
+                                "guardian_name":"Synthetic Guardian"}),
+        ("POST", applications+"/"+key+"/enrol", {"student_id":str(child)}),
         ("PUT", download, {"status":"verified", "expected_status":"pending"}),
         ("PUT", applications+"/"+key+"/decision",
          {"expected_status":"submitted", "expected_reviewer":str(uid), "status":"under_review"}),
@@ -911,7 +924,19 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
             assert restored.status_code == 200 and restored.json()["role"] == "principal"
 
     assert admission_state() == initial_admissions
-    print("PASS admissions TLS role changes, seven reads and two writes denied, files, register and audit intact")
+    verified = manager.put(review_file, headers=owner, json={"status":"verified"})
+    assert verified.status_code == 200 and verified.json()["verified_by"] == str(admin)
+    assert read(client, student_files, reviewer) == [verified.json()]
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        events = db.execute(text("""SELECT action, actor_id, subject_id, details FROM tutor_access_log
+            WHERE school_id=:sid AND details->>'id'=:id ORDER BY action"""), {"sid":sid,"id":doc_id}).all()
+        assert events == [
+            ("admissions.student_document_added",admin,child,{"id":doc_id}),
+            ("admissions.student_document_reviewed",admin,child,{"id":doc_id,"from":"pending","to":"verified"}),
+        ]
+    print("PASS admissions TLS role changes, eight reads and six writes denied, files, register and audit intact")
+    print("PASS authorized student document recovery, actor and subject matched, no file details in audit")
     assert [read(manager, path, owner) for path in paths] == baseline
     assert audit() == [("learner_leave.request", child)]
     assert manager.post(root+"approve", headers=owner, json=action).status_code == 200

@@ -13,7 +13,7 @@ from database.multi_tenant_school_management.models.school_class import SchoolCl
 from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication, StudentDocument
 from database.session import get_db
 from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
-from utils.school_context import SchoolContext, get_school_context, require_school_roles
+from utils.school_context import SchoolContext, require_school_roles
 
 router = APIRouter(prefix="/admissions", tags=["Admissions"])
 MANAGERS = ("school_admin", "principal", "vice_principal", "registrar", "admissions_officer")
@@ -102,7 +102,7 @@ def validate_admission_transition(current: str, target: str) -> None:
 
 def private_applications(response: Response, db: Session = Depends(get_db),
                          context: SchoolContext = Depends(verified_roles(*MANAGERS))) -> SchoolContext:
-    """Resolve the current reviewer under the school lock before reading files or applications."""
+    """Resolve the current reviewer under a shared lock for the duration of the request."""
     lock_school_read(db, context)
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Tutor-User-Id"] = str(context.user_id)
@@ -156,9 +156,8 @@ def get_application(
 def create_application(
     payload: AdmissionCreate,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+    context: SchoolContext = Depends(private_applications),
 ):
-    lock_school_read(db, context)
     if payload.date_of_birth and payload.date_of_birth > date.today():
         raise HTTPException(422, "Date of birth cannot be in the future")
     if payload.desired_class_id or payload.desired_grade_id:
@@ -241,9 +240,14 @@ def decide_application(
 def list_documents(
     student_id: UUID,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(get_school_context),
+    context: SchoolContext = Depends(verified_roles(*MANAGERS, "student", "parent", "guardian")),
+    response: Response = None,
 ):
+    lock_school_read(db, context)
     _assert_document_access(db, context, student_id)
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     return db.query(StudentDocument).filter(
         StudentDocument.school_id == context.school_id,
         StudentDocument.student_id == student_id,
@@ -255,12 +259,16 @@ def add_document(
     student_id: UUID,
     payload: DocumentCreate,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+    context: SchoolContext = Depends(private_applications),
 ):
     if not db.get(Student, student_id) or not _student_belongs_to_school(db, context.school_id, student_id):
         raise HTTPException(status_code=404, detail="student not found in this school")
     document = StudentDocument(school_id=context.school_id, student_id=student_id, **payload.model_dump())
+    from routes.workspace_access import record
     db.add(document)
+    db.flush()
+    record(db, context.school_id, context.user_id, "admissions.student_document_added",
+           {"id":str(document.id)}, subject=student_id)
     db.commit()
     db.refresh(document)
     return document
@@ -271,14 +279,18 @@ def review_document(
     document_id: UUID,
     payload: DocumentReview,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+    context: SchoolContext = Depends(private_applications),
 ):
     document = db.query(StudentDocument).filter(
         StudentDocument.id == document_id,
         StudentDocument.school_id == context.school_id,
-    ).first()
+    ).with_for_update().first()
     if not document:
         raise HTTPException(status_code=404, detail="student document not found")
+    from routes.workspace_access import record
+    record(db, context.school_id, context.user_id, "admissions.student_document_reviewed",
+           {"id":str(document.id), "from":document.status, "to":payload.status},
+           subject=document.student_id)
     document.status = payload.status
     if payload.status == "verified":
         document.verified_by = context.user_id
@@ -300,9 +312,8 @@ def link_enrolled_student(
     application_id: UUID,
     payload: AdmissionStudentLink,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*MANAGERS)),
+    context: SchoolContext = Depends(private_applications),
 ):
-    lock_school_read(db, context)
     application = db.query(AdmissionApplication).filter(
         AdmissionApplication.id == application_id,
         AdmissionApplication.school_id == context.school_id,

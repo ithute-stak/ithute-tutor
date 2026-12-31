@@ -72,7 +72,9 @@ export function Boarding({school}:{school:string}){
     const reference=receipt.current
     if(!actor){set(undefined);return}
     api.get<Data>(path,{headers:{...config(school).headers,"Cache-Control":"no-cache","X-Tutor-Expected-Actor":actor},
-      signal:controller.signal,skipAuthRefresh:true,
+      // Preserve the standard expired-session sign-in flow on reads only.
+      // The same actor header is required even if the client renews the session.
+      signal:controller.signal,
       params:reference?{reservation_ref:reference}:undefined}).then(r=>{
       if(controller.signal.aborted)return
       const owner=r.headers["x-tutor-user-id"]
