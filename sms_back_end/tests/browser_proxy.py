@@ -1006,7 +1006,7 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
             WHERE school_id=:sid AND actor_id=:uid AND action='attendance.export_generated'"""),
             {"sid":sid,"uid":uid}) == 0
     print("PASS reviewer TLS role changes, seven reads, CSV and approval denied, no export generated, marks restored")
-    return len(attempts)
+    return len(attempts), {"school_id":str(sid),"room":str(room),"month":day,"revision":enabled.json()["revision"]}
 
 
 def check_queued_boarding(manager, admin, school):
@@ -1179,7 +1179,7 @@ def check_shared_session(client, trust):
     with httpx.Client(base_url=ORIGIN, headers={"Origin": ORIGIN}, trust_env=False,
                       verify=trust, timeout=8) as manager:
         check_school(manager)
-        rounds = check_reviewer_change(client, manager, uid, membership_id, admin, north)
+        rounds, export_request = check_reviewer_change(client, manager, uid, membership_id, admin, north)
         check_queued_boarding(manager, admin, north)
         changed = manager.patch(f"/api/workspace/access/{membership_id}", json={
             "role": "principal", "active": False, "expected_role": "principal",
@@ -1190,13 +1190,28 @@ def check_shared_session(client, trust):
         check_denied_workspace(manager, 401)
         print("PASS middleware HTTPS forwarding, CORS, origin, secure cookie, school isolation and logout")
 
+    def denied_report(status):
+        headers = {"X-School-ID":str(north), "X-Tutor-Expected-Actor":str(uid)}
+        params = {k:export_request[k] for k in ("room","month")}
+        for response in (
+            client.get("/api/learner-leave/sheet", params=params, headers=headers),
+            client.post("/api/learner-leave/sheet/export", json=export_request, headers=headers),
+        ):
+            assert response.status_code == status
+            assert "x-tutor-user-id" not in response.headers and "content-disposition" not in response.headers
+            assert response.headers["content-type"].startswith("application/json")
+            assert set(response.json()) == {"detail"}
+            assert response.json()["detail"] != "Attendance downloads are disabled."
+
     check_denied_workspace(client, 403)
+    denied_report(403)
     assert client.get(calendar).status_code == 403
     stale = {"X-School-ID": str(north)}
     assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 403
     assert client.put("/api/rooms/booking", json=edit, headers=stale).status_code == 403
     assert client.post(f"/api/schools/{north}/activate").status_code == 403
     select(south, "registrar")
+    denied_report(403)
     assert client.get(calendar, headers=stale).status_code == 403
     assert client.put("/api/rooms/booking", json=edit, headers=stale).status_code == 403
     assert booking_state() == before
@@ -1231,6 +1246,13 @@ def check_shared_session(client, trust):
         """), {"uid": uid}) == 0
     assert client.get("/api/auth/me").status_code == 401
     check_denied_workspace(client, 401)
+    denied_report(401)
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        assert db.scalar(text("""SELECT count(*) FROM tutor_access_log
+            WHERE school_id=:sid AND actor_id=:uid AND action='attendance.export_generated'"""),
+            {"sid":north,"uid":uid}) == 0
+    print("PASS monthly report and CSV denied after removal, school switch and expiry with no generation event")
     assert client.post(f"/api/schools/{south}/activate").status_code == 401
     assert client.put("/api/rooms/booking", json=saved, headers=stale).status_code == 401
     assert client.put("/api/rooms/booking", json=edit, headers=stale).status_code == 401

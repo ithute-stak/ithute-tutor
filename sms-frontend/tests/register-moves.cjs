@@ -1,6 +1,7 @@
 // Invoked by the disposable authenticated browser suite. The separate
 // reviewer session owns this move. No fixture identity is sent as authority.
 const assert = require("node:assert/strict")
+const {fetchFixture} = require("./isolated-browser.cjs")
 
 module.exports = async function registerMoves(page, origin, request, sid, actor, previous, south) {
   assert.equal(origin, "https://127.0.0.1:3218")
@@ -64,7 +65,7 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   // Commit once, then lose the response and the first destination read.
   let accepted
   await page.route(uri(route),async r=>{
-    const response = await r.fetch({timeout:6500,maxRetries:0,maxRedirects:0})
+    const response = await fetchFixture(r,6500)
     accepted = [r.request().postDataJSON(),response.status(),await response.json()]
     await r.abort("failed")
   },{times:1})
@@ -114,7 +115,7 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   }
   let status
   const drop = async r => {
-    const response = await r.fetch({timeout:6500,maxRetries:0,maxRedirects:0})
+    const response = await fetchFixture(r,6500)
     status = response.status()
     await r.abort("failed")
   }
@@ -196,7 +197,7 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   }
   page.on("request",monitor)
   await page.route(uri(sheet),async r=>{
-    const res = await r.fetch({timeout:6500,maxRetries:0,maxRedirects:0})
+    const res = await fetchFixture(r,6500)
     assert.equal(res.status(),200)
     assert.equal(res.headers()["x-tutor-user-id"],actor)
     await r.fulfill({response:res,headers:{...res.headers(),"x-tutor-user-id":previous}})
@@ -230,11 +231,15 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   await put(403,initial,actor,south.sid)
   await button("School attendance settings").click()
   const edit = button("Edit leave settings")
+  const downloads = dialog.getByRole("checkbox",{name:/Allow school managers to download monthly attendance/})
   const maximum = dialog.getByLabel("Maximum school days per request")
   const backdate = dialog.getByLabel("Days allowed in the past")
   const saveRules = dialog.getByRole("button",{name:"Save settings",exact:true})
   const feedback = pattern => page.getByRole("status").filter({hasText:pattern})
   await edit.click()
+  assert.equal(await downloads.isChecked(),false)
+  await downloads.press("Space")
+  assert.ok(await downloads.isChecked())
   await maximum.fill("7")
   const rival = await put(200,{...initial,backdate:3})
   assert.equal(rival.revision,initial.revision+1)
@@ -249,6 +254,8 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   await edit.click()
   assert.equal(await maximum.inputValue(),"")
   assert.equal(await backdate.inputValue(),"3")
+  assert.equal(await downloads.isChecked(),false)
+  await downloads.press("Space")
   await maximum.fill("7")
   const observed = []
   const observe = req => {
@@ -269,18 +276,22 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   await focused(feedback(/^Save unconfirmed/))
   page.off("request",observe)
   assert.deepEqual(observed,["PUT","GET","GET"].map(method=>[method,uri(rules),sid,actor]))
-  const latest = {...rival,maximum:7,revision:rival.revision+1}
+  const latest = {...rival,maximum:7,attendance_export:true,revision:rival.revision+1}
   assert.deepEqual(await read(rules),latest)
   await put(409,rival)
   await edit.click()
   assert.equal(await maximum.inputValue(),"7")
   assert.equal(await backdate.inputValue(),"3")
+  assert.ok(await downloads.isChecked())
+  await downloads.press("Space")
+  assert.equal(await downloads.isChecked(),false)
   await maximum.fill("")
   await backdate.fill("")
   await saveRules.click()
   await focused(feedback(/^School settings saved/))
   assert.deepEqual(await read(rules),{...initial,revision:initial.revision+3})
   assert.deepEqual(errors,[])
+  console.log("PASS monthly CSV keyboard policy opt-in, stale change refused, interrupted save recovered and opt-out restored")
   console.log("PASS leave settings stale edit, scoped keyboard retry, lost response, one write, no cross-account or cross-school change")
 }
 
@@ -436,7 +447,7 @@ module.exports.parent = async function parent(admin,origin,request,isolateRoutes
     tab.on("request",r=>{if(r.url()===target) attempts.push(r.postDataJSON())})
     let status
     await tab.route(target,async route=>{
-      const response = await route.fetch({timeout:6500,maxRedirects:0,maxRetries:0})
+      const response = await fetchFixture(route,6500)
       status = response.status()
       await route.abort("failed")
     },{times:1})

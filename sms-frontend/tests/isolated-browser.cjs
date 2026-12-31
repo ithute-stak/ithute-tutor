@@ -2,6 +2,22 @@
 const assert = require("node:assert/strict")
 const {execFileSync} = require("node:child_process")
 
+// Playwright can include the entire request (including cookies) in a
+// route.fetch rejection. Carry only a fixed reason into the runner log.
+async function fetchFixture(route, timeout) {
+  const url = new URL(route.request().url())
+  assert.ok(["https://127.0.0.1:3218","https://127.0.0.1:3219"].includes(url.origin))
+  assert.ok(url.pathname.startsWith("/api/"))
+  assert.ok(Number.isInteger(timeout) && timeout>0 && timeout<=7000)
+  try {
+    return await route.fetch({timeout,maxRetries:0,maxRedirects:0})
+  } catch (error) {
+    const reason = error.name==="TimeoutError" ? "timeout" :
+      error.name==="TargetClosedError" ? "page closed" : "request failed"
+    throw new Error("Isolated API fixture: "+reason)
+  }
+}
+
 async function localPage(route) {
   const request = route.request()
   const url = new URL(request.url())
@@ -72,6 +88,20 @@ async function verifyIsolation() {
   await assert.rejects(localPage(stub("/api/auth/me")),assert.AssertionError)
   await assert.rejects(localPage(stub(css,"POST")),assert.AssertionError)
   assert.equal(hits,0)
+  const probe = {
+    request:()=>({url:()=>"https://127.0.0.1:3218/api/example"}),
+    async fetch(options){
+      hits++
+      assert.deepEqual(options,{timeout:6000,maxRetries:0,maxRedirects:0})
+      throw Object.assign(Error("cookie: synthetic-marker"),{name:"TargetClosedError"})
+    }
+  }
+  await assert.rejects(fetchFixture(probe,6000),error=>
+    error.message==="Isolated API fixture: page closed" && !error.stack.includes("synthetic-marker") && !error.cause)
+  assert.equal(hits,1)
+  await assert.rejects(fetchFixture({...probe,request:()=>({url:()=>"https://other.invalid/api/example"})},6000),assert.AssertionError)
+  assert.equal(hits,1)
+  console.log("PASS isolated API fixture failures omit request headers and never retry")
   const bad = Object.assign(Error("window gone"),{stderr:"BadWindow"})
   let searches=0
   await focusChrome(([command,,id])=>{
@@ -130,7 +160,7 @@ async function guardianSwitch() {
         if(path===base+"/receipt"){
           reads++
           assert.equal(req.headers()["x-tutor-expected-actor"],fixture.first)
-          const response=await route.fetch({maxRetries:0,maxRedirects:0,timeout:5000})
+          const response=await fetchFixture(route,5000)
           assert.equal(response.status(),200)
           assert.equal(response.headers()["x-tutor-user-id"],fixture.first)
           assert.equal((await response.json()).confirmed,false)
@@ -256,7 +286,7 @@ async function guardianSwitch() {
   }
 }
 
-module.exports = {localPage,focusChrome,verifyIsolation}
+module.exports = {localPage,focusChrome,verifyIsolation,fetchFixture}
 if (require.main===module) {
   if(process.argv[2]==="--guardian") guardianSwitch().catch(()=>{console.error("Guardian setup failed");process.exitCode=1})
   else verifyIsolation().catch(error=>{console.error(error);process.exitCode=1})

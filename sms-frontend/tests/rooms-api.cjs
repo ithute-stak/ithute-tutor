@@ -1,5 +1,6 @@
 // Real local login, workspace selection and school routes. No remote traffic.
 const assert = require("node:assert/strict")
+const {fetchFixture} = require("./isolated-browser.cjs")
 const {chromium, webkit} = require("playwright-core")
 const origin = "https://127.0.0.1:3218"
 const day = "2027-01-18"
@@ -83,7 +84,7 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
   let committed
   await page.route(endpoint, async route => {
     if (name === "north") {
-      const res = await route.fetch({timeout:6500, maxRetries:0, maxRedirects:0})
+      const res = await fetchFixture(route,6500)
       committed = [res.status(), (await res.json()).recorded]
     }
     await route.abort("failed")
@@ -249,7 +250,7 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
     const drop = (name === "north") === (action === "Approve")
     let accepted
     if (drop) await page.route(target, async route => {
-      const res = await route.fetch({timeout:6500, maxRetries:0, maxRedirects:0})
+      const res = await fetchFixture(route,6500)
       accepted = [res.status(), (await res.json()).id]
       await route.abort("failed")
     }, {times:1})
@@ -456,7 +457,7 @@ async function correctionChecks(page, name, sid, actor, room, initial, date, oth
     }
     let accepted
     await page.route(uri(target), async route => {
-      const res = await route.fetch({timeout:6500, maxRetries:0, maxRedirects:0})
+      const res = await fetchFixture(route,6500)
       accepted = [route.request().postDataJSON(), res.status(), await res.json()]
       await route.abort("failed")
     }, {times:1})
@@ -673,7 +674,7 @@ async function admissions(page, name, width, sid, other) {
       }
     })
     await replacementTab.route(uploadUrl, async route => {
-      const response = await route.fetch({timeout:7000,maxRetries:0,maxRedirects:0})
+      const response = await fetchFixture(route,7000)
       replaced = {status:response.status(),body:await response.json()}
       await route.abort("failed")
     }, {times:1})
@@ -774,7 +775,7 @@ async function admissions(page, name, width, sid, other) {
   if (name === "north") {
     let committed
     await page.route(decisionUrl, async route => {
-      const res = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+      const res = await fetchFixture(route,6000)
       committed = [res.status(), (await res.json()).status]
       await route.abort("failed")
     }, {times: 1})
@@ -847,7 +848,7 @@ async function admissions(page, name, width, sid, other) {
   if (name === "north") {
     let saved
     await page.route(placementUrl, async route => {
-      const response = await route.fetch({timeout:7000, maxRedirects:0, maxRetries:0})
+      const response = await fetchFixture(route,7000)
       const result = await response.json()
       saved = [response.status(), result.status, result.scheduled, Boolean(result.setup)]
       await route.abort("failed")
@@ -913,7 +914,7 @@ async function checkGuardianRenewal(page, url, reviewer, originalExpiry) {
     await page.bringToFront()
     let committed
     await page.route(renew, async route => {
-      const result = await route.fetch({timeout:7000, maxRedirects:0, maxRetries:0})
+      const result = await fetchFixture(route,7000)
       committed = [result.status(), result.headers()["cache-control"]]
       await route.abort("failed")
     }, {times:1})
@@ -1014,7 +1015,7 @@ async function boarding(page, name, width, sid, other) {
   page.on("request", watchRooms)
   let roomStatus
   await page.route(roomPath, async route => {
-    const response = await route.fetch({timeout:6000, maxRetries:0, maxRedirects:0})
+    const response = await fetchFixture(route,6000)
     roomStatus = response.status()
     await route.abort("failed")
   }, {times:1})
@@ -1096,7 +1097,7 @@ async function boarding(page, name, width, sid, other) {
     // Commit once through the actual API, lose the response and fail the
     // first confirmation read. Keyboard recovery must only retry the GET.
     await page.route(endpointReserve, async route => {
-      const response = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+      const response = await fetchFixture(route,6000)
       stay = await response.json()
       await route.abort("failed")
     }, {times: 1})
@@ -1205,7 +1206,7 @@ async function boarding(page, name, width, sid, other) {
 
       let committed
       await page.route(url, async route => {
-        const response = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+        const response = await fetchFixture(route,6000)
         committed = [response.status(), (await response.json()).id, route.request().postDataJSON()]
         await route.abort("failed")
       }, {times: 1})
@@ -1299,7 +1300,7 @@ async function boarding(page, name, width, sid, other) {
     // Lose only the acknowledgement after a real estimate-only departure.
     let committed
     await page.route(endpoint, async route => {
-      const result = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+      const result = await fetchFixture(route,6000)
       committed = [result.status(), (await result.json()).id]
       await route.abort("failed")
     }, {times: 1})
@@ -1521,7 +1522,7 @@ async function revokeWardenRoom(page, stay) {
     // Chromium can evict the previous document's network body on navigation.
     let snapshot
     await page.route(access, async route => {
-      const response = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+      const response = await fetchFixture(route,6000)
       snapshot = [response.status(), response.headers()["cache-control"], await response.json()]
       await route.fulfill({response})
     }, {times: 1})
@@ -1851,7 +1852,7 @@ async function teacherWindow(admin, north, reviewer) {
     tab.on("request",req=>{if(req.url()===url)seen.push([req.method(),req.headers()["x-tutor-expected-actor"]])})
     await mark.selectOption("late")
     await tab.route(url,async route=>{
-      const res = await route.fetch({timeout:6500,maxRetries:0,maxRedirects:0})
+      const res = await fetchFixture(route,6500)
       assert.equal(res.status(),200)
       await route.abort("failed")
     },{times:1})
@@ -2225,7 +2226,7 @@ async function appearance(context, name, sid, other, errors) {
       } else if (!readOutage) {
         // Send exactly one write to the isolated API, then lose its confirmation.
         await tab.route(api + "/theme", async route => {
-          const res = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+          const res = await fetchFixture(route,6000)
           committed = res.status()
           if (name === "north") return route.abort("failed")
           return route.fulfill({status: 503, json: {detail: "Confirmation unavailable"}})
@@ -2491,7 +2492,7 @@ async function exercise(browser, name, width, other) {
       // FastAPI accepts the PUT but the browser never receives its result.
       let accepted
       await page.route(bookingUrl, async route => {
-        const res = await route.fetch({timeout: 6000, maxRedirects: 0, maxRetries: 0})
+        const res = await fetchFixture(route,6000)
         accepted = res.status()
         await route.abort("failed")
       }, {times: 1})

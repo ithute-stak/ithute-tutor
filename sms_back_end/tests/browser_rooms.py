@@ -354,8 +354,8 @@ def check_records():
             limits = [(e.actor_id,e.details["changed"]) for e in changes
                       if {"maximum","backdate"}.intersection(e.details["changed"])]
             if name == "north":
-                assert limits == [(reviewer,["backdate"]), (reviewer,["maximum"]),
-                                  (reviewer,["backdate","maximum"])]
+                assert limits == [(reviewer,["backdate"]), (reviewer,["attendance_export","maximum"]),
+                                  (reviewer,["attendance_export","backdate","maximum"])]
             else:
                 assert not limits and all(e.actor_id == actor for e in changes)
             print("PASS leave revision audit", name, rules.revision, "consecutive changes, original limits restored")
