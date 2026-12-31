@@ -668,6 +668,9 @@ async function admissions(page, name, width, sid, other) {
     assert.equal((await accepted.json()).status, "accepted")
     assert.deepEqual(calls, [["PUT",decisionUrl]])
   }
+  const outcome = dialog.getByRole("status",{name:name==="north" ?
+    /The register shows this application as accepted/ : "Application accepted."})
+  await page.waitForFunction(el=>el===document.activeElement,await outcome.elementHandle(),{timeout:3500})
   await button("Placement and guardian").waitFor()
   page.off("request", track)
   await write(decision, expected, 412)

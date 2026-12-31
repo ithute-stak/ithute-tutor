@@ -59,6 +59,17 @@ function Desk({school,admin}:{school:string,admin:boolean}){
   const [error,setError]=useState("")
   const [revision,refresh]=useState(0)
   const [notice,setNotice]=useState("")
+  const reviewResult=useRef<HTMLDivElement>(null)
+  const changedApplication=useRef("")
+  // A saved decision replaces the task panel, including its focused button.
+  // Focus the result inside the same dialog after the notice is committed.
+  useEffect(()=>{
+    const changed=changedApplication.current
+    changedApplication.current=""
+    if(!notice||!changed||changed!==selected)return
+    const frame=requestAnimationFrame(()=>reviewResult.current?.focus())
+    return ()=>cancelAnimationFrame(frame)
+  },[revision,selected,notice])
   useEffect(()=>{
     const c=new AbortController()
     const opts={headers:headers(school),signal:c.signal}
@@ -98,7 +109,7 @@ function Desk({school,admin}:{school:string,admin:boolean}){
       <Button asChild variant="outline" className="h-10 @min-[44rem]/admissions:ml-auto"><Link href="/dashboard/students/admissions">Transfers</Link></Button>
     </nav>
     {error&&<p role="alert">{error} <Button variant="link" onClick={()=>refresh(v=>v+1)}>Retry</Button></p>}
-    {notice&&<p role="status" className="rounded-lg bg-muted p-3">{notice}</p>}
+    {notice&&!app&&<p role="status" className="rounded-lg bg-muted p-3">{notice}</p>}
     {options&&admin&&tab==="Applicant settings"&&<FormDialog title="Applicant settings" onDismiss={()=>setTab("Register")}><ApplicantSettings school={school}/></FormDialog>}
     {options&&admin&&tab==="Admission registers"&&<FormDialog title="Admission registers" onDismiss={()=>setTab("Register")} feedback={notice}>
       <RegisterEditor school={school} options={options} save={o=>{setOptions(o);setNotice("Register saved.")}}/>
@@ -107,9 +118,12 @@ function Desk({school,admin}:{school:string,admin:boolean}){
     {options&&tab==="New application"&&<FormDialog title="New application" onDismiss={()=>setTab("Register")}><AdmissionForm options={options} school={school}
       received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></FormDialog>}
     {options&&tab==="Register"&&<div className="space-y-4">
-      {app?<FormDialog title="Review application" onDismiss={()=>{setReturnTo(app.id);select("")}} feedback={notice}>
+      {app?<FormDialog title="Review application" onDismiss={()=>{setReturnTo(app.id);select("")}} feedback={notice} feedbackRef={reviewResult}>
         <Review key={app.id} app={app} school={school} admin={admin} options={options} update={update}
-          replace={current=>setRows(rows=>rows.map(row=>row.id===current.id?current:row))}/></FormDialog>:
+          replace={current=>{
+            if(current.status!==app.status)changedApplication.current=current.id
+            setRows(rows=>rows.map(row=>row.id===current.id?current:row))
+          }}/></FormDialog>:
       <section className={panel+" @container/register self-start"}>
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="mr-auto text-lg font-semibold">Application register</h2>
