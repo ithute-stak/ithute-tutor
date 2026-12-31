@@ -591,7 +591,8 @@ async function attendance(browser, width, backgroundSwitch = false) {
       return Response.json({detail: true, dates: [day], rows: ["absent", "leave", "unmarked"].map((status,i) => ({
         id: id(30+i), name: "North pupil " + i, days: {[day]: status},
         present: 0, late: 0, excused: 0, absent: i === 0 ? 1 : 0
-      }))}, {headers:{"X-Tutor-User-ID":id(99), "Cache-Control":"private, no-store"}})
+      }))}, {headers:{"X-Tutor-User-ID":id(99), "Cache-Control":"private, no-store",
+        "X-Tutor-Report-Scope":[sid,room,day.slice(0,7)].join("/")}})
     }
   }, async page => {
     await page.goto(origin + "/dashboard/students/attendance")

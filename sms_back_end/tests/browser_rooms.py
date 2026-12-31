@@ -375,14 +375,14 @@ def check_records():
             files = db.execute(text("""SELECT actor_id, details FROM tutor_access_log
                 WHERE school_id=:sid AND action='attendance.export_generated'
                 ORDER BY (details->>'revision')::int"""), {"sid":sid}).all()
-            assert len(files) == 3
-            assert [entry.details["detail"] for entry in files] == [False,True,True]
+            assert len(files) == 4
+            assert [entry.details["detail"] for entry in files] == [False,True,True,True]
             for entry in files:
                 assert entry.actor_id == actor
                 assert entry.details == dict(room=str(marks[0].classroom_id),month="2025-02",rows=3,
                                              revision=2 if entry.details["detail"] else 1,
                                              detail=entry.details["detail"])
-            print("PASS monthly export audit",name,"two downloaded, one withheld, actor, scope and counts only")
+            print("PASS monthly export audit",name,"two downloaded, two withheld, actor, scope and counts only")
             changes = db.execute(text("""SELECT actor_id, details FROM tutor_access_log
                 WHERE school_id=:sid AND action='learner_leave.configure'
                 ORDER BY (details->>'after')::int"""), dict(sid=sid)).all()

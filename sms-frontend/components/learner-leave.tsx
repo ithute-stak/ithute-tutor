@@ -18,7 +18,9 @@ type Rules={attendance_export?:boolean,attendance_detail:boolean,lessons:boolean
 type Entry={id:string,name?:string,category:string,reason:string,starts:string,ends:string,status:string,days:string[]}
 type Mine=Pick<Rules,"categories"|"maximum"|"reason_required"|"revision">&{enabled:boolean,requests:Entry[]}
 
-function useLeave<T>(school:string,path:string,onDecision?:()=>void){
+const reportScope=(school:string,room:string,day:string)=>[school,room,day.slice(0,7)].join("/")
+
+function useLeave<T>(school:string,path:string,onDecision?:()=>void,expectedScope?:string){
   const [data,set]=useState<T>()
   const actor=useAppSelector(state=>state.auth.user?.id)
   const {verifySchoolSession}=useSchoolWorkspace()
@@ -36,6 +38,10 @@ function useLeave<T>(school:string,path:string,onDecision?:()=>void){
     api.get<T>(base+path,{...scope,signal:controller.signal}).then(res=>{
       if(controller.signal.aborted)return
       if(res.headers["x-tutor-user-id"]!==actor){fail("Could not verify the account. Reload the workspace.");return}
+      if(expectedScope&&res.headers["x-tutor-report-scope"]!==expectedScope){
+        fail("Could not verify the school, class and month for this report.")
+        return
+      }
       set(res.data);fail("")
     }).catch(e=>{
       if(controller.signal.aborted)return
@@ -43,7 +49,7 @@ function useLeave<T>(school:string,path:string,onDecision?:()=>void){
       set(undefined);fail(failure(e))
     })
     return ()=>controller.abort()
-  },[school,path,version,family,actor])
+  },[school,path,version,family,actor,expectedScope])
   function reload(){refresh(n=>n+1)}
   async function save(action:string,body:object,source?:HTMLButtonElement){
     if(busy)return false
@@ -259,7 +265,7 @@ export function MonthlyReport({school,room,day}:{school:string,room:string,day:s
 }
 
 function ReportBody({school,room,day}:{school:string,room:string,day:string}){
-  const {data,error,reload}=useLeave<Sheet>(school,"/sheet?room="+room+"&month="+day)
+  const {data,error,reload}=useLeave<Sheet>(school,"/sheet?room="+room+"&month="+day,undefined,reportScope(school,room,day))
   const retry=useRef<HTMLButtonElement>(null)
   const result=useRef<HTMLDivElement>(null)
   const retried=useRef(false)
@@ -282,15 +288,15 @@ function ReportBody({school,room,day}:{school:string,room:string,day:string}){
   return <div role="region" ref={result} tabIndex={-1} aria-label={"Attendance report for "+day.slice(0,7)}
     aria-describedby={stopped?message:undefined} className="rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
     {stopped&&<p id={message} role="status">Download stopped. Check the refreshed report before trying again.</p>}
-    {data.export_revision!==undefined&&data.rows.length>0&&<SheetDownload
+    {data.export_revision!==undefined&&data.export_checksum&&data.rows.length>0&&<SheetDownload checksum={data.export_checksum}
       school={school} room={room} day={day} revision={data.export_revision} detail={data.detail}
       onStart={()=>setStopped(false)} refresh={()=>{setStopped(true);retried.current=true;reload()}}/>}
     <AttendanceSheet report={data} day={day}/>
   </div>
 }
 
-function SheetDownload({school,room,day,revision,detail,onStart,refresh}:{
-  school:string,room:string,day:string,revision:number,detail:boolean,onStart:()=>void,refresh:()=>void
+function SheetDownload({school,room,day,revision,checksum,detail,onStart,refresh}:{
+  school:string,room:string,day:string,revision:number,checksum:string,detail:boolean,onStart:()=>void,refresh:()=>void
 }){
   const actor=useAppSelector(state=>state.auth.user?.id)
   const {verifySchoolSession}=useSchoolWorkspace()
@@ -311,14 +317,22 @@ function SheetDownload({school,room,day,revision,detail,onStart,refresh}:{
       const file=await api.post<Blob>(base+"/sheet/export",{school_id:school,room,month:day,revision},
         {...config,responseType:"blob"})
       if(!visible())return
-      if(file.headers["x-tutor-user-id"]!==actor||file.data.type.split(";")[0]!=="text/csv"){
+      const scope=reportScope(school,room,day)
+      if(file.headers["x-tutor-user-id"]!==actor||file.headers["x-tutor-report-scope"]!==scope||
+        file.data.type.split(";")[0]!=="text/csv"){
         refresh()
         return
       }
-      // A policy or membership can change while the file is travelling.
+      // Verify the bytes against the displayed report, then recheck after
+      // generation for changes to marks, enrolment or approved leave.
+      const bytes=await crypto.subtle.digest("SHA-256",await file.data.arrayBuffer())
+      const actual=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("")
+      if(!visible())return
+      if(actual!==checksum){refresh();return}
       const current=await api.get<Sheet>(base+"/sheet?room="+room+"&month="+day,config)
       if(!visible())return
-      if(current.headers["x-tutor-user-id"]!==actor||current.data.export_revision!==revision||
+      if(current.headers["x-tutor-user-id"]!==actor||current.headers["x-tutor-report-scope"]!==scope||
+        current.data.export_checksum!==checksum||current.data.export_revision!==revision||
         current.data.detail!==detail||!await verifySchoolSession(source)){
         refresh()
         return

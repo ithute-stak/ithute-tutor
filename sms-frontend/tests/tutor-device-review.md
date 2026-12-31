@@ -48,6 +48,8 @@ On both devices, switch between two staff accounts with the same school and role
 
 Start with monthly downloads disabled. Verify that no button appears. Enable the download option alone and confirm the file contains only learner names with admission numbers and recorded totals. Enable daily detail separately and check an approved absence, an unmarked day and a date outside enrolment. The absence filter does not restrict the full monthly download. Confirm the screen reader explains the scope and announces the outcome.
 
+Change an approved leave decision in a second test tab without changing the download policy. Try to export the first tab's outdated report. Verify the file is withheld and focus returns to the current figures. Repeat with a correction while the file is being generated.
+
 Withdraw download access while the file is being prepared. No file should be offered after revalidation fails. Verify focus returns to the refreshed report with an explanation. Distinguish an audit event for generation from evidence of an actual download. Use an isolated profile with no cloud storage or spreadsheet sync and discard downloaded fixtures after the review.
 
 ## Evidence for the draft

@@ -1,5 +1,6 @@
 """School-local learner leave. A future approval never creates a future mark."""
 import csv
+from hashlib import sha256
 from io import StringIO
 from calendar import monthrange
 from datetime import date, timedelta
@@ -393,7 +394,7 @@ def _monthly_totals(db, sid, room, month):
     last=month.replace(day=monthrange(month.year,month.month)[1])
     rows=db.query(StudentAttendance,Person,Student).join(Person,Person.id==StudentAttendance.student_id).join(
         Student,Student.id==Person.id).filter(StudentAttendance.school_id==sid,StudentAttendance.classroom_id==room,
-        StudentAttendance.attendance_date.between(first,last)).order_by(Person.last_name,Person.first_name)
+        StudentAttendance.attendance_date.between(first,last)).order_by(Person.last_name,Person.first_name,Student.id)
     totals={}
     for m,p,s in rows:
         item=totals.setdefault(s.id,dict(id=s.id,name=f"{p.first_name} {p.last_name} · {s.admission_number}",
@@ -401,6 +402,10 @@ def _monthly_totals(db, sid, room, month):
         if m.status in ("present","absent","excused","late"):
             item[m.status]+=1
     return list(totals.values())
+
+
+def _report_scope(school_id, room, month):
+    return f"{school_id}/{room}/{month.isoformat()[:7]}"
 
 
 @router.get("/sheet")
@@ -413,8 +418,12 @@ def sheet(room: UUID, month: date, db: Session = Depends(get_db),
         response.headers["X-Tutor-User-ID"] = str(context.user_id)
     policy = config(db, context.school_id)
     report = _sheet(db, context.school_id, room, month, policy.attendance_detail)
+    if response is not None:
+        response.headers["X-Tutor-Report-Scope"] = _report_scope(context.school_id, room, month)
     if policy.attendance_export:
         report["export_revision"] = policy.revision
+        # A correction or leave decision can change the rows without changing policy.
+        report["export_checksum"] = sha256(_sheet_csv(report)).hexdigest()
     return report
 
 
@@ -497,7 +506,7 @@ def _sheet(db, sid, room, month, detail):
             item["days"][key] = "leave" if status != "excused" else "leave_excused"
 
     return dict(detail=True, dates=dates,
-                rows=sorted(rows.values(), key=lambda row: row["name"].casefold()))
+                rows=sorted(rows.values(), key=lambda row: (row["name"].casefold(), str(row["id"]))))
 
 class SheetExport(Scoped):
     room: UUID
@@ -545,4 +554,5 @@ def export_sheet(p: SheetExport, expected: UUID = Header(alias="X-Tutor-Expected
     return Response(content, media_type="text/csv", headers={
         "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff",
         "X-Tutor-User-Id":str(context.user_id),
+        "X-Tutor-Report-Scope":_report_scope(context.school_id, p.room, p.month),
         "Content-Disposition":f'attachment; filename="attendance-{period}.csv"'})

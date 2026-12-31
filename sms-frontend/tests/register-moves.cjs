@@ -210,13 +210,26 @@ module.exports = async function registerMoves(page, origin, request, sid, actor,
   const retry = button("Retry report")
   assert.equal(await retry.getAttribute("aria-describedby"),await error.getAttribute("id"))
   await focused(retry)
+  for (const wrong of [south.sid+"/"+from.id+"/2025-02", sid+"/"+to.id+"/2025-02", sid+"/"+from.id+"/2025-01"]) {
+    await page.route(uri(sheet),async route=>{
+      const res = await fetchFixture(route,6500)
+      assert.equal(res.headers()["x-tutor-report-scope"],sid+"/"+from.id+"/2025-02")
+      await route.fulfill({response:res,headers:{...res.headers(),"x-tutor-report-scope":wrong}})
+    },{times:1})
+    const previousRetry = await retry.elementHandle()
+    await page.keyboard.press("Enter")
+    await page.waitForFunction(el=>!el.isConnected,previousRetry,{timeout:4000})
+    await focused(retry)
+    assert.match(await error.innerText(),/school, class and month/)
+    assert.doesNotMatch(await dialog.innerText(),/Avery|Blake|Casey|Recorded days/)
+  }
   await page.keyboard.press("Enter")
   await focused(dialog.getByRole("region",{name:"Attendance report for 2025-02"}))
   await dialog.getByText("Recorded days · 2025-02").waitFor()
   assert.match(await dialog.innerText(),/Casey north/)
   page.off("request",monitor)
-  assert.deepEqual(calls,[[uri(sheet),"GET",actor],[uri(sheet),"GET",actor]])
-  console.log("PASS reports, previous actor denied, wrong reply concealed, explicit read-only retry and dated totals")
+  assert.deepEqual(calls,Array.from({length:5},()=>[uri(sheet),"GET",actor]))
+  console.log("PASS reports, previous actor denied, wrong account, school, class and month concealed, explicit read-only retry and dated totals")
   await page.keyboard.press("Escape")
   await dialog.waitFor({state:"hidden"})
 

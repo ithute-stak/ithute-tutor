@@ -17,7 +17,7 @@ type Row = {
   excused: number
   days?: Partial<Record<string, Status>>
 }
-export type Sheet = {export_revision?: number, detail: boolean, dates: string[], rows: Row[]}
+export type Sheet = {export_revision?: number, export_checksum?: string, detail: boolean, dates: string[], rows: Row[]}
 
 function StatusLabel({status}: {status: Status}) {
   return <span className={status === "absent" ? "font-semibold text-destructive" : "text-muted-foreground"}>

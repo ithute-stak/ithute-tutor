@@ -805,6 +805,9 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
         assert result.status_code == 200, (path.split("?")[0], result.status_code)
         assert result.headers["x-tutor-user-id"] == headers["X-Tutor-Expected-Actor"]
         assert result.headers["cache-control"] == "private, no-store"
+        if path.startswith(root+"sheet?"):
+            assert result.headers["x-tutor-report-scope"] == f"{sid}/{room}/{day[:7]}"
+            assert len(result.json()["export_checksum"]) == 64
         return result.json()
 
     original = read(manager, root+"rules", owner)
@@ -1218,6 +1221,7 @@ def check_shared_session(client, trust):
         ):
             assert response.status_code == status
             assert "x-tutor-user-id" not in response.headers and "content-disposition" not in response.headers
+            assert "x-tutor-report-scope" not in response.headers
             assert response.headers["content-type"].startswith("application/json")
             assert set(response.json()) == {"detail"}
             assert response.json()["detail"] != "Attendance downloads are disabled."

@@ -29,6 +29,7 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
   assert.equal(options.rooms.length, 1)
   const room = options.rooms[0].id
   const path = "learner-leave/sheet?room=" + room + "&month=" + date
+  const reportScope = [sid,room,date.slice(0,7)].join("/")
   const rules = await request(page, "learner-leave/rules", 200, sid)
   assert.equal(rules.attendance_detail, false)
   const button = label => page.getByRole("button", {name: label, exact: true})
@@ -47,6 +48,7 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
     assert.equal(response.headers()["cache-control"], "private, no-store")
     assert.equal(response.headers()["x-tutor-user-id"],actor)
     assert.equal(response.request().headers()["x-tutor-expected-actor"],actor)
+    assert.equal(response.headers()["x-tutor-report-scope"],reportScope)
     await dialog.getByText("Recorded days · 2025-02").waitFor()
     const data = await response.json()
     assert.equal(data.rows.length, 3)
@@ -146,6 +148,8 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
     assert.equal(reply.headers()["x-tutor-user-id"],actor)
     assert.equal(reply.request().headers()["x-tutor-expected-actor"],actor)
     assert.deepEqual(reply.request().postDataJSON(),{...payload,revision:view.export_revision})
+    assert.equal(reply.headers()["x-tutor-report-scope"],reportScope)
+    assert.equal(require("node:crypto").createHash("sha256").update(await reply.body()).digest("hex"),view.export_checksum)
     assert.equal(file.suggestedFilename(),"attendance-2025-02.csv")
     const contents = await require("node:stream/consumers").text(await file.createReadStream())
     const lines = contents.replace(/^\uFEFF/,"").trimEnd().split("\r\n")
@@ -169,6 +173,7 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
   }
   assert.equal(rules.attendance_export,false)
   assert.equal(totals.export_revision,undefined)
+  assert.equal(totals.export_checksum,undefined)
   await request(page,exportPath,403,sid,payload,"POST",actor)
   const exportRules = await request(page,"learner-leave/rules",200,sid,{...rules,attendance_export:true},"PUT")
   payload.revision = exportRules.revision
@@ -331,11 +336,30 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
   assert.equal(await list.count(),0)
   await close()
   await decide("Cancel", "cancelled")
+  assert.equal(approved.export_revision,original.export_revision)
+  assert.notEqual(approved.export_checksum,original.export_checksum)
+  // Replay a real previous report, either on opening the dialog or on
+  // revalidation. The CSV comes from the actual post-cancellation records.
+  const sheetUrl = origin+"/api/"+path
+  const stale = () => page.route(sheetUrl,r=>r.fulfill({json:approved,headers:{
+    "x-tutor-user-id":actor,"x-tutor-report-scope":reportScope,"cache-control":"private, no-store"
+  }}),{times:1})
+  if (name==="north") await stale()
+  assert.deepEqual(await report(),name==="north"?approved:original)
+  if (name==="south") await stale()
+  const previousButton = await csv.elementHandle()
+  const [candidate] = await Promise.all([page.waitForResponse(exportUrl),csv.click()])
+  assert.equal(candidate.status(),200)
+  await page.waitForFunction(el=>!el.isConnected,previousButton,{timeout:4000})
+  await dialog.getByRole("status").filter({hasText:"Download stopped."}).waitFor()
+  await dialog.getByText("2 absent · 0 unmarked · 3 on register").waitFor()
+  assert.equal(downloads.length,2)
+  console.log("PASS stale CSV withheld",name,"changed leave result with same export policy")
+  await close()
   assert.deepEqual(await report(), original)
   // Withdraw permission after the API has generated the file, before the
   // browser can act on it. The original detailed page must be replaced too.
   const oldButton = await csv.elementHandle()
-  const sheetUrl = origin+"/api/"+path
   await page.route(sheetUrl,async route=>{
     await request(page,"learner-leave/rules",200,sid,{...rules,revision:enabled.revision},"PUT")
     await route.continue()
