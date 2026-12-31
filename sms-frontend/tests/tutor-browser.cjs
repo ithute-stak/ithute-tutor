@@ -84,7 +84,7 @@ function speechProbe() {
     // Orca can still be announcing the checkbox after Chrome has moved on.
     // Keep the action boundary and required phrases, allow its queue to drain.
     const registrar = ["eligibility checked","approval control","admission decision"].includes(scenario)
-    const counters = {focus:0,check:0,approval:0,decision:0,defunct:0,tab:0}
+    const counters = {focus:0,check:0,approval:0,decision:0,defunct:0,tab:0,buttonFocus:0,ignored:0}
     const observed = []
     const deadline = performance.now() + (registrar ? 10000 : 4000)
     const remaining = new Set(phrases)
@@ -107,7 +107,11 @@ function speechProbe() {
             const entry = line.toLowerCase()
             if (entry.includes("object:state-changed:focused")) counters.focus++
             if (entry.includes("object:state-changed:checked")) counters.check++
-            if (entry.includes("approve")) counters.approval++
+            if (entry.includes("approve")) {
+              counters.approval++
+              if (entry.includes("focus")) counters.buttonFocus++
+              if (/ignore|skip|discard|suppress/.test(entry)) counters.ignored++
+            }
             if (entry.includes("application accepted")) counters.decision++
             if (entry.includes("defunct")) counters.defunct++
             if (/\btab\b/.test(entry)) counters.tab++
@@ -116,7 +120,7 @@ function speechProbe() {
           if (!speech) continue
           events++
           if (registrar && observed.length<24) {
-            const label = ["not checked","unchecked","checked","approve","application accepted",
+            const label = ["not checked","unchecked","checked","approve","application accepted","tab","space","decision",
               "button","flagged answers","dialog","focus mode","browse mode"].find(word=>speech.includes(word))
             observed.push(label||"other")
           }

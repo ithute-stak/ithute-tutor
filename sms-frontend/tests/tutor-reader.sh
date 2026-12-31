@@ -13,7 +13,7 @@ cleanup() {
   # own children before deleting their private home, even on test failure.
   local pid status=$?
   local -a children=()
-  for pid in "${reader:-}" "${windows:-}" "${pulse:-}" "${web:-}"; do
+  for pid in "${reader:-}" "${collector:-}" "${windows:-}" "${pulse:-}" "${web:-}"; do
     if [[ -n "$pid" ]] && kill "$pid" 2>/dev/null; then children+=("$pid"); fi
   done
   for _ in {1..40}; do
@@ -58,13 +58,41 @@ sleep 2
 kill -0 "$pulse"
 timeout -k 2s 10s spd-say -w "Speech test"
 orca --version
-orca --enable=speech --debug --debug-file="$work/reader.log" >"$work/console" 2>&1 &
+# The reader can buffer a regular debug file while the test waits for its
+# final utterance. Give it a private terminal for line buffering. Record
+# the unchanged byte stream immediately, without echo or newline conversion.
+python - "$work" <<'PY' &
+import os
+from pathlib import Path
+import sys
+import tty
+
+work = Path(sys.argv[1])
+master, slave = os.openpty()
+tty.setraw(slave)
+with (work / "reader.log").open("xb", buffering=0) as trace:
+    (work / "terminal").write_text(os.ttyname(slave))
+    while True:
+        chunk = os.read(master, 65536)
+        if not chunk:
+            break
+        trace.write(chunk)
+PY
+collector=$!
+for _ in {1..30}; do
+  [[ -s "$work/terminal" ]] && break
+  sleep .1
+done
+terminal=$(cat "$work/terminal")
+[[ "$terminal" =~ ^/dev/pts/[0-9]+$ && -c "$terminal" ]]
+orca --enable=speech --debug --debug-file="$terminal" >"$work/console" 2>&1 &
 reader=$!
 sleep 4
-kill -0 "$reader"
+kill -0 "$reader" "$collector"
+test -s "$work/reader.log"
 export ORCA_TRACE="$work/reader.log"
 timeout -k 4s 100s node tests/tutor-browser.cjs --reader | tee "$work/browser.log"
-kill -0 "$reader"
+kill -0 "$reader" "$collector"
 # Only expose fixed labels and counts. Keep raw accessibility logs in this
 # temporary directory, never in the Actions log or an uploaded artifact.
 python - "$work/reader.log" "$work/browser.log" <<'PY'
