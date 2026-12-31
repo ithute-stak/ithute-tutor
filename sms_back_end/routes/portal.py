@@ -6,7 +6,7 @@ from database.multi_tenant_school_management.models import Grade, Class, Student
 from utils.school_pdf import document
 from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from routes.service.school_actions import lock_family_read, verified_roles
+from routes.service.school_actions import lock_family_read, placement_key, verified_roles
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import ParentStudent, Person, SchoolClass, StudentEnrollment, Teacher
@@ -112,7 +112,8 @@ def _profile(db, sid, enrollment):
         SchoolClass, SchoolClass.class_id == Class.id).filter(
         SchoolClass.school_id == sid, Class.id == enrollment.class_id).first()
     year = db.query(AcademicYear.name).filter_by(school_id=sid, id=enrollment.academic_year_id).scalar()
-    return dict(admission_number=db.query(Student.admission_number).filter_by(id=enrollment.student_id).scalar(),
+    return dict(placement=placement_key(enrollment),
+                admission_number=db.query(Student.admission_number).filter_by(id=enrollment.student_id).scalar(),
                 grade=room[1] if room else None, classroom=room[0] if room else None,
                 year=year or enrollment.academic_year, start=enrollment.start_date)
 
@@ -368,9 +369,12 @@ def family_access(response: Response, db: Session = Depends(get_db),
     links, upcoming = _family_queries(db, context)
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Tutor-User-Id"] = str(context.user_id)
+    active = [row for _, row in links.with_entities(ParentStudent.student_id, StudentEnrollment)]
+    scheduled = [row for row, _ in upcoming]
     return dict(school_id=context.school_id,
-                active=sorted({row[0] for row in links.with_entities(ParentStudent.student_id).all()}),
-                scheduled=sorted({row[0] for row in upcoming.with_entities(StudentEnrollment.student_id).all()}))
+                active=sorted({row.student_id for row in active}),
+                scheduled=sorted({row.student_id for row in scheduled}),
+                placements=sorted(placement_key(row) for row in active + scheduled))
 
 
 def _portal(db, context):

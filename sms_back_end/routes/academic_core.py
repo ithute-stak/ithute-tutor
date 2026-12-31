@@ -776,10 +776,17 @@ def report_card(
     context: SchoolContext = Depends(get_school_context),
 ):
     if not context.is_platform_admin and context.role not in ACADEMIC_WRITERS:
+        lock_family_read(db, context)
         own = context.role in {"student", "prefect"} and context.user_id == student_id
         linked = context.role in {"parent", "guardian"} and db.query(ParentStudent).filter_by(
             school_id=context.school_id, student_id=student_id, parent_id=context.user_id).first()
         if not own and not linked:
+            raise HTTPException(403, "Report card access denied")
+        # An old term's placement is needed for its grading policy. It does
+        # not by itself authorize a learner or family after withdrawal.
+        if not db.query(StudentEnrollment.id).filter_by(
+                school_id=context.school_id, student_id=student_id,
+                is_current=True, status="active").first():
             raise HTTPException(403, "Report card access denied")
     term = _term(db, context.school_id, term_id)
     enrollment = report_enrollment(db, context.school_id, student_id, term)
@@ -1011,8 +1018,6 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
         # after waiting for any concurrent unlink or publication.
         lock_school(db, context.school_id)
         check_membership_after_lock(db, context)
-    elif context.role in ("student", "prefect"):
-        lock_family_read(db, context)
     card = report_card(student_id, term_id, db, context)
     published = download(db, context, student_id, term_id, inline, publication)
     if published is not None:

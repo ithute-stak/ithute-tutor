@@ -22,7 +22,7 @@ import {SchoolDownload} from "./school-download"
 import {sections,useSection} from "./parent-navigation"
 import api from "@/lib/axios-setup"
 
-type Profile={student_id:string,name:string,admission_number:string,grade:string,classroom:string,year:string,start:string}
+type Profile={student_id:string,placement?:string,name:string,admission_number:string,grade:string,classroom:string,year:string,start:string}
 type Statement={
   invoices:{checkout?:Offer|null,pdf_id?:string|null,number:string,year:string,description:string,due:string,billed:string,paid:string,balance:string,status:string}[]
   payments:{number:string,date:string,amount:string}[]
@@ -192,7 +192,8 @@ function FamilyView({id,actor}:{id:string,actor:string}){
   useLayoutEffect(()=>{
     if(!family)return
     const ids=(rows:Profile[])=>Array.from(new Set(rows.map(row=>row.student_id))).sort()
-    const scope={school_id:id,active:ids(family.children),scheduled:ids(family.scheduled)}
+    const placements=[...family.children,...family.scheduled].flatMap(row=>row.placement?[row.placement]:[]).sort()
+    const scope={school_id:id,active:ids(family.children),scheduled:ids(family.scheduled),placements}
     familyAccess.current=scope
     return ()=>{if(familyAccess.current===scope)familyAccess.current=null}
   },[id,family,familyAccess])

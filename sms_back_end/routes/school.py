@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from database.config.config import settings
-from database.multi_tenant_school_management.models import School, SchoolMembership, User
+from database.multi_tenant_school_management.models import School, SchoolMembership, StudentEnrollment, User
+from routes.service.school_actions import lock_family_read, placement_key
 from database.multi_tenant_school_management.schemas.school import (
     SchoolCreate,
     SchoolMembershipResponse,
@@ -100,7 +101,11 @@ def my_school_workspaces(
     return result
 
 
-@router.get("/workspace", response_model=SchoolWorkspaceResponse)
+class SessionWorkspace(SchoolWorkspaceResponse):
+    learner_placements: list[str] | None = None
+
+
+@router.get("/workspace", response_model=SessionWorkspace)
 def current_school_workspace(
     response: Response,
     context: SchoolContext = Depends(get_school_context),
@@ -114,7 +119,17 @@ def current_school_workspace(
     # Bind this response to the actor whose permissions were actually resolved.
     response.headers["X-Tutor-User-Id"] = str(context.user_id)
     response.headers["Cache-Control"] = "private, no-store"
-    return SchoolWorkspaceResponse(
+    # A change of class or withdrawal does not necessarily change the role.
+    placements = None
+    if context.role in ("student", "prefect"):
+        lock_family_read(db, context)
+        rows = db.query(StudentEnrollment).filter_by(
+            school_id=context.school_id, student_id=context.user_id).filter(
+            (StudentEnrollment.is_current.is_(True) & (StudentEnrollment.status == "active")) |
+            (StudentEnrollment.is_current.is_(False) & (StudentEnrollment.status == "scheduled")))
+        placements = sorted(placement_key(row) for row in rows)
+    return SessionWorkspace(
+        learner_placements=placements,
         school=school,
         role=context.role,
         is_platform_admin=context.is_platform_admin,

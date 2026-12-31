@@ -242,9 +242,13 @@ def check_restored_family(client, trust):
         assert allowed.headers["cache-control"] == "private, no-store"
         assert str(removed) not in allowed.text and "Private family test" not in allowed.text
         if path == access:
-            assert allowed.json() == dict(school_id=str(school), active=[str(retained)], scheduled=[])
+            rights = allowed.json()
+            [placement] = rights.pop("placements")
+            assert placement.startswith(str(retained)+"|")
+            assert rights == dict(school_id=str(school), active=[str(retained)], scheduled=[])
         elif path == portal:
             assert [c["student_id"] for c in allowed.json()["children"]] == [str(retained)]
+            assert allowed.json()["children"][0]["placement"] == placement
         else:
             assert not allowed.json()["enabled"] and allowed.json()["requests"] == []
     assert client.get(mine+str(removed), headers=scope).status_code == 403

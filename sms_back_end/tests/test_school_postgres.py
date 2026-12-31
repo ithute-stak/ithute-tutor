@@ -3004,6 +3004,38 @@ def exercise_activity(db,ctx,room,term,uid,learner):
         assert "no-store" in response.headers["Cache-Control"]
         return next(x for x in data["rows"] if x["student_id"]==uid and x["guardian"]==guardian)
     initial = activity()
+    # End just the placement in a savepoint. The identity, role, historical
+    # term, published PDF and family link remain valid in this fixture.
+    from database.multi_tenant_school_management.models import StudentEnrollment
+    from routes import portal, school
+    def places():
+        return school.current_school_workspace(Response(), learner, db).learner_placements
+    original_places = places()
+    assert original_places
+    savepoint = db.begin_nested()
+    try:
+        current = db.query(StudentEnrollment).filter_by(
+            school_id=sid, student_id=uid, is_current=True, status="active").one()
+        current.is_current, current.status = False, "completed"
+        current.end_date = current.start_date
+        db.flush()
+        assert places() != original_places
+        assert uid not in portal.family_access(Response(), db, parent)["active"]
+        with pytest.raises(HTTPException) as hidden:
+            portal.my_portal(db, learner)
+        assert hidden.value.status_code == 404
+        for audience in (learner, parent):
+            for read in (rr.ac.report_card, rr.ac.report_pdf):
+                with pytest.raises(HTTPException) as denied:
+                    read(uid, term, db, audience)
+                assert denied.value.status_code == 403
+        with pytest.raises(HTTPException) as stale:
+            track.confirm(uid,term,track.Receipt(publication=initial["stamp"]),db,parent)
+        assert stale.value.status_code == 403
+    finally:
+        savepoint.rollback()
+    assert places() == original_places
+    assert activity() == initial
     assert dashboard()["status"]=="off"
     assert initial["eligible"] and not initial["downloaded"]
     selection = track.Selection(keys=[initial["key"]])

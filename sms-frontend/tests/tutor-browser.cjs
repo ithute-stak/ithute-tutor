@@ -1657,7 +1657,7 @@ async function guardianReceipt(browser,width,recovery=false,switchAccount=false)
 // Mocked guardian responses in a real Next build. A reserved place
 // can be lost without a change to the selected learner or school role.
 async function parentRestoration(browser, width) {
-  const profile = (n,name) => ({student_id:id(n),name,year:"2027",admission_number:"P"+n,
+  const profile = (n,name) => ({student_id:id(n),placement:"place-"+n,name,year:"2027",admission_number:"P"+n,
     grade:"Grade-6",classroom:"A",start:"2027-01-01",attendance:{},attendance_days:[],
     statement:{balance:"0"},reports:[],assignments:[],schedule:[],currency:"LSL"})
   const children = [profile(81,"Avery Example"),profile(80,"Blake Example")]
@@ -1672,7 +1672,8 @@ async function parentRestoration(browser, width) {
     if(url.pathname.endsWith("/me")) return Response.json({portal:"parent",children,scheduled},{headers})
     if(url.pathname.endsWith("/access")) {
       if(offline) return Response.json({detail:"Unavailable"},{status:503})
-      return Response.json({school_id:north.id,active:[id(80),id(81)],scheduled:scheduled.map(s=>s.student_id)},{headers})
+      return Response.json({school_id:north.id,active:[id(80),id(81)],scheduled:scheduled.map(s=>s.student_id),
+        placements:[...children,...scheduled].map(child=>child.placement).sort()},{headers})
     }
     return Response.json({enabled:true,revision:1,requests:[],categories:["Trip"],maximum:null,reason_required:false},{headers})
   },async page=>{
@@ -1746,8 +1747,73 @@ async function parentRestoration(browser, width) {
     assert.equal(await choose.locator("option").count(),2)
     assert.equal(await page.getByText(/Casey Example/).count(),0)
     assert.equal(await reason.count(),0)
+    await open.click()
+    await reason.fill("Prior class")
+    children[0].placement = "new-place"
+    children[0].classroom = "B"
+    await Promise.all([page.waitForResponse(origin+"/api/portal/me",{timeout:9000}),restore()])
+    await open.waitFor()
+    assert.equal(await choose.locator("option").count(),2)
+    assert.equal(await reason.count(),0)
+    console.log("PASS guardian class change with unchanged links",width)
     console.log("PASS guardian offline recovery and reserved learner removal",width,
       width===1280?"visible poll":submitting?"submit preflight":"history restore")
+  })
+}
+
+// Keep identity and permissions constant while changing only the learner's place.
+async function learnerRestoration(browser,width) {
+  const headers = {"X-Tutor-User-Id":id(99),"Cache-Control":"private, no-store"}
+  let places = ["original"]
+  let offline = false
+  let reads = 0
+  await staff(browser,width,"student",async (url,req)=>{
+    if(url.pathname!=="/api/portal/me") return
+    assert.equal(req.method(),"GET")
+    reads++
+    if(!places.length) return Response.json({detail:"No current placement"},{status:404,headers})
+    const original = places[0]==="original"
+    return Response.json({portal:"student",student_id:id(99),name:"Sample Student",year:"2027",
+      admission_number:"S1",grade:"Grade-6",classroom:original?"A":"B",start:"2027-01-01",
+      currency:"LSL",attendance:{},attendance_days:[],assignments:[],submissions:[],lessons:[],
+      subjects:{},study_plans:[],learning:false,schedule:[],results:[],reports:original?[{
+        id:id(87),name:"Original",start:"2027-01-01",average:null,subjects:[],
+        publication:"2027-01-12T14:05:06.123456+02:00"
+      }]:[]},{headers})
+  },async page=>{
+    await page.route(origin+"/api/schools/workspace",route=>offline ?
+      route.fulfill({status:503,json:{detail:"Offline"}}) :
+      route.fulfill({headers,json:{id:id(10),school:north,school_id:north.id,role:"student",
+        is_default:true,is_platform_admin:false,capabilities:[],learner_placements:places}}))
+    await page.goto(origin+"/dashboard?learn=results")
+    const report = page.getByRole("button",{name:/^Download Original .* report$/})
+    await report.waitFor()
+    const initial = reads
+    const guard = page.getByRole("dialog",{name:"School session"})
+    const retry = guard.getByRole("button",{name:"Try again"})
+    async function suspend() {
+      offline = true
+      await page.evaluate(()=>{
+        window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}))
+        window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))
+      })
+      await retry.waitFor()
+      assert.ok(!await report.isVisible())
+      offline = false
+    }
+    await suspend()
+    await retry.press("Enter")
+    await guard.waitFor({state:"hidden"})
+    await report.waitFor()
+    assert.equal(reads,initial)
+    await suspend()
+    places = width===390 ? [] : ["moved"]
+    await Promise.all([page.waitForResponse(origin+"/api/portal/me",{timeout:9000}),retry.press("Enter")])
+    if(places.length) await page.getByText("No report cards yet.").waitFor()
+    else await page.getByRole("alert").filter({hasText:"contact your school office"}).waitFor()
+    assert.equal(await page.getByText(/Original · 2027/).count(),0)
+    assert.equal(await report.count(),0)
+    console.log("PASS learner offline retry and placement",width,places.length?"move":"removal")
   })
 }
 
@@ -1866,6 +1932,7 @@ async function main() {
       await visibleBookingSwitch(engine, 390)
       await teacherCorrection(engine, 390)
       await parentRestoration(engine, 390)
+      await learnerRestoration(engine, 390)
       await guardianReceipt(engine,390,true)
       console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
     } finally {
@@ -1888,6 +1955,7 @@ async function main() {
       await visibleBookingSwitch(browser, width)
       await teacherCorrection(browser, width)
       await parentRestoration(browser, width)
+      await learnerRestoration(browser, width)
       await guardianReceipt(browser,width)
       await guardianReceipt(browser,width,true)
       await guardianReceipt(browser,width,width===1280,true)

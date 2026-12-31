@@ -239,7 +239,7 @@ async def exercise_last_seat(clients, ids):
         print("PASS restored last seat", name, "one placement, one waitlist, one guardian and number, audit matched")
 
 
-async def exercise_move_races(first, reviewer, ids):
+async def exercise_move_races(first, reviewer, learner, guardian, ids):
     """Two distinct authorized sessions on the restored copy, with both lock orders."""
     from database.session import SessionLocal
     from routes.workspace_access import lock_admins
@@ -273,6 +273,30 @@ async def exercise_move_races(first, reviewer, ids):
     rows = await roster(source)
     assert len(rows) == 2 and len(await roster(target)) == 1
     url = path + "/" + source["id"]
+    [child] = [row["id"] for row in rows if row["name"] == "Blake north"]
+    for browser, account in ((learner, "learner-north"), (guardian, "parent-north")):
+        signed = await browser.post("/api/auth/school/login", json={
+            "email":account+"@example.org", "password":os.environ["BROWSER_PASSWORD"]})
+        assert signed.status_code == 200
+
+    async def placement(room):
+        space = await learner.get("/api/schools/workspace", headers=headers(child))
+        assert space.status_code == 200 and space.headers["x-tutor-user-id"] == child
+        assert space.headers["cache-control"] == "private, no-store"
+        workspace = space.json()
+        assert workspace["role"] == "student" and workspace["school"]["id"] == str(sid)
+        [key] = workspace["learner_placements"]
+        assert key.split("|")[0:4] == [child, room["enrollment"], "active", room["class_id"]]
+        family = await guardian.get("/api/portal/family/access")
+        assert family.status_code == 200 and family.json()["active"] == [child]
+        assert family.json()["placements"] == [key]
+        mine = await learner.get("/api/portal/me", headers=headers(child))
+        assert mine.status_code == 200 and mine.json()["placement"] == key
+        assert (await learner.get("/api/portal/me", headers=headers(other))).status_code == 403
+        return key
+
+    [original] = [row for row in rows if row["id"] == child]
+    old_key = await placement(dict(enrollment=original["enrollment"], class_id=source["id"]))
 
     async def wait_for_blocked(db, count, task):
         # Observe the actual waiter chain in this disposable database. Timing
@@ -329,6 +353,9 @@ async def exercise_move_races(first, reviewer, ids):
     moved = await roster(target)
     assert sorted(r["name"] for r in moved) == ["Blake north","Casey north"]
     assert all(r["current"] and r["status"] is None for r in moved)
+    [current] = [row for row in moved if row["id"] == child]
+    assert await placement(dict(enrollment=current["enrollment"], class_id=target["id"])) != old_key
+    print("PASS learner and guardian placement changed across actual transfer with unchanged school and role")
     after = await roster(source, "2025-02-03")
     history = lambda items: sorted((r["id"],r["enrollment"],r["status"]) for r in items)
     assert history(after) == history(before)
@@ -394,7 +421,9 @@ async def exercise(stack):
 
     api = FastAPI(openapi_url=None)
     api.router.routes.extend(r for r in auth.router.routes if r.path == "/auth/school/login")
-    from routes import school_classes, academic_core
+    from routes import school_classes, academic_core, school, portal
+    api.router.routes.extend(r for r in school.router.routes if r.path == "/schools/workspace")
+    api.router.routes.extend(r for r in portal.router.routes if r.path in ("/portal/me", "/portal/family/access"))
     api.router.routes.extend(r for r in school_classes.router.routes
                              if r.path == "/school-classes/{school_class_id}/capacity" and "PATCH" in r.methods)
     api.router.routes.extend(r for r in academic_core.router.routes
@@ -502,7 +531,7 @@ async def exercise(stack):
                 sent["starts"], sent["ends"]]
     print(f"PASS mixed {8 * ROUNDS} requests in {elapsed:.1f}s, {2 * ROUNDS} races, records and audit matched")
     async with asyncio.timeout(18):
-        await exercise_move_races(clients[0], await client(), ids)
+        await exercise_move_races(clients[0], await client(), await client(), await client(), ids)
     await exercise_receipts(clients, ids)
     async with asyncio.timeout(20):
         await exercise_last_seat(clients, ids)

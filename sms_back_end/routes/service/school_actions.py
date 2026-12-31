@@ -5,7 +5,7 @@ from fastapi import Depends, Header, HTTPException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from database.multi_tenant_school_management.models import School
+from database.multi_tenant_school_management.models import School, StudentEnrollment
 from utils.school_context import SchoolContext, require_school_roles
 
 
@@ -30,6 +30,13 @@ def check_membership_after_lock(db: Session, ctx: SchoolContext) -> None:
         WHERE id=:membership AND school_id=:school AND user_id=:actor AND is_active AND role=:role
     """), dict(membership=ctx.membership_id, school=ctx.school_id, actor=ctx.user_id, role=ctx.role)):
         raise HTTPException(403, "School permissions changed. Reload the workspace.")
+
+
+def placement_key(placement: StudentEnrollment) -> str:
+    """Comparable server snapshot for browser revalidation, never an access grant."""
+    return "|".join(str(value) if value is not None else "" for value in (
+        placement.student_id, placement.id, placement.status, placement.class_id,
+        placement.academic_year_id, placement.start_date, placement.end_date))
 
 
 def lock_family_read(db: Session, ctx: SchoolContext) -> None:

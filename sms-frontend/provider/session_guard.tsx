@@ -7,12 +7,12 @@ import { useAppSelector } from "@/store/hooks"
 import type { SchoolMembership, SchoolWorkspace } from "@/types/school-workspace"
 import styles from "./session_guard.module.css"
 
-function permissions(workspace: SchoolWorkspace) {
+function permissions(workspace: SchoolWorkspace & {learner_placements?: string[] | null}) {
   return JSON.stringify([workspace.school.id, workspace.role, workspace.is_platform_admin,
-    [...(workspace.capabilities ?? [])].sort()])
+    [...(workspace.capabilities ?? [])].sort(), workspace.learner_placements ?? null])
 }
 
-export type FamilyAccess = {school_id:string, active:string[], scheduled:string[]}
+export type FamilyAccess = {school_id:string, active:string[], scheduled:string[], placements?:string[]}
 export type TeacherRegister = {school_id:string, room:string, assignment:string, day:string}
 
 export type BoardingAccess = {
@@ -188,6 +188,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
           if (!shown || access.headers.get("X-Tutor-User-Id") !== userId ||
               allowed.school_id !== family.school_id || allowed.school_id !== shown.school_id ||
               JSON.stringify(allowed.active) !== JSON.stringify(shown.active) ||
+              JSON.stringify(allowed.placements ?? []) !== JSON.stringify(shown.placements ?? []) ||
               JSON.stringify(allowed.scheduled) !== JSON.stringify(shown.scheduled)) return resetWorkspace()
         }
 
