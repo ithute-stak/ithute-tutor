@@ -38,8 +38,9 @@ def snapshot(name):
             SELECT actor_id, details->>'id' FROM tutor_access_log WHERE action='booking.cancel'
         """)).one()
         assert cancelled[0] == actor and cancelled[1] not in {str(row.id) for row in records}
-        assert len(log) == len(records) + 1 == len(set(log))
-        assert set(log) == {(actor, str(row.id)) for row in records} | {tuple(cancelled)}
+        from collections import Counter
+        expected = [(actor, str(row.id)) for row in records] + [tuple(cancelled)] * 2
+        assert Counter(tuple(row) for row in log) == Counter(expected)
         assert len({row.id for row in records}) == len(records)
         return str(sid), {str(row.id): row for row in records}
 

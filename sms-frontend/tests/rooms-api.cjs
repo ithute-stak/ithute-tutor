@@ -1465,6 +1465,92 @@ async function scheduleRecovery(page, sid, actor, date, period, focused, createT
   console.log("PASS schedule recovery", page.viewportSize().width, "skip, conflict, cancellation and restoration, no replay")
 }
 
+// Move another occurrence into the skipped slot. Interrupt the accepted
+// write and then let a competing revision win before a second move.
+async function moveOccurrence(page, sid, actor, original, destination, period, room, focused) {
+  const button = name => page.getByRole("button", {name, exact:true})
+  const dialog = page.getByRole("dialog")
+  const url = origin + "/api/rooms/booking"
+  const calendar = date => origin + "/api/rooms?day=" + date
+  const read = date => request(page,"rooms?day="+date,200,sid,undefined,"GET",actor)
+  const source = await read(original)
+  assert.deepEqual(source.lessons.map(row=>row.period),[period])
+  const competingDate = "2025-02-12"
+  const check = button("Check calendar")
+  const save = button("Save booking")
+  const notice = page.getByRole("status").filter({hasText:"The lesson moved to "+destination})
+  const writes = []
+  const capture = r => { if (r.url()===url) writes.push(r.method()) }
+  await page.getByLabel("School date").fill(original)
+  await button("Move lesson").click()
+  await dialog.locator('select[name="room"]').selectOption(room)
+  await dialog.getByLabel("People attending").fill("8")
+  await dialog.getByLabel("Booking date").fill(destination)
+  let committed, payload
+  await page.route(url,async route=>{
+    payload = route.request().postDataJSON()
+    const response = await fetchFixture(route,6000)
+    committed = response.status()
+    await route.abort("failed")
+  },{times:1})
+  page.on("request",capture)
+  await save.click()
+  await check.waitFor()
+  await focused(check)
+  assert.equal(committed,200)
+  assert.equal(payload.original,original)
+  assert.equal(payload.period,period)
+  // A stale destination has the right date and identity but lacks the link.
+  await page.route(calendar(destination),route=>route.fulfill({
+    headers:{"X-Tutor-User-Id":actor,"X-Tutor-School-Id":sid},
+    json:{day:destination,bookings:[]}
+  }),{times:1})
+  await page.keyboard.press("Enter")
+  const retry = button("Retry")
+  await retry.waitFor()
+  await focused(retry)
+  assert.equal(await save.count(),0)
+  assert.equal(await button("Move lesson").count(),0)
+  await page.keyboard.press("Enter")
+  await notice.waitFor()
+  await focused(notice)
+  assert.deepEqual(writes,["PUT"])
+  page.off("request",capture)
+  const [moved] = (await read(destination)).bookings
+  assert.deepEqual([moved.period,moved.original,moved.revision],[period,original,1])
+  await button("View moved lesson").click()
+  await button("Reschedule").click()
+  await dialog.getByLabel("Booking date").fill(competingDate)
+  // Independent editor changes the same reservation after this form opened.
+  await request(page,"rooms/booking",200,sid,{...payload,id:moved.id,revision:1,size:9},"PUT",actor)
+  page.on("request",capture)
+  const [conflict] = await Promise.all([page.waitForResponse(url),save.click()])
+  assert.equal(conflict.status(),409)
+  await check.waitFor()
+  await focused(check)
+  const reads = []
+  const trace = req => {
+    if(req.url().startsWith(origin+"/api/rooms?")) {
+      reads.push([req.url(),req.method(),req.headers()["x-tutor-expected-actor"]])
+    }
+  }
+  page.on("request",trace)
+  await page.keyboard.press("Enter")
+  await notice.waitFor()
+  await focused(notice)
+  page.off("request",trace)
+  page.off("request",capture)
+  assert.deepEqual(reads,[original,destination,competingDate].map(date=>[calendar(date),"GET",actor]))
+  assert.deepEqual(writes,["PUT","PUT"])
+  assert.deepEqual((await read(competingDate)).bookings,[])
+  await button("View moved lesson").click()
+  await page.getByText("Rescheduled lesson · 9 attending",{exact:true}).waitFor()
+  const [current] = (await read(destination)).bookings
+  assert.deepEqual([current.id,current.revision,current.size],[moved.id,2,9])
+  console.log("PASS linked move recovery",page.viewportSize().width,"stale destination refused, three dates checked, competing edit retained")
+  return current
+}
+
 async function linkedBookings(page, seed, other, actor, focused) {
   const sid = seed.school_id
   const date = "2025-02-11"
@@ -1493,8 +1579,14 @@ async function linkedBookings(page, seed, other, actor, focused) {
   // Use the actual assessment dialog for the conflicting attempt and the retry.
   await page.getByLabel("School date").fill(date)
   await page.getByText("Weekly period", {exact: true}).waitFor()
-  await scheduleRecovery(page, sid, actor, date, plan.lessons[0].period, focused,
-    () => save(200, {purpose:"Temporary class", starts:"11:00", ends:"12:00"}))
+  const originalDay = "2025-02-18"
+  const period = plan.lessons[0].period
+  await scheduleRecovery(page, sid, actor, date, period, focused,
+    () => moveOccurrence(page,sid,actor,originalDay,date,period,seed.room,focused))
+  const source = () => request(page,"rooms?day="+originalDay,200,sid,undefined,"GET",actor)
+  assert.deepEqual((await source()).changes.map(row=>[row.period,row.moved_to]),[[period,null]])
+  await request(page,"rooms/restore",200,sid,{school_id:sid,original:originalDay,period},"POST",actor)
+  assert.deepEqual((await source()).lessons,plan.lessons)
   assert.deepEqual((await read()).bookings, [])
   const exams = page.locator("details").filter({hasText: "Assessments on this date"})
   await exams.locator("summary").click()

@@ -1170,9 +1170,9 @@ def check_shared_session(client, trust):
                     WHERE school_id=:sid AND action IN ('booking.save','booking.cancel','lesson.skip','lesson.restore')
                     ORDER BY id
                 """), {"sid": sid}).all()
-                assert len(rows) == 5 and len(events) == 9
+                assert len(rows) == 5 and len(events) == 11
                 assert sorted(event["action"] for event in events) == (
-                    ["booking.cancel"] + ["booking.save"] * 6 + ["lesson.restore", "lesson.skip"])
+                    ["booking.cancel"] + ["booking.save"] * 7 + ["lesson.restore"] * 2 + ["lesson.skip"])
                 snapshots.append((rows, events))
         return snapshots
 
@@ -1246,7 +1246,7 @@ def check_shared_session(client, trust):
     with SessionLocal() as db:
         admin_scope(db, "north")
         assert db.scalar(text("SELECT count(*) FROM room_bookings")) == 5
-        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 6
+        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 7
         assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.cancel'")) == 1
         from collections import Counter
         events = db.execute(text("""

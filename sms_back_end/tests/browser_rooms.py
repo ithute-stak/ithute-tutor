@@ -289,7 +289,7 @@ def check_records():
                 SELECT actor_id, details->>'id' FROM tutor_access_log
                 WHERE school_id=:sid AND action='booking.save'
             """), {"sid": sid}).all()
-            assert len(saved) == 5 and len(audited) == 6
+            assert len(saved) == 5 and len(audited) == 7
             cancelled = db.execute(text("""
                 SELECT actor_id, details->>'id' FROM tutor_access_log
                 WHERE school_id=:sid AND action='booking.cancel'
@@ -299,7 +299,9 @@ def check_records():
             assert saved[2].purpose in ("Race A", "Race B")
             assert [row.purpose for row in saved[3:]] == ["Science practical", "After assessment"]
             assert saved[3].assessment and sum(r.assessment is not None for r in saved) == 1
-            assert set(audited) == {(actor, str(row.id)) for row in saved} | {tuple(cancelled)}
+            from collections import Counter
+            expected_saves = [(actor, str(row.id)) for row in saved] + [tuple(cancelled)] * 2
+            assert Counter(tuple(row) for row in audited) == Counter(expected_saves)
             period = db.execute(text("SELECT id FROM timetable_entries WHERE school_id=:sid"),
                                 {"sid":sid}).scalar_one()
             assert db.scalar(text("SELECT count(*) FROM lesson_changes WHERE school_id=:sid"), {"sid":sid}) == 0
@@ -310,9 +312,8 @@ def check_records():
             """), {"sid":sid}).all()
             assert [tuple(row) for row in actions] == [
                 ("lesson.skip",actor,str(period)), ("booking.cancel",actor,cancelled[1]),
-                ("lesson.restore",actor,str(period))]
-            print("PASS booking audit", name, "five retained, one cancelled, skip and restore in order, exact actor")
-            from collections import Counter
+                ("lesson.restore",actor,str(period)), ("lesson.restore",actor,str(period))]
+            print("PASS booking audit", name, "five retained, one moved, edited and cancelled, both lessons restored, exact actor")
             from routes.schedule import rules as scheduling_rules
             lab, hall = db.execute(text("""
                 SELECT id, name, facilities, revision FROM school_rooms

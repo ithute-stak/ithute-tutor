@@ -21,7 +21,8 @@ type Calendar={rules:Rules,assessments:Exam[],interviews:Period[],changes:(Perio
 type PendingSlot={day:string,room:string,starts:string,ends:string}
 type SettingsReview={review:"room"|"rules",day:string}
 type ActionReview={review:"cancel"|"skip"|"restore",day:string,target:string}
-type CalendarReview=SettingsReview|ActionReview
+type MoveReview={review:"move",day:string,target:string,requested:string,previous:string}
+type CalendarReview=SettingsReview|ActionReview|MoveReview
 type CalendarNotice={id:string}|{unconfirmed:true}|CalendarReview
 
 // A fresh read establishes the current state, never who made the change.
@@ -68,6 +69,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
   const [pending,setPending]=useState<PendingSlot|CalendarReview>()
   const [notice,setNotice]=useState<CalendarNotice>()
   const reviewNotice=useRef<HTMLParagraphElement>(null)
+  const moveCheck=useRef<MoveReview|null>(null)
   useEffect(()=>{
     if(data&&notice&&"review" in notice)reviewNotice.current?.focus()
   },[data,notice])
@@ -125,20 +127,44 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
   useEffect(()=>{
     if(!actor)return
     const ctl=new AbortController()
-    api.get<Calendar>(root,{headers:{...roomHeaders(school,actor),"Cache-Control":"no-cache"},params:{day:day||undefined},signal:ctl.signal})
-      .then(r=>{
-        if(ctl.signal.aborted)return
-        if(!matchesCalendar(r,school,actor,day)){
-          load(undefined)
-          fail("Could not verify this calendar. Retry to check the school and account.")
-          return
-        }
-        load(r.data)
+    const move=moveCheck.current
+    async function read(date:string){
+      const reply=await api.get<Calendar>(root,{
+        headers:{...roomHeaders(school,actor),"Cache-Control":"no-cache"},params:{day:date||undefined},
+        signal:ctl.signal,skipAuthRefresh:!!move
       })
-      .catch(e=>{if(!ctl.signal.aborted)fail(failure(e))})
+      if(!matchesCalendar(reply,school,actor,date))return null
+      return reply.data
+    }
+    async function refreshDay(){
+      const source=await read(day)
+      if(!source||!move)return source
+      // A competing edit can put the occurrence on a third date. Require
+      // agreement between the original exception and its linked reservation.
+      const actual=source.changes.find(row=>row.period===move.target)?.moved_to
+      const dates=new Set([day,move.previous,move.requested])
+      if(actual)dates.add(actual)
+      for(const date of dates){
+        const view=date===day?source:await read(date)
+        if(!view||ctl.signal.aborted)return null
+        const linked=view.bookings.filter(row=>row.period===move.target&&row.original===day)
+        if(linked.length!==(actual===date?1:0))return null
+      }
+      return source
+    }
+    refreshDay().then(view=>{
+      if(ctl.signal.aborted)return
+      if(!view){fail("Could not verify this calendar. Retry to check the school and account.");return}
+      load(view)
+    }).catch(e=>{
+      if(ctl.signal.aborted)return
+      if(move&&denied(e)){window.location.reload();return}
+      fail(failure(e))
+    })
     return ()=>ctl.abort()
   },[school,day,version,actor])
   function change(date:string,result?:CalendarNotice){
+    moveCheck.current=result&&"review" in result&&result.review==="move"?result:null
     setNotice(result)
     load(undefined);select(date);fail("");refresh(v=>v+1)
   }
@@ -235,6 +261,10 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
       }else if((dialog.kind==="rules"||dialog.kind==="room")&&unknown){
         setPending({review:dialog.kind,day:data.day})
         fail("Could not confirm the save. Check calendar to discard this draft and review current settings before editing again.")
+      }else if(dialog.kind==="booking"&&(lesson?.period||item?.period)&&(unknown||status===409)){
+        setPending({review:"move",target:(lesson?.period??item?.period)!,day:item?.original??data.day,
+          requested:String(values.day),previous:data.day})
+        fail((unknown?"Could not confirm the move.":failure(e))+" Check calendar to compare the dates before editing again.")
       }else if(dialog.kind==="booking"&&unknown){
         setPending({day:String(values.day),room:String(values.room),
           starts:wallTime(String(values.starts)),ends:wallTime(String(values.ends))})
@@ -281,7 +311,8 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
     <h2 className="font-semibold">Daily schedule</h2>
     {data.changes.map(c=><p key={c.period} className="flex flex-wrap items-center gap-3">
       {c.starts.slice(0,5)} · {label(c.assignment!)} · {c.moved_to?"Moved to "+c.moved_to:"Skipped"}
-      {!c.moved_to&&<Button variant="outline" onClick={()=>open({kind:"restore",lesson:c})}>Restore lesson</Button>}
+      {c.moved_to?<Button variant="outline" onClick={()=>change(c.moved_to!)}>View moved lesson</Button>:
+        <Button variant="outline" onClick={()=>open({kind:"restore",lesson:c})}>Restore lesson</Button>}
     </p>)}
     {!events.length&&<p>No periods or reservations on this date.</p>}
     {events.map((x,i)=>{
