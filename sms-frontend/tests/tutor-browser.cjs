@@ -1256,6 +1256,22 @@ async function booking(browser, width) {
     await page.goto(origin + "/dashboard/timetable")
     await button("Rooms and bookings").click()
     await page.getByText("Weekly period", {exact: true}).waitFor()
+    if (!readerMode) {
+      async function verifyLabel(scope, name) {
+        const field = scope.getByLabel(name,{exact:true})
+        await scope.locator("label").filter({hasText:new RegExp("^"+name+"$")}).click()
+        assert.ok(await field.evaluate(el=>el===document.activeElement),name+" label did not focus control")
+      }
+      await verifyLabel(page,"Term")
+      await keyboardOpen(button("Add period"))
+      const editor = page.getByRole("dialog")
+      await editor.waitFor()
+      for (const name of ["Teaching assignment","Day","Start","End","Room"]) await verifyLabel(editor,name)
+      await scanScreen(page,"period-fields")
+      await page.keyboard.press("Escape")
+      await editor.waitFor({state:"hidden"})
+      console.log("PASS timetable labels",width,"term and five period fields")
+    }
     const book = button("Book room")
     await keyboardOpen(book)
     const dialog = page.getByRole("dialog")
