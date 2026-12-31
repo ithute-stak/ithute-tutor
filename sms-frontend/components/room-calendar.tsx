@@ -9,6 +9,7 @@ import {failure} from "./school-services"
 import {Button} from "./ui/button"
 import {Input} from "./ui/input"
 import {FormDialog} from "./ui/form-dialog"
+import {focusStatus} from "@/lib/focus-status"
 
 import type {TeachingAssignment} from "@/api/academic"
 
@@ -93,7 +94,9 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
   const reviewNotice=useRef<HTMLParagraphElement>(null)
   const dateCheck=useRef<MoveReview|EditReview|null>(null)
   useEffect(()=>{
-    if(data&&notice&&"review" in notice)reviewNotice.current?.focus()
+    // The loading panel and its focused retry button have just unmounted.
+    // Publish the updated description before sending focus to the result.
+    if(data&&notice&&"review" in notice&&reviewNotice.current)return focusStatus(reviewNotice.current)
   },[data,notice])
   const recoveryId=useId()
   const retryCalendar=useRef<HTMLButtonElement>(null)

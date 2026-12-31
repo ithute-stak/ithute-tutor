@@ -63,8 +63,14 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
     let focusFrame = 0
     let actionFocus: HTMLElement | undefined
 
-    function mask() {
+    function stopFocus() {
       cancelAnimationFrame(focusFrame)
+      document.removeEventListener("keydown", stopFocus, true)
+      document.removeEventListener("pointerdown", stopFocus, true)
+    }
+
+    function mask() {
+      stopFocus()
       // Hide synchronously, before the page can be restored from the history cache.
       active?.abort()
       active = undefined
@@ -82,20 +88,31 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       // Make the original control visible before close() tries to focus it.
       document.body.classList.remove(styles.locked)
       cover.close()
+      const interruptedAction = !!actionFocus
       const target = actionFocus ?? previousFocus
       actionFocus = undefined
       if (restoreFocus && target) {
-        // The initiating control can be replaced during a render. Resolve the
-        // same action by ID only while focus is otherwise stranded on the body.
+        // Closing the native cover and re-enabling a form can both move focus.
+        // Repair a delayed loss on the body or the dialog itself, but never
+        // override keyboard or pointer navigation during the return.
         const deadline = performance.now() + 350
+        let initial = true
         function restore() {
-          if (!target || cover.open || document.hidden || document.activeElement !== document.body) return
+          if (!target || cover.open || document.hidden) return stopFocus()
           const control = target.isConnected ? target : target.id ? document.getElementById(target.id) : null
-          control?.focus({ preventScroll: true })
-          if (document.activeElement === document.body && performance.now() < deadline) {
-            focusFrame = requestAnimationFrame(restore)
+          const current = document.activeElement
+          const dialog = control?.closest('[role="dialog"]')
+          if (control && current !== control) {
+            const stranded = current === document.body || current === dialog
+            if (!stranded && !(initial && interruptedAction && dialog?.contains(current))) return stopFocus()
+            control.focus({ preventScroll: true })
           }
+          initial = false
+          if (performance.now() < deadline) focusFrame = requestAnimationFrame(restore)
+          else stopFocus()
         }
+        document.addEventListener("keydown", stopFocus, true)
+        document.addEventListener("pointerdown", stopFocus, true)
         if (target.isConnected && document.activeElement !== target) target.focus({ preventScroll: true })
         focusFrame = requestAnimationFrame(restore)
       }
@@ -286,7 +303,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
         // A successful preflight hands focus to the pending write. Its
         // refreshed form can contain a replacement with the same button ID.
         // A later keyboard retry still restores the original action normally.
-        if (verified && returnTo) cancelAnimationFrame(focusFrame)
+        if (verified && returnTo) stopFocus()
         return verified
       },
       begin() {
@@ -332,7 +349,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       window.removeEventListener("pageshow", restored)
       active?.abort()
       active = undefined
-      cancelAnimationFrame(focusFrame)
+      stopFocus()
       reveal()
     }
   }, [scope, userId, onMemberships, switchGuard, boardingAccess, teacherRegister, familyAccess])
