@@ -877,20 +877,21 @@ async function review(browser, width) {
     await button("Documents").click()
     await button("Verify").last().click()
     await dialog.getByText("Transfer letter · verified", {exact: true}).waitFor()
-    await button("Decision").click()
+    await keyboardOpen(button("Decision"))
     assert.ok(await button("Approve").isDisabled())
-    await flag.focus()
+    // Tab across the task controls instead of jumping over the replaced
+    // document panel. The checkbox must be reachable before any save.
+    for (let step=0;step<6 && !await flag.evaluate(el=>el===document.activeElement);step++) {
+      await page.keyboard.press("Tab")
+      if (readerMode) await page.waitForTimeout(350)
+    }
+    assert.ok(await flag.evaluate(el=>el===document.activeElement))
     if (readerMode) await page.waitForTimeout(750)
     await page.keyboard.press("Space")
     assert.ok(await flag.isChecked())
     const approval = button("Approve")
     assert.ok(await approval.isEnabled())
-    // Restore desktop focus after the synthetic replacement upload.
-    if (readerMode) {
-      await page.bringToFront()
-      await require("./isolated-browser.cjs").focusChrome()
-      await page.waitForTimeout(750)
-    }
+    if (readerMode) await page.waitForTimeout(1000)
     assert.ok(await flag.evaluate(el=>el===document.activeElement))
     const readySpeech = speechProbe()
     await approvalKey(page,"Tab")
@@ -2221,11 +2222,19 @@ async function teacherCorrection(browser, width) {
 
 async function main() {
   if (readerMode) {
-    const browser = await chromium.launch({channel: "chrome", headless: false, slowMo: 90,
+    const start = () => chromium.launch({channel: "chrome", headless: false, slowMo: 90,
       args: ["--force-renderer-accessibility=complete", "--disable-background-networking", "--ozone-platform=x11"]})
+    // Keep the registrar in a separate accessibility tree. In particular,
+    // a window closing on a school switch must not own the approval cursor.
+    const registrar = await start()
+    try {
+      await review(registrar, 1280)
+    } finally {
+      await registrar.close()
+    }
+    const browser = await start()
     try {
       await attendance(browser, 1280, true)
-      await review(browser, 1280)
       await occupancy(browser, 1280)
       await booking(browser, 1280)
       await guardianReceipt(browser,390,true)
