@@ -11,31 +11,73 @@ from psycopg2 import sql
 
 SOURCE = "tutor_browser_test"
 RESTORED = "tutor_browser_restore"
-RUNTIME = f"postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/{RESTORED}"
 
 
-def restore(container, *, schema_only=False):
+def runtime_url(*, cold=False):
+    port = 55433 if cold else 55432
+    return f"postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:{port}/{RESTORED}"
+
+
+RUNTIME = runtime_url()
+
+
+def prepare_cold_cluster(source, target):
+    if not re.fullmatch(r"[0-9a-f]{12}(?:[0-9a-f]{52})?", target) or target == source:
+        raise RuntimeError("Requires two distinct Actions services")
+    with closing(connect(SOURCE)) as original, closing(connect("postgres", cold=True)) as fresh:
+        with original.cursor() as src, fresh.cursor() as dest:
+            for cursor in (src, dest):
+                cursor.execute("SELECT system_identifier FROM pg_control_system()")
+            if src.fetchone() == dest.fetchone():
+                raise RuntimeError("Expected a separate recovery cluster")
+            dest.execute("""
+                SELECT count(*) > 0 AND bool_and(error IS NULL AND auth_method = 'scram-sha-256')
+                FROM pg_hba_file_rules
+            """)
+            if dest.fetchone() != (True,):
+                raise RuntimeError("Recovery service must use SCRAM")
+            dest.execute("""
+                SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = 'browser_runtime')
+                    OR EXISTS (SELECT FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres')
+            """)
+            if dest.fetchone() != (False,):
+                raise RuntimeError("Expected a fresh recovery service")
+    # No global role dump. Only recreate the fixture login. The archive
+    # itself must restore all grants, revocations and school policies.
+    with closing(connect("postgres", cold=True)) as setup:
+        setup.set_session(readonly=False)
+        with setup.cursor() as cursor:
+            cursor.execute("""
+                CREATE ROLE browser_runtime LOGIN PASSWORD 'runtime_ci_only'
+                NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+            """)
+        setup.commit()
+    print("PASS independent empty cluster, SCRAM and newly created restricted login")
+
+
+def restore(container, *, schema_only=False, cold_container=None):
     # Use the service's own PostgreSQL tools. No host mount, backup file or artifact.
-    def run(tool, *args, data=b""):
+    def run(service, tool, *args, data=b""):
         return subprocess.run(
-            ["docker", "exec", "-i", container, tool, "-h", "/var/run/postgresql",
+            ["docker", "exec", "-i", service, tool, "-h", "/var/run/postgresql",
              "-U", "postgres", *args],
             input=data, stdout=subprocess.PIPE, check=True, timeout=25,
         ).stdout
 
     started = monotonic()
     target = "tutor_browser_schema_restore" if schema_only else RESTORED
-    run("createdb", "--template=template0", target)  # Refuse to reuse any database.
+    destination = container if cold_container is None else cold_container
+    run(destination, "createdb", "--template=template0", target)  # Refuse to reuse any database.
     options = ["--schema-only"] if schema_only else []
-    dump = run("pg_dump", "--format=custom", "--lock-wait-timeout=5s", *options, SOURCE)
-    run("pg_restore", "--exit-on-error", "--single-transaction", "--dbname", target, data=dump)
+    dump = run(container, "pg_dump", "--format=custom", "--lock-wait-timeout=5s", *options, SOURCE)
+    run(destination, "pg_restore", "--exit-on-error", "--single-transaction", "--dbname", target, data=dump)
     kind = "schema" if schema_only else "logical"
     print(f"PASS recovery fresh {kind} restore in {monotonic() - started:.2f}s")
     return target
 
 
-def connect(database):
-    db = psycopg2.connect(host="127.0.0.1", port=55432, dbname=database,
+def connect(database, *, cold=False):
+    db = psycopg2.connect(host="127.0.0.1", port=55433 if cold else 55432, dbname=database,
                           user="postgres", password="browser_ci_only", connect_timeout=4,
                           options="-c statement_timeout=5000 -c lock_timeout=2000")
     db.set_session(readonly=True, isolation_level="REPEATABLE READ")
@@ -293,10 +335,10 @@ def compare_definitions(src, dest):
     print("PASS recovery definitions", counts)
 
 
-def compare():
+def compare(*, cold=False):
     # The authenticated browser job has stopped writing. Compare actual rows, including
     # duplicates, without printing their values or credentials on any mismatch.
-    with closing(connect(SOURCE)) as original, closing(connect(RESTORED)) as recovered:
+    with closing(connect(SOURCE)) as original, closing(connect(RESTORED, cold=cold)) as recovered:
         with original.cursor() as src, recovered.cursor() as dest:
             catalog = """
                 SELECT n.nspname, c.relname, c.relkind, c.relrowsecurity, c.relforcerowsecurity,
@@ -370,15 +412,16 @@ def check_documents(db, actor, sid, foreign):
         raise AssertionError("Foreign document visible after restore")
 
 
-def verify_runtime():
-    os.environ["DATABASE_URL"] = RUNTIME
+def verify_runtime(*, cold=False):
+    runtime = runtime_url(cold=cold)
+    os.environ["DATABASE_URL"] = runtime
     from sqlalchemy import text
     from sqlalchemy.engine import make_url
     from sqlalchemy.exc import DBAPIError
     from database.session import SessionLocal, engine
     from browser_rooms import admin_scope, check_records
 
-    if engine.url != make_url(RUNTIME):
+    if engine.url != make_url(runtime):
         raise RuntimeError("Unexpected runtime configuration")
     check_records()
     schools = {}
@@ -391,6 +434,12 @@ def verify_runtime():
                 SELECT application_id, id FROM application_evidence WHERE school_id=:sid LIMIT 1
             """), {"sid": sid}).one()
             assert db.scalar(text("SELECT current_user")) == "browser_runtime"
+            assert db.scalar(text("""
+                SELECT rolcanlogin AND NOT (rolsuper OR rolbypassrls OR rolreplication
+                    OR rolcreaterole OR rolcreatedb)
+                    AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid)
+                FROM pg_roles r WHERE rolname = current_user
+            """)), "Unexpected runtime privileges"
             assert db.scalar(text("SELECT row_security_active('room_bookings')"))
             assert not db.scalar(text("""
                 SELECT has_table_privilege(current_user,'tutor_access_log','UPDATE,DELETE,TRUNCATE')
@@ -447,9 +496,16 @@ if __name__ == "__main__":
                 compare_definitions(src, dest)
         rehearse_layout_drift(target)
         sys.exit(0)
-    if sys.argv[1:]:
+    cold = sys.argv[1:] == ["--cold"]
+    if sys.argv[1:] and not cold:
         raise RuntimeError("Unexpected restore options")
-    restore(container)
-    compare()
-    verify_runtime()
-    compare()  # Recheck the entire fixture after both rollback probes.
+    destination = None
+    if cold:
+        destination = os.getenv("PG_COLD_CONTAINER", "")
+        prepare_cold_cluster(container, destination)
+    restore(container, cold_container=destination)
+    compare(cold=cold)
+    verify_runtime(cold=cold)
+    compare(cold=cold)  # Recheck the entire fixture after both rollback probes.
+    if cold:
+        print("PASS independent cluster restore with restricted two-school audits and files")

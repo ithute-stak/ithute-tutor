@@ -129,8 +129,41 @@ for line in trace:
         key = next((k for k, terms in categories.items() if any(t in item for t in terms)), "other")
         counts[key] += 1
 print("Orca diagnostic line groups", counts)
+# Attribute diagnostic lines to the same byte windows as the speech probes.
+# Only log allowlisted action labels and aggregate counts, never trace content.
+required = {
+    "eligibility checked", "approval control", "admission decision",
+    "attendance filter", "attendance offline retry", "checkout conflict",
+    "booking conflict", "booking revision", "cancellation recovery",
+    "cancellation result", "guardian receipt retry", "guardian receipt recovered",
+}
+seen = set()
+previous = 0
+defunct_in_actions = 0
+for marker in Path(sys.argv[2]).read_text().splitlines():
+    if not marker.startswith("ORCA_WINDOW "):
+        continue
+    _, begin, end, action = marker.split(" ", 3)
+    begin, end = int(begin), int(end)
+    if action not in required or action in seen or not previous <= begin < end <= len(raw):
+        raise SystemExit("Invalid or repeated Orca action window")
+    seen.add(action)
+    previous = end
+    window = raw[begin:end].decode(errors="replace").lower().splitlines()
+    failures = [line for line in window if "failed" in line or "exception" in line]
+    stale = sum(any(term in line for term in categories["defunct"]) for line in failures)
+    defunct_in_actions += stale
+    speech = sum("speech output:" in line for line in window)
+    focus = sum("object:state-changed:focused" in line for line in window)
+    print("Orca action", action, "speech", speech, "focus", focus, "defunct diagnostics", stale)
+    if not speech:
+        raise SystemExit("No speech in checked window for " + action)
+if seen != required:
+    raise SystemExit("Missing Orca action windows: " + ", ".join(sorted(required - seen)))
+print("Orca defunct diagnostics during checked actions", defunct_in_actions, "of", counts["defunct"])
 # Distinguish an actual Python traceback from a trace keyword. Report
 # only fixed buckets. Never print speech, paths, exception text or stacks.
+tracebacks = 0
 for source, lines in (("debug", trace), ("console", Path(sys.argv[1]).with_name("console").read_text(errors="replace").splitlines())):
     stacks = [n for n, line in enumerate(lines) if "Traceback (most recent call last):" in line]
     kinds = dict.fromkeys(["defunct", "bus", "speech", "object", "focus", "other"], 0)
@@ -145,6 +178,7 @@ for source, lines in (("debug", trace), ("console", Path(sys.argv[1]).with_name(
         excerpt = " ".join(stack)
         key = next((k for k in kinds if k in categories and any(term in excerpt for term in categories[k])), "other")
         kinds[key] += 1
+    tracebacks += len(stacks)
     print("Orca Python traceback markers", source, len(stacks), kinds)
 spoken = [line.split("SPEECH OUTPUT:", 1)[1].lower()
           for line in trace if "SPEECH OUTPUT:" in line]
@@ -176,4 +210,6 @@ for name, phrases in workflows.items():
         missing.append(name)
 if missing:
     raise SystemExit("No verified Tutor speech for " + ", ".join(missing))
+if tracebacks:
+    raise SystemExit("Unexpected Python traceback in private screen reader logs")
 PY

@@ -133,6 +133,7 @@ function speechProbe() {
           }
         }
         if (!remaining.size) {
+          console.log("ORCA_WINDOW", start, offset, scenario)
           console.log("PASS Orca feedback", scenario)
           return
         }

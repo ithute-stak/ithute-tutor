@@ -55,6 +55,18 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres -d tutor_browser_test"
           --health-interval 5s --health-timeout 3s --health-retries 10
+      recoverydb:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: browser_ci_only
+          POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
+          PGPASSWORD: browser_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - "127.0.0.1:55433:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     defaults:
       run:
         working-directory: sms-frontend
@@ -188,6 +200,16 @@ jobs:
           PG_CONTAINER: ${{ job.services.postgres.id }}
           PYTHONPATH: .
         run: timeout -k 5s 140s python tests/browser_recovery.py
+      - name: Restore the same two schools on an independent PostgreSQL cluster
+        id: cold
+        if: ${{ !cancelled() && steps.recovery.outcome == 'success' }}
+        working-directory: sms_back_end
+        timeout-minutes: 3
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          PG_COLD_CONTAINER: ${{ job.services.recoverydb.id }}
+          PYTHONPATH: .
+        run: timeout -k 5s 140s python -u tests/browser_recovery.py --cold
       - name: Verify real middleware through isolated TLS and synthetic identity
         id: proxy
         if: ${{ !cancelled() && steps.recovery.outcome == 'success' }}
