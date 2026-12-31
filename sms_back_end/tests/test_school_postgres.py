@@ -2484,7 +2484,11 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
         if future:
             from routes.portal import my_portal
             from utils.school_context import SchoolContext
-            scheduled = my_portal(db,SchoolContext(sid,"guardian",entry.scheduled_guardian_id))
+            from fastapi import Response
+            from routes.portal import family_access
+            from routes.school import current_school_workspace
+            family_actor = SchoolContext(sid, "guardian", entry.scheduled_guardian_id)
+            scheduled = my_portal(db, family_actor)
             assert len(scheduled["scheduled"])==2 and not scheduled["children"]
             assert all(item["classroom"]=="North" and item["admission_number"].startswith("2027")
                        for item in scheduled["scheduled"])
@@ -2495,14 +2499,35 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
             assert preview["admission_number"].startswith("2027")
             assert set(preview) == {"portal", "status", "student_id", "name", "admission_number",
                                     "grade", "classroom", "year", "start"}
+            def placement_state():
+                [key] = current_school_workspace(Response(), account, db).learner_placements
+                scope = family_access(Response(), db, family_actor)
+                assert scope["school_id"] == sid and key in scope["placements"]
+                assert len(set(scope["placements"])) == 2
+                return key, scope
+
+            before, reserved = placement_state()
+            siblings = sorted(row["student_id"] for row in scheduled["scheduled"])
+            assert reserved["scheduled"] == siblings and not reserved["active"]
+            assert reserved["placements"] == sorted(row["placement"] for row in scheduled["scheduled"])
             assert intake_calendar.activate_due(db,sid)==0
+            assert placement_state() == (before, reserved)
             assert db.query(StudentEnrollment).filter_by(status="scheduled").count()==2
             clock[0]=date(2027,1,1)
             assert intake_calendar.activate_due(db,sid)==2
             active = my_portal(db, account)
             assert "assignments" in active and active["admission_number"] == preview["admission_number"]
+            after, admitted = placement_state()
+            assert after != before and set(reserved["placements"]).isdisjoint(admitted["placements"])
+            assert admitted["active"] == siblings and not admitted["scheduled"]
+            children = my_portal(db, family_actor)["children"]
+            assert admitted["placements"] == sorted(row["placement"] for row in children)
+            def events():
+                return set(db.scalars(text("SELECT id FROM tutor_access_log WHERE school_id=:sid"), {"sid":sid}))
+            recorded = events()
             assert intake_calendar.activate_due(db,sid)==0
             db.flush()
+            assert placement_state() == (after, admitted) and events() == recorded
         assert db.query(ParentStudent).filter_by(school_id=sid).count()==2
         from utils.auth.local_school import start, current, COOKIE
         from routes.portal import my_portal
@@ -2517,6 +2542,11 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
             guardian=current(visitor,portal_db)
             family=select_school(portal_db,guardian,b)
             assert family.role=="guardian" and len(my_portal(portal_db,family)["children"])==2
+            if future:
+                assert family_access(Response(), portal_db, family) == admitted
+                with pytest.raises(HTTPException) as foreign:
+                    select_school(portal_db, guardian, a)
+                assert foreign.value.status_code == 403
 
 
 def test_school_reset(workspace):

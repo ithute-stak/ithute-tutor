@@ -1766,7 +1766,7 @@ async function parentRestoration(browser, width) {
 // Keep identity and permissions constant while changing only the learner's place.
 async function learnerRestoration(browser,width) {
   const headers = {"X-Tutor-User-Id":id(99),"Cache-Control":"private, no-store"}
-  let places = ["original"]
+  let places = ["reserved"]
   let offline = false
   let reads = 0
   await staff(browser,width,"student",async (url,req)=>{
@@ -1774,6 +1774,9 @@ async function learnerRestoration(browser,width) {
     assert.equal(req.method(),"GET")
     reads++
     if(!places.length) return Response.json({detail:"No current placement"},{status:404,headers})
+    if(places[0]==="reserved") return Response.json({portal:"student",status:"scheduled",
+      student_id:id(99),name:"Sample Student",year:"2027",admission_number:"S1",
+      grade:"Grade-6",classroom:"A",start:"2027-01-01"},{headers})
     const original = places[0]==="original"
     return Response.json({portal:"student",student_id:id(99),name:"Sample Student",year:"2027",
       admission_number:"S1",grade:"Grade-6",classroom:original?"A":"B",start:"2027-01-01",
@@ -1789,8 +1792,9 @@ async function learnerRestoration(browser,width) {
         is_default:true,is_platform_admin:false,capabilities:[],learner_placements:places}}))
     await page.goto(origin+"/dashboard?learn=results")
     const report = page.getByRole("button",{name:/^Download Original .* report$/})
-    await report.waitFor()
-    const initial = reads
+    const reserved = page.getByText("Place reserved",{exact:true})
+    await reserved.waitFor()
+    assert.equal(await report.count(),0)
     const guard = page.getByRole("dialog",{name:"School session"})
     const retry = guard.getByRole("button",{name:"Try again"})
     async function suspend() {
@@ -1803,6 +1807,20 @@ async function learnerRestoration(browser,width) {
       assert.ok(!await report.isVisible())
       offline = false
     }
+    const previewReads = reads
+    await suspend()
+    await retry.press("Enter")
+    await guard.waitFor({state:"hidden"})
+    await reserved.waitFor()
+    assert.equal(reads,previewReads)
+    assert.equal(await report.count(),0)
+    await suspend()
+    places = ["original"]
+    await Promise.all([page.waitForResponse(origin+"/api/portal/me",{timeout:9000}),retry.press("Enter")])
+    await report.waitFor()
+    assert.equal(await reserved.count(),0)
+    console.log("PASS learner reserved preview, unchanged retry and activation",width)
+    const initial = reads
     await suspend()
     await retry.press("Enter")
     await guard.waitFor({state:"hidden"})
