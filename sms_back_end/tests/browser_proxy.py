@@ -1054,7 +1054,17 @@ def check_queued_boarding(manager, admin, school):
     booking = calendar["bookings"][0]
     assert board["manage"] and scope["enabled"] and board["policy"]["billing"] == "estimate"
     assert len(board["stays"]) == 2 and len(calendar["bookings"]) == 3
-    for path in paths:
+    destination = "/api/rooms?day=2027-01-21&review_booking=" + booking["id"]
+    def review():
+        reply = manager.get(destination, headers=headers)
+        assert reply.status_code == 200 and reply.headers["cache-control"] == "private, no-store"
+        assert reply.headers["x-tutor-user-id"] == str(admin) and reply.headers["x-tutor-school-id"] == str(sid)
+        view = reply.json()
+        assert view["review_booking"] == dict(id=booking["id"], day=calendar["day"], revision=booking["revision"])
+        assert view["bookings"] == []
+        return view
+    original = review()
+    for path in (*paths, destination):
         wrong = manager.get(path, headers={**headers, "X-Tutor-Expected-Actor":str(reviewer)})
         assert wrong.status_code == 403 and "x-tutor-user-id" not in wrong.headers
         assert "x-tutor-school-id" not in wrong.headers
@@ -1066,7 +1076,10 @@ def check_queued_boarding(manager, admin, school):
 
     room = dict(school_id=str(sid), expected_actor=str(admin), hostel="North", room="Stale room", beds=["A"])
     policy = dict(board["policy"], expected_actor=str(admin), due_days=7)
-    attempts = [(path, None) for path in paths] + [
+    attempts = [(path, None) for path in (*paths, destination)] + [
+        ("/api/rooms/booking", dict(school_id=str(sid), id=booking["id"], revision=booking["revision"],
+                                   room=booking["room"], day="2027-01-21", starts="13:00", ends="14:00",
+                                   size=7, purpose="Queued revision")),
         (root+"/rooms", room), (root+"/policy", policy),
         ("/api/rooms/room", dict(school_id=str(sid), name="Stale lab", capacity=8, revision=0)),
         ("/api/rooms/rules", dict(calendar["rules"], opens="07:00")),
@@ -1095,7 +1108,7 @@ def check_queued_boarding(manager, admin, school):
                 assert admin_scope(db, "north-reviewer") == (reviewer, sid)
                 change(db, "registrar", "school_admin")
 
-    assert snapshot() == before
+    assert snapshot() == before and review() == original
     with SessionLocal() as db:
         admin_scope(db, "north-reviewer")
         rows = db.execute(text("""SELECT id,action,actor_id,subject_id,details->>'expected_role',details->>'role'
@@ -1104,7 +1117,7 @@ def check_queued_boarding(manager, admin, school):
         assert Counter(tuple(row)[1:] for row in rows if row.id not in previous) == {
             ("staff.access",reviewer,admin,"school_admin","registrar"):len(attempts),
             ("staff.access",reviewer,admin,"registrar","school_admin"):len(attempts)}
-    print("PASS queued calendar, skip, restore, cancel, room settings, scheduling rules and boarding denied, original views and audit preserved")
+    print("PASS queued calendar, reschedule, review, skip, restore, cancel, room settings, scheduling rules and boarding denied, original views and audit preserved")
 
 
 def check_shared_session(client, trust):
@@ -1170,9 +1183,10 @@ def check_shared_session(client, trust):
                     WHERE school_id=:sid AND action IN ('booking.save','booking.cancel','lesson.skip','lesson.restore')
                     ORDER BY id
                 """), {"sid": sid}).all()
-                assert len(rows) == 5 and len(events) == 11
+                saves, cancels = (10, 2) if name == "north" else (7, 1)
+                assert len(rows) == 5 and len(events) == saves + cancels + 3
                 assert sorted(event["action"] for event in events) == (
-                    ["booking.cancel"] + ["booking.save"] * 7 + ["lesson.restore"] * 2 + ["lesson.skip"])
+                    ["booking.cancel"] * cancels + ["booking.save"] * saves + ["lesson.restore"] * 2 + ["lesson.skip"])
                 snapshots.append((rows, events))
         return snapshots
 
@@ -1246,8 +1260,8 @@ def check_shared_session(client, trust):
     with SessionLocal() as db:
         admin_scope(db, "north")
         assert db.scalar(text("SELECT count(*) FROM room_bookings")) == 5
-        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 7
-        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.cancel'")) == 1
+        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 10
+        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.cancel'")) == 2
         from collections import Counter
         events = db.execute(text("""
             SELECT actor_id, school_id, details->>'active', details->>'expected_role', details->>'role'
@@ -1284,7 +1298,7 @@ def check_shared_session(client, trust):
     denied = client.get("/api/schools/mine")
     assert denied.status_code == 401 and "x-tutor-user-id" not in denied.headers
     print("PASS private membership responses before revocation, after removal and at expiry")
-    print("PASS stale reschedules after revocation, switch and expiry left ten bookings and ten audit events intact")
+    print("PASS stale reschedules after revocation, switch and expiry left ten bookings and all scheduling audit events intact")
     print("PASS workspace identity through TLS for both school roles, absent on 401/403/409")
     print("PASS two-school proxy selection, role isolation, scoped revocation, denied stale save, audit and expiry")
 

@@ -1467,6 +1467,146 @@ async function scheduleRecovery(page, sid, actor, date, period, focused, createT
 
 // Move another occurrence into the skipped slot. Interrupt the accepted
 // write and then let a competing revision win before a second move.
+async function reviewReschedule(page, seed, actor, focused, other) {
+  const sid = seed.school_id
+  const button = name => page.getByRole("button", {name, exact:true})
+  const dialog = page.getByRole("dialog")
+  const save = button("Save booking")
+  const check = button("Check calendar")
+  const root = origin + "/api/rooms"
+  const source = "2027-01-20", requested = "2027-01-21", third = "2027-01-22"
+  const read = date => request(page,"rooms?day="+date,200,sid,undefined,"GET",actor)
+  const writes = [], reads = []
+  const capture = req => {
+    if (req.url() === root + "/booking") writes.push([req.method(),req.postDataJSON().revision])
+    if (req.url().startsWith(root+"?") && req.url().includes("review_booking=")) {
+      const h = req.headers()
+      reads.push([req.url(),req.method(),h["x-school-id"],h["x-tutor-expected-actor"],h["cache-control"]])
+    }
+  }
+  const expected = (id, ...dates) => dates.map(d=>[root+"?day="+d+"&review_booking="+id,"GET",sid,actor,"no-cache"])
+  const edit = async (purpose, date) => {
+    const item = page.getByRole("article").filter({hasText:purpose})
+    await item.getByRole("button",{name:"Reschedule"}).click()
+    await dialog.getByLabel("Booking date").fill(date)
+  }
+  const review = async text => {
+    await focused(check)
+    assert.ok(await dialog.getByLabel("Booking date").isDisabled())
+    await page.keyboard.press("Enter")
+    const notice = page.getByRole("status").filter({hasText:text})
+    await notice.waitFor()
+    await focused(notice)
+    assert.equal(await save.count(),0)
+  }
+  const retained = (await read(day)).bookings[1]
+  assert.equal(retained.purpose,"Lab practical")
+  if (other) {
+    const foreign = await request(page,"rooms?day="+day+"&review_booking="+other,200,sid,undefined,"GET",actor)
+    assert.deepEqual(foreign.review_booking,{id:other,day:null,revision:null})
+    assert.ok(foreign.bookings.every(row=>row.id!==other))
+    await edit(retained.purpose,requested)
+    await page.route(root+"/booking",route=>route.abort("failed"),{times:1})
+    page.on("request",capture)
+    await save.click()
+    await check.waitFor()
+    await review("The original booking is still listed.")
+    page.off("request",capture)
+    assert.deepEqual(writes,[["PUT",1]])
+    assert.deepEqual(reads,expected(retained.id,day,requested))
+    assert.deepEqual((await read(day)).bookings[1],retained)
+    assert.deepEqual((await read(requested)).bookings,[])
+    console.log("PASS reschedule recovery", "foreign ID indistinguishable from missing, unchanged booking, no repeat write")
+    return retained.id
+  }
+
+  const purpose = "Editor fixture"
+  const {id} = await request(page,"rooms/booking",200,sid,
+    {...seed,day:source,purpose,starts:"13:00",ends:"14:00"},"PUT",actor)
+  await page.getByLabel("School date").fill(source)
+  await edit(purpose,requested)
+  let stored
+  await page.route(root+"/booking",async route=>{
+    stored = (await fetchFixture(route,6000)).status()
+    await route.abort("failed")
+  },{times:1})
+  page.on("request",capture)
+  await save.click()
+  await check.waitFor()
+  await focused(check)
+  assert.equal(stored,200)
+  const destination = root+"?day="+requested+"&review_booking="+id
+  // An independent reviewer commits after the first GET and before the second.
+  await page.route(destination,async route=>{
+    northFixture("--move-booking")
+    await route.continue()
+  },{times:1})
+  await page.keyboard.press("Enter")
+  const retry = button("Retry")
+  await retry.waitFor()
+  await focused(retry)
+  assert.equal(await button("Reschedule").count(),0)
+  assert.deepEqual(reads,expected(id,source,requested))
+  await page.keyboard.press("Enter")
+  const current = page.getByRole("status").filter({hasText:"The booking has changed."})
+  await current.waitFor()
+  await focused(current)
+  assert.equal(await page.getByLabel("School date").inputValue(),third)
+  await page.getByText(purpose+" · 7 attending",{exact:true}).waitFor()
+  assert.deepEqual(reads,expected(id,source,requested,source,requested,third))
+  assert.deepEqual(writes,[["PUT",1]])
+  assert.deepEqual((await read(source)).bookings,[])
+  assert.deepEqual((await read(requested)).bookings,[])
+  assert.deepEqual((await read(third)).bookings.map(b=>[b.id,b.revision,b.size]),[[id,3,7]])
+
+  await edit(purpose,source)
+  northFixture("--cancel-booking")
+  const [conflict] = await Promise.all([page.waitForResponse(root+"/booking"),save.click()])
+  assert.equal(conflict.status(),409)
+  assert.equal(conflict.headers()["x-tutor-booking-conflict"],"revision")
+  await check.waitFor()
+  await review("This booking is no longer listed.")
+  assert.deepEqual(reads.slice(5),expected(id,third,source))
+  assert.deepEqual(writes,[["PUT",1],["PUT",3]])
+  for (const date of [source,requested,third]) assert.deepEqual((await read(date)).bookings,[])
+  console.log("PASS reschedule recovery", "lost response, competing reviewer, inconsistent snapshot refused, three dates verified, cancellation and stale edit")
+
+  // Change access after the first school-scoped read. The second must be
+  // denied and no stale editor or partial calendar may be presented.
+  await page.getByLabel("School date").fill(day)
+  await edit(retained.purpose,requested)
+  await page.route(root+"/booking",route=>route.abort("failed"),{times:1})
+  await save.click()
+  await check.waitFor()
+  await focused(check)
+  const second = root+"?day="+requested+"&review_booking="+retained.id
+  await page.route(second,async route=>{
+    northFixture("--restrict-north")
+    await route.continue()
+  },{times:1})
+  try {
+    const [denied,workspace] = await Promise.all([
+      page.waitForResponse(second),
+      page.waitForEvent("framenavigated",frame=>frame===page.mainFrame())
+        .then(()=>page.waitForResponse(r=>r.url()===origin+"/api/schools/workspace"&&r.ok())),
+      page.keyboard.press("Enter")
+    ])
+    assert.equal(denied.status(),403)
+    assert.equal((await workspace.json()).role,"registrar")
+    assert.equal(await button("Reschedule").count(),0)
+    assert.equal(await page.getByText("Lab practical · 12 attending").count(),0)
+    assert.deepEqual(reads.slice(7),expected(retained.id,day,requested))
+    assert.deepEqual(writes,[["PUT",1],["PUT",3],["PUT",1]])
+  } finally {
+    page.off("request",capture)
+    northFixture("--restore-north")
+  }
+  assert.deepEqual((await read(day)).bookings[1],retained)
+  assert.deepEqual((await read(requested)).bookings,[])
+  console.log("PASS reschedule recovery", "permission revoked between reads, no stale editor or replay")
+  return retained.id
+}
+
 async function moveOccurrence(page, sid, actor, original, destination, period, room, focused) {
   const button = name => page.getByRole("button", {name, exact:true})
   const dialog = page.getByRole("dialog")
@@ -2835,6 +2975,7 @@ async function exercise(browser, name, width, other) {
     assert.equal(after.bookings[2].id, winner.data.id)
     assert.equal(after.bookings[2].purpose, winner.purpose)
     console.log("PASS concurrent requests", width, name, "one 200, one 409, one saved reservation")
+    const retainedId = await reviewReschedule(page, seed, signedIn.id, focused, other?.retainedId)
     if (name === "north") {
       await openDay()
       await button("Book room").click()
@@ -2907,7 +3048,7 @@ async function exercise(browser, name, width, other) {
     assert.deepEqual(errors, [])
     console.log("PASS authenticated booking", width, name, "validation, overlap, adjacency, reload and session end")
     if (other) console.log("PASS cross-school read and write denial, independent same-name rooms")
-    return {seed, actor:signedIn.id, reportScope, application, stay, linked, firstLogin}
+    return {seed, actor:signedIn.id, reportScope, application, stay, linked, firstLogin, retainedId}
   } catch (e) {
     console.error({name, errors, cause: e.message, screen: (await page.locator("body").innerText()).slice(0, 500)})
     await context.unrouteAll({behavior: "wait"})

@@ -230,6 +230,36 @@ def check_placement(db, name, sid, actor, aid, event):
     print("PASS placement audit", name, "one seat, claimed number, deferred guardian, matching event")
 
 
+def check_booking_history(db, sid, actor, name, records):
+    """The same exact write history must survive restore and load."""
+    from collections import Counter
+    from sqlalchemy import text
+
+    events = db.execute(text("""
+        SELECT action, actor_id, details->>'id' AS booking FROM tutor_access_log
+        WHERE school_id=:sid AND action IN ('booking.save','booking.cancel') ORDER BY created_at,id
+    """), {"sid":sid}).all()
+    cancelled = [r.booking for r in events if r.action == "booking.cancel"]
+    assert len(set(cancelled)) == len(cancelled) == (2 if name == "north" else 1)
+    retained = {str(row.id) for row in records}
+    assert not retained.intersection(cancelled)
+    lesson = cancelled[-1]
+    expected = [("booking.save", actor, identity) for identity in retained]
+    expected += [("booking.save", actor, lesson)] * 2 + [("booking.cancel", actor, lesson)]
+    if name == "north":
+        reviewer = db.execute(text("""
+            SELECT m.user_id FROM school_memberships m JOIN tutor_local_accounts a ON m.user_id=a.user_id
+            WHERE m.school_id=:sid AND a.email='north-reviewer@example.org'
+        """), {"sid":sid}).scalar_one()
+        booking = cancelled[0]
+        edits = [("booking.save", actor, booking)] * 2 + [
+            ("booking.save", reviewer, booking), ("booking.cancel", reviewer, booking)]
+        assert [tuple(r) for r in events if r.booking == booking] == edits
+        expected += edits
+    assert Counter(map(tuple, events)) == Counter(expected)
+    return lesson
+
+
 def check_records():
     from sqlalchemy import text
     from database.session import SessionLocal
@@ -274,8 +304,8 @@ def check_records():
                     (reviewer, actor, "school_admin", "registrar"),
                     (reviewer, actor, "registrar", "school_admin"),
                 ]
-                # Booking, daily correction and placement, then warden, visible and background sessions.
-                assert [tuple(event) for event in access] == registrar * 3 + [
+                # Calendar recovery, booking, daily correction and placement, then warden and session changes.
+                assert [tuple(event) for event in access] == registrar * 4 + [
                     (reviewer, actor, "school_admin", "hostel_master"),
                     (reviewer, actor, "hostel_master", "school_admin"),
                 ] + registrar * 2
@@ -285,23 +315,13 @@ def check_records():
             saved = db.execute(text("""
                 SELECT id, purpose, assessment FROM room_bookings WHERE school_id=:sid ORDER BY starts
             """), {"sid": sid}).all()
-            audited = db.execute(text("""
-                SELECT actor_id, details->>'id' FROM tutor_access_log
-                WHERE school_id=:sid AND action='booking.save'
-            """), {"sid": sid}).all()
-            assert len(saved) == 5 and len(audited) == 7
-            cancelled = db.execute(text("""
-                SELECT actor_id, details->>'id' FROM tutor_access_log
-                WHERE school_id=:sid AND action='booking.cancel'
-            """), {"sid":sid}).one()
-            assert cancelled[0] == actor and cancelled[1] not in {str(row.id) for row in saved}
+            assert len(saved) == 5
+            lesson_booking = check_booking_history(db, sid, actor, name, saved)
             assert [row.purpose for row in saved[:2]] == [name + " lesson", "Lab practical"]
             assert saved[2].purpose in ("Race A", "Race B")
             assert [row.purpose for row in saved[3:]] == ["Science practical", "After assessment"]
             assert saved[3].assessment and sum(r.assessment is not None for r in saved) == 1
             from collections import Counter
-            expected_saves = [(actor, str(row.id)) for row in saved] + [tuple(cancelled)] * 2
-            assert Counter(tuple(row) for row in audited) == Counter(expected_saves)
             period = db.execute(text("SELECT id FROM timetable_entries WHERE school_id=:sid"),
                                 {"sid":sid}).scalar_one()
             assert db.scalar(text("SELECT count(*) FROM lesson_changes WHERE school_id=:sid"), {"sid":sid}) == 0
@@ -310,8 +330,12 @@ def check_records():
                 WHERE school_id=:sid AND action IN ('lesson.skip','lesson.restore','booking.cancel')
                 ORDER BY created_at, id
             """), {"sid":sid}).all()
+            if name == "north":
+                assert tuple(actions[0])[:2] == ("booking.cancel",reviewer)
+                actions = actions[1:]
+                print("PASS booking audit competing reviewer edit and cancellation, two original administrator saves")
             assert [tuple(row) for row in actions] == [
-                ("lesson.skip",actor,str(period)), ("booking.cancel",actor,cancelled[1]),
+                ("lesson.skip",actor,str(period)), ("booking.cancel",actor,lesson_booking),
                 ("lesson.restore",actor,str(period)), ("lesson.restore",actor,str(period))]
             print("PASS booking audit", name, "five retained, one moved, edited and cancelled, both lessons restored, exact actor")
             from routes.schedule import rules as scheduling_rules
@@ -575,6 +599,28 @@ def main():
             assert course.is_active != active
             course.is_active = active
             db.commit()
+        return
+    if sys.argv[1:] in (["--move-booking"], ["--cancel-booking"]):
+        # A second authorized editor uses the service in an independent transaction.
+        from database.multi_tenant_school_management.models import SchoolMembership
+        from routes import rooms
+        from sqlalchemy import text
+        from utils.school_context import SchoolContext
+        with SessionLocal() as db:
+            actor, sid = admin_scope(db, "north-reviewer")
+            membership = db.query(SchoolMembership).filter_by(user_id=actor, school_id=sid,
+                                                              role="school_admin", is_active=True).one()
+            ctx = SchoolContext(school_id=sid, user_id=actor, membership_id=membership.id, role=membership.role)
+            row = db.execute(text("""SELECT id,room,day,revision FROM room_bookings
+                WHERE school_id=:sid AND purpose='Editor fixture'"""), {"sid":sid}).one()
+            if sys.argv[1] == "--move-booking":
+                assert (str(row.day),row.revision) == ("2027-01-21",2)
+                payload = rooms.Booking(school_id=sid, id=row.id, room=row.room, purpose="Editor fixture",
+                                        size=7, day="2027-01-22", starts="13:00", ends="14:00", revision=2)
+                rooms.book(payload, db, ctx)
+            else:
+                assert (str(row.day),row.revision) == ("2027-01-22",3)
+                rooms.cancel(rooms.Change(school_id=sid,id=row.id,revision=3), db, ctx)
         return
     if sys.argv[1:] == ["--unlink-avery"]:
         from database.multi_tenant_school_management.models import ParentStudent, SchoolMembership, User

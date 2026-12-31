@@ -86,7 +86,7 @@ def holiday(db,sid,day):
 
 @router.get("")
 def calendar(day: date | None = None, db: Session=Depends(get_db), context: SchoolContext=Depends(manage),
-             response: Response = None):
+             response: Response = None, review_booking: UUID | None = None):
     lock_school_read(db, context)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
@@ -113,10 +113,18 @@ def calendar(day: date | None = None, db: Session=Depends(get_db), context: Scho
     exams=[dict(id=x.id,title=x.title,subject=x.subject_id,class_id=x.class_id,teacher=x.teacher_id,
                 year=x.academic_year_id,term=x.term_id) for x in db.query(Assessment).filter_by(
                     school_id=sid,assessment_date=day,is_locked=False)]
-    return dict(day=day,rooms=directory,unconfirmed=legacy,holiday=closed,lessons=lessons,
+    result=dict(day=day,rooms=directory,unconfirmed=legacy,holiday=closed,lessons=lessons,
                 bookings=[dict(r,name=names[r.room]) for r in rows],changes=skipped,assessments=exams,
                 rules=rules(db,sid),interviews=[dict(room=m["room"],starts=m["starts"],ends=m["ends"])
                     for m in meetings(db,sid,day,day)])
+    if review_booking is not None:
+        # Under the same school read lock as the calendar. Missing and
+        # out-of-school IDs produce the same reply, without booking content.
+        current=db.execute(text("""SELECT day,revision FROM room_bookings
+            WHERE school_id=:sid AND id=:id"""),dict(sid=sid,id=review_booking)).one_or_none()
+        result["review_booking"]=dict(id=review_booking,day=current.day if current else None,
+                                      revision=current.revision if current else None)
+    return result
 
 
 def reservations(db,sid,day):
@@ -172,7 +180,8 @@ def book(p: Booking, db: Session=Depends(get_db), context: SchoolContext=Depends
     old=db.scalar(text("SELECT revision FROM room_bookings WHERE school_id=:sid AND id=:id"),
                   dict(sid=sid,id=p.id)) if p.id else 0
     if old!=p.revision:
-        raise HTTPException(409,"Reservation changed. Refresh and try again.")
+        raise HTTPException(409,"Reservation changed. Refresh and try again.",
+                            headers={"X-Tutor-Booking-Conflict":"revision"})
     if p.starts.tzinfo or p.ends.tzinfo or p.ends<=p.starts:
         raise HTTPException(422,"Choose a later end time using local school time.")
     if holiday(db,sid,p.day):

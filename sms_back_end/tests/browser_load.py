@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from browser_recovery import RUNTIME
-from browser_rooms import admin_scope
+from browser_rooms import admin_scope, check_booking_history
 
 ORIGIN = "https://127.0.0.1:3218"
 DAY = "2027-01-18"
@@ -31,16 +31,9 @@ def snapshot(name):
         records = db.execute(text("""
             SELECT id, room, purpose, day, starts, ends, revision, size FROM room_bookings
         """)).all()
-        log = db.execute(text("""
-            SELECT actor_id, details->>'id' FROM tutor_access_log WHERE action='booking.save'
-        """)).all()
-        cancelled = db.execute(text("""
-            SELECT actor_id, details->>'id' FROM tutor_access_log WHERE action='booking.cancel'
-        """)).one()
-        assert cancelled[0] == actor and cancelled[1] not in {str(row.id) for row in records}
-        from collections import Counter
-        expected = [(actor, str(row.id)) for row in records] + [tuple(cancelled)] * 2
-        assert Counter(tuple(row) for row in log) == Counter(expected)
+        assert db.scalars(text("""SELECT DISTINCT school_id FROM tutor_access_log
+            WHERE action IN ('booking.save','booking.cancel')""")).all() == [sid]
+        check_booking_history(db, sid, actor, name, records)
         assert len({row.id for row in records}) == len(records)
         return str(sid), {str(row.id): row for row in records}
 
