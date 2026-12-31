@@ -31,7 +31,7 @@ export function FormDialog({title, children, trigger, feedback, feedbackRef, bus
   const editor = <fieldset disabled={busy} className="min-w-0 space-y-4">
     {children}
     {/* Establish the live region before the first response arrives. */}
-    {feedback !== undefined && <div role="status" aria-atomic="true"
+    {feedback !== undefined && <div role="status" aria-live="polite" aria-atomic="true"
       ref={feedbackRef} tabIndex={feedbackRef ? -1 : undefined}
       aria-label={feedbackRef && typeof feedback === "string" && feedback ? feedback : undefined}
       className={feedback ? "rounded-lg bg-secondary p-3 focus-visible:ring-2 focus-visible:ring-ring" : "sr-only"}>{feedback}</div>}

@@ -99,8 +99,26 @@ function Desk({school,admin,reviewer}:{school:string,admin:boolean,reviewer:stri
     const changed=changedApplication.current
     changedApplication.current=""
     if(!notice||!changed||changed!==selected)return
-    const frame=requestAnimationFrame(()=>reviewResult.current?.focus())
-    return ()=>cancelAnimationFrame(frame)
+    const result=reviewResult.current
+    if(!result)return
+    // Let the updated live region and replacement panel paint before
+    // focusing the result. A new user action takes precedence.
+    let frame=requestAnimationFrame(()=>{
+      frame=requestAnimationFrame(()=>{
+        stop()
+        if(!result.isConnected||document.hidden||document.querySelector("dialog[open]")||
+          result.closest('[inert],[aria-hidden="true"]'))return
+        result.focus()
+      })
+    })
+    function stop(){
+      cancelAnimationFrame(frame)
+      document.removeEventListener("keydown",stop,true)
+      document.removeEventListener("pointerdown",stop,true)
+    }
+    document.addEventListener("keydown",stop,true)
+    document.addEventListener("pointerdown",stop,true)
+    return stop
   },[revision,selected,notice])
   useEffect(()=>{
     const c=new AbortController()

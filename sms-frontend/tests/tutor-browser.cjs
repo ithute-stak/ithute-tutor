@@ -861,6 +861,7 @@ async function review(browser, width) {
     await keyboardOpen(button("Approve"))
     const result = dialog.getByRole("status",{name:"Application accepted.",exact:true})
     await result.waitFor()
+    assert.equal(await result.getAttribute("aria-live"),"polite")
     await page.waitForFunction(el=>el===document.activeElement,await result.elementHandle(),{timeout:3000})
     if (readerMode) await page.waitForTimeout(1200)
     await decisionSpeech("admission decision", "application accepted")
