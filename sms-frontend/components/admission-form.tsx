@@ -41,8 +41,9 @@ function fileProblem(file?:File){
   return ""
 }
 
-type FormProps={access?:DraftAccess,options:Intake,school:string,received?:(ref:string)=>void,initial?:string}
-export function AdmissionForm({options,school,received,initial,access}:FormProps){
+export type StaffWrite=<T>(source:HTMLElement,action:"intake"|"registers"|"assisted",payload:unknown)=>Promise<T|undefined>
+type FormProps={write?:StaffWrite,access?:DraftAccess,options:Intake,school:string,received?:(ref:string)=>void,initial?:string}
+export function AdmissionForm({options,school,received,initial,access,write}:FormProps){
   const registers=options.registers?.filter(r=>r.active)??[]
   const standard=Boolean(options.year&&(received||options.enabled))
   const [id,choose]=useState(initial||(!standard&&registers.length===1?registers[0].id:""))
@@ -64,7 +65,7 @@ export function AdmissionForm({options,school,received,initial,access}:FormProps
       {selected.closes&&<p>Applications close {selected.closes}</p>}
       {(selected.min_age!=null||selected.max_age!=null)&&<p>Age on {selected.year?.start} · {selected.min_age!=null&&"Minimum "+selected.min_age} {selected.max_age!=null&&"Maximum "+selected.max_age}</p>}
     </section>}
-    {(selected||standard||!registers.length)&&<Steps key={id} access={access} options={current} school={school} received={received} register={selected}/>}
+    {(selected||standard||!registers.length)&&<Steps key={id} write={write} access={access} options={current} school={school} received={received} register={selected}/>}
   </div>
 }
 
@@ -79,7 +80,7 @@ export function Questions({questions}:{questions:Question[]}){
   </label>)}</div>
 }
 
-function Steps({options,school,received,register,access}:FormProps & {register?:SavedRegister}){
+function Steps({options,school,received,register,access,write}:FormProps & {register?:SavedRegister}){
   const questions=register?.questions??[]
   const [step,setStep]=useState(0)
   const [busy,setBusy]=useState(false)
@@ -157,10 +158,15 @@ function Steps({options,school,received,register,access}:FormProps & {register?:
     setBusy(true)
     setError("")
     try{
-      const {data:result}=await api.post(root+(received?"/assisted/":"/public/")+school,body,
-        {headers:received?{"X-School-ID":school}:access?{"X-Applicant-Session":access.token}:{},timeout:60000})
+      if(received){
+        if(!write)throw new Error("Reload admissions to check your account.")
+        const result=await write<{reference:string}>(current,"assisted",body)
+        if(result)received(result.reference)
+        return
+      }
+      const {data:result}=await api.post(root+"/public/"+school,body,
+        {headers:access?{"X-Applicant-Session":access.token}:{},timeout:60000})
       setReference(result.reference)
-      received?.(result.reference)
     }catch(err){setError(failure(err))}
     finally{setBusy(false)}
   }

@@ -672,6 +672,69 @@ async function attendance(browser, width, backgroundSwitch = false) {
   }, true)
 }
 
+async function admissionsSwitch(browser,width) {
+  const root = "/api/admissions"
+  const options = {school:north.name, year:null, years:[year], grades:[grade],
+    checklist:["Original"], enabled:false, revision:1, registers:[register]}
+  let account = id(99)
+  const writes = []
+  await staff(browser,width,"school_admin",async (url,req)=>{
+    if (!url.pathname.startsWith(root+"/")) return
+    assert.equal(req.headers()["x-school-id"],north.id)
+    assert.equal(req.headers()["x-tutor-expected-actor"],account)
+    const headers = {"X-Tutor-User-Id":account}
+    if(req.method()==="GET"){
+      if(url.pathname===root+"/intake")return Response.json(options,{headers})
+      if(url.pathname===root+"/applications")return Response.json([],{headers})
+      return
+    }
+    writes.push([req.method(),url.pathname])
+    assert.equal(req.method(),"PUT")
+    if(url.pathname===root+"/intake"){
+      assert.deepEqual(req.postDataJSON().checklist,["Private checklist"])
+      // The original operator submitted it, but the reply belongs to someone else.
+      return Response.json({...options,school:"Forbidden response"},{headers:{"X-Tutor-User-Id":id(88)}})
+    }
+    assert.equal(url.pathname,root+"/registers")
+    assert.equal(req.postDataJSON().name,"Private register")
+    account=id(98)
+    return Response.json({...options,school:"Forbidden response"},{headers})
+  },async page=>{
+    const button=name=>page.getByRole("button",{name,exact:true})
+    const changed={id:id(98),name:"Other fixture",username:"other",email:"other@example.invalid",
+      school_id:north.id,role:"school_admin",is_active:true}
+    await page.route(origin+"/api/auth/me",r=>account===id(99)?r.fallback():r.fulfill({json:changed}))
+    await page.goto(origin+"/dashboard/admissions")
+    await page.getByRole("heading",{name:"Application register"}).waitFor()
+    await button("Online intake").click()
+    await page.getByLabel(/Required documents/).fill("Private checklist")
+    await keyboardOpen(button("Save intake settings"))
+    const reload=button("Reload admissions")
+    await reload.waitFor()
+    await page.waitForFunction(el=>document.activeElement===el,await reload.elementHandle(),{timeout:3000})
+    await page.getByRole("alert").filter({hasText:"Save unconfirmed"}).waitFor()
+    assert.equal(await page.getByText("Forbidden response").count(),0)
+    assert.equal(await page.getByRole("dialog").count(),0)
+    await Promise.all([page.waitForEvent("framenavigated", f=>f===page.mainFrame()),page.keyboard.press("Enter")])
+    await page.getByRole("heading",{name:"Application register"}).waitFor()
+    assert.deepEqual(writes,[["PUT",root+"/intake"]])
+    await button("Admission registers").click()
+    await page.getByRole("dialog").getByRole("button",{name:"Edit",exact:true}).click()
+    await page.getByLabel("Register name").fill("Private register")
+    await button("Preview register").click()
+    const submit=button("Save register")
+    await submit.waitFor()
+    // Phone switches before submit. Desktop switches while awaiting the response.
+    if(width===390)account=id(98)
+    await Promise.all([page.waitForEvent("framenavigated",f=>f===page.mainFrame()),keyboardOpen(submit)])
+    await page.getByRole("heading",{name:"Application register"}).waitFor()
+    assert.equal(await page.getByRole("dialog").count(),0)
+    assert.equal(await page.getByText(/Private register|Forbidden response|Register saved/).count(),0)
+    assert.deepEqual(writes,width===390?[["PUT",root+"/intake"]]:[["PUT",root+"/intake"],["PUT",root+"/registers"]])
+    console.log("PASS admission settings account switch",width,"wrong response hidden, no replay, private draft cleared")
+  })
+}
+
 async function review(browser, width) {
   const root = "/api/admissions"
   const app = {
@@ -2026,6 +2089,7 @@ async function main() {
       await openSchoolMenu(browser, width)
       await uncertainSwitch(browser, width)
       await wardenAccess(browser, width)
+      await admissionsSwitch(browser, width)
       await review(browser, width)
       await occupancy(browser, width)
       await booking(browser, width)

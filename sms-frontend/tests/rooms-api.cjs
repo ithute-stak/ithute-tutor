@@ -525,6 +525,11 @@ async function admissions(page, name, width, sid, other) {
   await fillApplication(page, grade, "Synthetic", "Applicant", "guardian-" + name + "@example.org", "Pending")
   const [created] = await Promise.all([onResponse("assisted/" + sid, "POST"), button("Submit application").click()])
   assert.equal(created.status(), 201)
+  const operator = apps.headers()["x-tutor-user-id"]
+  assert.ok(operator)
+  assert.equal(created.request().headers()["x-tutor-expected-actor"],operator)
+  assert.equal(created.headers()["x-tutor-user-id"],operator)
+  assert.equal(created.headers()["cache-control"],"private, no-store")
   const aid = (await created.json()).reference
   const files = "file/" + aid
   const decision = "applications/" + aid + "/decision"

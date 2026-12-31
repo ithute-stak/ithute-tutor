@@ -22,19 +22,19 @@ from database.multi_tenant_school_management.models import (
 from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication as Application
 from routes.admissions import MANAGERS, private_applications
 from routes.service.admission_register import Register, registers
-from routes.service.school_actions import check_membership_after_lock, lock_school_read
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 from routes.service.student_number import StudentAdmissionNumberService as Numbers
 from routes.service.intake_calendar import years, target_year, period
 from routes.workspace_access import record
 from utils.auth.local_school import digest
-from utils.school_context import SchoolContext, require_school_roles
+from utils.school_context import SchoolContext
 from utils.school_date import school_today
 
 router = APIRouter(prefix="/admissions", tags=["School intake"])
 limiter = Limiter(key_func=get_remote_address)
-manager = require_school_roles(*MANAGERS)
+manager = verified_roles(*MANAGERS)
 PLACEMENT_ROLES = ("school_admin", "principal", "vice_principal")
-admin = require_school_roles(*PLACEMENT_ROLES)
+admin = verified_roles(*PLACEMENT_ROLES)
 MAX_BYTES = 2 * 1024 * 1024
 DEFAULT = ["Proof of birth", "Guardian identification"]
 
@@ -132,8 +132,16 @@ def _options(db,school,public=False):
                 grades=[dict(id=k,name=v) for k,v in grades.items()], registers=entries, **config)
 
 
+def staff_writer(authorize):
+    def writer(response: Response, context: SchoolContext = Depends(authorize)) -> SchoolContext:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
+        return context
+    return writer
+
+
 @router.put("/registers")
-def save_register(payload:Register, db:Session=Depends(get_db), context:SchoolContext=Depends(admin)):
+def save_register(payload:Register, db:Session=Depends(get_db), context:SchoolContext=Depends(staff_writer(admin))):
     sid = context.school_id
     if payload.school_id != sid:
         raise HTTPException(409, "School changed. Reload admissions.")
@@ -175,7 +183,7 @@ def intake(db:Session=Depends(get_db),context:SchoolContext=Depends(private_appl
 
 
 @router.put("/intake")
-def configure(payload:Settings,db:Session=Depends(get_db),context:SchoolContext=Depends(admin)):
+def configure(payload:Settings,db:Session=Depends(get_db),context:SchoolContext=Depends(staff_writer(admin))):
     sid=context.school_id
     if payload.school_id!=sid:
         raise HTTPException(409,"School changed. Reload admissions.")
@@ -192,8 +200,9 @@ def configure(payload:Settings,db:Session=Depends(get_db),context:SchoolContext=
         ON CONFLICT(school_id) DO UPDATE SET enabled=excluded.enabled,checklist=excluded.checklist,
         academic_year_id=excluded.academic_year_id,revision=school_intakes.revision+1"""),dict(year=payload.academic_year_id,s=sid,enabled=payload.enabled,labels=json.dumps(payload.checklist)))
     record(db,sid,context.user_id,"admissions.settings",payload.model_dump(mode="json"))
+    result = _options(db,school)
     db.commit()
-    return _options(db,school)
+    return result
 
 
 def _public(db,sid,lock=False):
@@ -298,7 +307,7 @@ def apply_online(request:Request,school_id:UUID,details:str=Form(...),
 
 @router.post("/assisted/{school_id}",status_code=201)
 def assisted(school_id:UUID,details:str=Form(...),documents:list[UploadFile]=File(...),
-             db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+             db:Session=Depends(get_db),context:SchoolContext=Depends(staff_writer(manager))):
     if school_id!=context.school_id:
         raise HTTPException(409,"School changed.")
     form,files=_parse(details,documents)

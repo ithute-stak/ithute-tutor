@@ -884,7 +884,34 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
     for path in [*admission_reads, download]:
         wrong = client.get(path, headers=owner)
         assert wrong.status_code == 403 and "x-tutor-user-id" not in wrong.headers
+    # Same school, different authenticated staff. Check the expected actor
+    # separately from the membership recheck after a real school lock wait.
+    intake = initial_admissions[0][0]
+    [definition] = intake["registers"]
+    settings = dict(school_id=str(sid), revision=intake["revision"], enabled=False,
+                    checklist=["New synthetic requirement"], academic_year_id=definition["academic_year_id"])
+    draft = dict(settings, revision=0, name="Synthetic closed register", grade_ids=definition["grade_ids"])
+    details = dict(register_id=definition["id"], revision=definition["revision"],
+                   academic_year_id=definition["academic_year_id"], desired_grade_id=definition["grade_ids"][0],
+                   applicant_first_name="Queued", applicant_last_name="Fixture", date_of_birth="2020-01-02",
+                   gender="female", nationality="Mosotho", guardian_name="Synthetic guardian",
+                   guardian_phone="50000000", guardian_email="queued@example.org", answers=["Pending"], consent=True)
+    assisted = admissions+"assisted/"+str(sid)
+    def request_body(path, payload):
+        if path == assisted:
+            return {"data":{"details":json.dumps(payload)},
+                    "files":[("documents", (name, b"%PDF-1.4 synthetic", "application/pdf"))
+                             for name in ("record.pdf","letter.pdf")]}
+        return {"json":payload}
+
+    intake_writes = [("PUT", admissions+"intake", settings), ("PUT", admissions+"registers", draft),
+                     ("POST", assisted, details)]
+    for method, path, payload in intake_writes:
+        wrong = client.request(method, path, headers=owner, **request_body(path, payload))
+        assert wrong.status_code == 403 and "x-tutor-user-id" not in wrong.headers
+        assert wrong.json() == {"detail":"Account changed. Reload the workspace."}
     attempts = [("GET", path, None) for path in [*paths, *admission_reads, download]]
+    attempts.extend(intake_writes)
     attempts.extend([
         ("POST", root+"approve", action),
         ("POST", student_files, synthetic),
@@ -908,7 +935,7 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
                 ctx = SchoolContext(school_id=sid, user_id=admin, role=member.role, membership_id=member.id)
                 db.execute(text("SET LOCAL statement_timeout='4s'"))
                 lock_admins(db, sid)
-                waiting = pool.submit(client.request, method, path, headers=reviewer, json=payload)
+                waiting = pool.submit(client.request, method, path, headers=reviewer, **request_body(path, payload))
                 wait_for_school_lock(db, waiting)
                 changed = change_access(membership, AccessAction(
                     expected_role="principal", expected_active=True, role="hostel_master",
@@ -935,7 +962,28 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
             ("admissions.student_document_added",admin,child,{"id":doc_id}),
             ("admissions.student_document_reviewed",admin,child,{"id":doc_id,"from":"pending","to":"verified"}),
         ]
-    print("PASS admissions TLS role changes, eight reads and six writes denied, files, register and audit intact")
+    print("PASS admissions TLS role changes, eight reads and nine writes denied, files, register and audit intact")
+    for method, path, payload in intake_writes[:2]:
+        saved = manager.put(path, headers=owner, json=payload)
+        assert saved.status_code == 200 and saved.headers["x-tutor-user-id"] == str(admin)
+        assert saved.headers["cache-control"] == "private, no-store"
+        assert manager.put(path, headers=owner, json=payload).status_code == 409
+    current = read(client, admissions+"intake", reviewer)
+    assert current["checklist"] == settings["checklist"] and current["revision"] == settings["revision"]+1
+    assert not current["enabled"]
+    [added] = [r for r in current["registers"] if r["name"] == draft["name"]]
+    assert added["revision"] == 1 and not added["active"] and not added["enabled"]
+    assert definition in current["registers"] and len(current["registers"]) == 2
+    prior = {row.id for row in initial_admissions[2]}
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        changes = db.execute(text("""SELECT id,action,actor_id,details FROM tutor_access_log
+            WHERE school_id=:sid AND action IN ('admissions.settings','admissions.register')
+            ORDER BY action"""), {"sid":sid}).all()
+        assert [tuple(row)[1:] for row in changes if row.id not in prior] == [
+            ("admissions.register",admin,{"register_id":added["id"],"revision":1,"enabled":False}),
+            ("admissions.settings",admin,settings)]
+    print("PASS assisted and settings account denials, authorized closed register and intake, stale replay and audit")
     print("PASS authorized student document recovery, actor and subject matched, no file details in audit")
     assert [read(manager, path, owner) for path in paths] == baseline
     assert audit() == [("learner_leave.request", child)]

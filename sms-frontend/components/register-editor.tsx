@@ -1,17 +1,16 @@
 "use client"
 
 import {useState} from "react"
-import api from "@/lib/axios-setup"
 import {Button} from "@/components/ui/button"
 import {Input} from "@/components/ui/input"
-import {control,panel,root,Questions,type Intake,type Register,type Question} from "./admission-form"
+import {control,panel,type StaffWrite,Questions,type Intake,type Register,type Question} from "./admission-form"
 import {failure} from "./school-services"
 
-type Props={school:string,options:Intake,save:(options:Intake)=>void}
+type Props={write:StaffWrite,school:string,options:Intake,save:(options:Intake)=>void}
 const lines=(value:string)=>value.split("\n").map(v=>v.trim()).filter(Boolean)
 const unique=(items:string[])=>new Set(items.map(x=>x.trim().toLowerCase())).size===items.length
 
-export function RegisterEditor({school,options,save}:Props){
+export function RegisterEditor({school,options,save,write}:Props){
   const [draft,set]=useState<Register>()
   const [error,fail]=useState("")
   const [preview,review]=useState(false)
@@ -61,10 +60,12 @@ export function RegisterEditor({school,options,save}:Props){
     patch({questions,checklist})
     review(true)
   }
-  async function submit(){
+  async function submit(source:HTMLButtonElement){
+    if(busy)return
     wait(true)
     try{
-      const {data}=await api.put<Intake>(root+"/registers",d,{headers:{"X-School-ID":school}})
+      const data=await write<Intake>(source,"registers",d)
+      if(!data)return
       save(data);set(undefined);review(false)
     }catch(e){fail(failure(e))}finally{wait(false)}
   }
@@ -134,7 +135,7 @@ export function RegisterEditor({school,options,save}:Props){
       {error&&<p role="alert" className="text-destructive">{error}</p>}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={()=>preview?review(false):set(undefined)}>{preview?"Edit draft":"Discard draft"}</Button>
-        {preview?<Button key="save" type="button" onClick={submit}>{busy?"Saving…":"Save register"}</Button>:<Button key="review" type="submit">Preview register</Button>}
+        {preview?<Button key="save" type="button" onClick={e=>submit(e.currentTarget)}>{busy?"Saving…":"Save register"}</Button>:<Button key="review" type="submit">Preview register</Button>}
       </div>
     </fieldset>
   </form>

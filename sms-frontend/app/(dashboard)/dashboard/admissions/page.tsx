@@ -9,7 +9,7 @@ import {GraduationCap,Inbox,Plus,Search} from "lucide-react"
 import Link from "next/link"
 import {Button} from "@/components/ui/button"
 import {Input} from "@/components/ui/input"
-import {AdmissionForm,control,panel,root,type Intake} from "@/components/admission-form"
+import {AdmissionForm,control,panel,root,type StaffWrite,type Intake} from "@/components/admission-form"
 import {useAppSelector} from "@/store/hooks"
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {failure} from "@/components/school-services"
@@ -36,9 +36,36 @@ export default function Admissions(){
 }
 
 function Desk({school,admin,reviewer}:{school:string,admin:boolean,reviewer:string}){
+  const {verifySchoolSession}=useSchoolWorkspace()
   const [denied,deny]=useState(false)
+  const [uncertain,setUncertain]=useState(false)
+  const writing=useRef(false)
+  const write:StaffWrite=async <T,>(source:HTMLElement,action:"intake"|"registers"|"assisted",payload:unknown)=>{
+    if(writing.current||document.hidden||!source.isConnected)return
+    writing.current=true
+    try{
+      if(!await verifySchoolSession(source)||!source.isConnected||document.hidden)return
+      const config={headers:{...headers(school),"X-Tutor-Expected-Actor":reviewer},skipAuthRefresh:true,timeout:60000}
+      const reply=action==="assisted"
+        ?await api.post<T>(root+"/assisted/"+school,payload,config)
+        :await api.put<T>(root+"/"+action,payload,config)
+      // Do not expose a reference or copy settings into a different session.
+      // A missing confirmation can follow a committed save. Never replay it.
+      if(reply.headers["x-tutor-user-id"]!==reviewer||!source.isConnected||document.hidden||
+        !await verifySchoolSession()||!source.isConnected||document.hidden){
+        setUncertain(true)
+        return
+      }
+      return reply.data
+    }catch(e){
+      const code=isAxiosError(e)?e.response?.status:undefined
+      if(code===401||code===403){deny(true);return}
+      if(!code||code===408||code>=500){setUncertain(true);return}
+      throw e
+    }finally{writing.current=false}
+  }
   const reopen=useRef<HTMLButtonElement>(null)
-  useEffect(()=>{if(denied)reopen.current?.focus()},[denied])
+  useEffect(()=>{if(denied||uncertain)reopen.current?.focus()},[denied,uncertain])
   const [options,setOptions]=useState<Intake>()
   const [rows,setRows]=useState<Application[]>([])
   const [tab,setTab]=useState("Register")
@@ -93,8 +120,10 @@ function Desk({school,admin,reviewer}:{school:string,admin:boolean,reviewer:stri
       })
     return ()=>c.abort()
   },[school,revision,reviewer])
-  if(denied)return <main className="space-y-3 p-6">
-    <p id="admission-account" role="alert">Could not verify admissions access. Reload to check your account.</p>
+  if(denied||uncertain)return <main className="space-y-3 p-6">
+    <p id="admission-account" role="alert">{uncertain
+      ?"Save unconfirmed. Reload admissions and check what was saved before trying again."
+      :"Could not verify admissions access. Reload to check your account."}</p>
     <Button ref={reopen} aria-describedby="admission-account" onClick={()=>window.location.reload()}>Reload admissions</Button>
   </main>
   const app=rows.find(r=>r.id===selected)
@@ -131,10 +160,10 @@ function Desk({school,admin,reviewer}:{school:string,admin:boolean,reviewer:stri
     {notice&&!app&&<p role="status" className="rounded-lg bg-muted p-3">{notice}</p>}
     {options&&admin&&tab==="Applicant settings"&&<FormDialog title="Applicant settings" onDismiss={()=>setTab("Register")}><ApplicantSettings school={school}/></FormDialog>}
     {options&&admin&&tab==="Admission registers"&&<FormDialog title="Admission registers" onDismiss={()=>setTab("Register")} feedback={notice}>
-      <RegisterEditor school={school} options={options} save={o=>{setOptions(o);setNotice("Register saved.")}}/>
+      <RegisterEditor write={write} school={school} options={options} save={o=>{setOptions(o);setNotice("Register saved.")}}/>
     </FormDialog>}
-    {options&&tab==="Online intake"&&<FormDialog title="Online intake" onDismiss={()=>setTab("Register")} feedback={notice}><Settings school={school} options={options} admin={admin} save={o=>{setOptions(o);setNotice("Intake settings saved.")}}/></FormDialog>}
-    {options&&tab==="New application"&&<FormDialog title="New application" onDismiss={()=>setTab("Register")}><AdmissionForm options={options} school={school}
+    {options&&tab==="Online intake"&&<FormDialog title="Online intake" onDismiss={()=>setTab("Register")} feedback={notice}><Settings write={write} school={school} options={options} admin={admin} save={o=>{setOptions(o);setNotice("Intake settings saved.")}}/></FormDialog>}
+    {options&&tab==="New application"&&<FormDialog title="New application" onDismiss={()=>setTab("Register")}><AdmissionForm write={write} options={options} school={school}
       received={id=>{setTab("Register");select(id);filterBy("");setSearch("");update("Application received.")}}/></FormDialog>}
     {options&&tab==="Register"&&<div className="space-y-4">
       {app?<FormDialog title="Review application" onDismiss={()=>{setReturnTo(app.id);select("")}} feedback={notice} feedbackRef={reviewResult}>
@@ -177,18 +206,20 @@ function Desk({school,admin,reviewer}:{school:string,admin:boolean,reviewer:stri
   </main>
 }
 
-function Settings({school,options,admin,save}:{school:string,options:Intake,admin:boolean,save:(o:Intake)=>void}){
+function Settings({school,options,admin,save,write}:{write:StaffWrite,school:string,options:Intake,admin:boolean,save:(o:Intake)=>void}){
   const [list,setList]=useState(options.checklist.join("\n"))
   const [year,setYear]=useState(options.year?.id??(options.years.length===1?options.years[0].id:""))
   const [enabled,setEnabled]=useState(options.enabled)
   const [error,setError]=useState("")
   const [busy,setBusy]=useState(false)
   const link=window.location.origin+"/apply?school="+school
-  async function submit(){
+  async function submit(source:HTMLButtonElement){
+    if(busy)return
     setBusy(true)
     try{
       const checklist=list.split("\n").map(v=>v.trim()).filter(Boolean)
-      const {data}=await api.put<Intake>(root+"/intake",{school_id:school,academic_year_id:year||null,enabled,checklist,revision:options.revision},{headers:headers(school)})
+      const data=await write<Intake>(source,"intake",{school_id:school,academic_year_id:year||null,enabled,checklist,revision:options.revision})
+      if(!data)return
       save(data);setError("")
     }catch(e){setError(failure(e))}finally{setBusy(false)}
   }
@@ -203,9 +234,9 @@ function Settings({school,options,admin,save}:{school:string,options:Intake,admi
     </label>
     <p>{options.years.length?"New applications keep the selected year. Future places are reserved until the year starts.":"Add an academic year under School Configurations before opening applications."}</p>
     <label className="block">Required documents · one per line, up to four
-      <textarea className={control} rows={5} disabled={!admin} value={list} onChange={e=>setList(e.target.value)}/></label>
-    <label className="flex gap-2"><input disabled={!admin} type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>Open the general intake</label>
-    {admin&&<Button disabled={busy||(enabled&&!year)} onClick={submit}>Save intake settings</Button>}
+      <textarea className={control} rows={5} disabled={!admin||busy} value={list} onChange={e=>setList(e.target.value)}/></label>
+    <label className="flex gap-2"><input disabled={!admin||busy} type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>Open the general intake</label>
+    {admin&&<Button disabled={busy||(enabled&&!year)} onClick={e=>submit(e.currentTarget)}>Save intake settings</Button>}
     {error&&<p role="alert" className="text-destructive">{error}</p>}
     {options.enabled&&options.year&&<label className="block">General application link<Input readOnly value={link} onClick={e=>e.currentTarget.select()}/></label>}
   </fieldset>

@@ -65,6 +65,8 @@ async def verify():
     print("PASS expected actor header on all seven room management operations")
     for endpoint, method in (("/workspace/register", "get"),
                              ("/operations/boarding", "get"), ("/operations/boarding/access", "get"),
+                             ("/admissions/assisted/{school_id}", "post"),
+                             ("/admissions/registers", "put"), ("/admissions/intake", "put"),
                              ("/admissions/intake", "get"), ("/admissions/applications", "get"),
                              ("/admissions/applications/page", "get"),
                              ("/admissions/applications/{application_id}", "get"),
