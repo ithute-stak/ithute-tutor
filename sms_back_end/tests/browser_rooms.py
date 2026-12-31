@@ -330,6 +330,9 @@ def check_records():
             from routes.learner_leave import config as leave_config
             rules = leave_config(db, sid)
             assert rules.maximum is None and rules.backdate is None and not rules.attendance_export
+            # Disabled schools retain the settings shape understood by older readers.
+            stored = db.scalar(text("SELECT data FROM learner_leave_rules WHERE school_id=:sid"), {"sid":sid})
+            assert stored["revision"] == rules.revision and "attendance_export" not in stored
             files = db.execute(text("""SELECT actor_id, details FROM tutor_access_log
                 WHERE school_id=:sid AND action='attendance.export_generated'
                 ORDER BY (details->>'revision')::int"""), {"sid":sid}).all()

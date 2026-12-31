@@ -42,6 +42,14 @@ Use a hardware keyboard and then VoiceOver on iPhone and TalkBack on Android. Re
 
 Confirm each control has an understandable name and state. Focus must be visible, unobscured, confined to an open modal and returned sensibly on dismissal. Check contrast over the actual backgrounds. Record any clipped content, inaccessible error, unexpected focus loss or keyboard trap. A scan with no serious or critical findings is required alongside the human results.
 
+## Additional checks for admissions and attendance
+
+On both devices, switch between two staff accounts with the same school and role before an assisted submission and during an intake or register save. Repeat with permission withdrawn. Verify the previous draft and any incoming reference disappear. Review the saved settings and audit actor in a fresh authorized session. An unconfirmed write must never be sent automatically on return.
+
+Start with monthly downloads disabled. Verify that no button appears. Enable the download option alone and confirm the file contains only learner names with admission numbers and recorded totals. Enable daily detail separately and check an approved absence, an unmarked day and a date outside enrolment. The absence filter does not restrict the full monthly download. Confirm the screen reader explains the scope and announces the outcome.
+
+Withdraw download access while the file is being prepared. No file should be offered after revalidation fails. Verify focus returns to the refreshed report with an explanation. Distinguish an audit event for generation from evidence of an actual download. Use an isolated profile with no cloud storage or spreadsheet sync and discard downloaded fixtures after the review.
+
 ## Evidence for the draft
 
 Record one row per scenario, return path and device. Use pass, fail or blocked. Leave unobserved results unverified. Include only sanitized test observations, never cookies, credentials or personal records.

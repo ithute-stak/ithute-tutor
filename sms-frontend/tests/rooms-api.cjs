@@ -333,17 +333,25 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
   assert.deepEqual(await report(), original)
   // Withdraw permission after the API has generated the file, before the
   // browser can act on it. The original detailed page must be replaced too.
-  let generated
-  await page.route(exportUrl,async route=>{
-    const response=await route.fetch({timeout:6500,maxRetries:0,maxRedirects:0})
-    generated=response.status()
+  const oldButton = await csv.elementHandle()
+  const sheetUrl = origin+"/api/"+path
+  await page.route(sheetUrl,async route=>{
     await request(page,"learner-leave/rules",200,sid,{...rules,revision:enabled.revision},"PUT")
-    await route.fulfill({response})
+    await route.continue()
   },{times:1})
-  await csv.click()
-  await csv.waitFor({state:"detached"})
+  const [generated,checked] = await Promise.all([
+    page.waitForResponse(exportUrl),page.waitForResponse(sheetUrl),csv.click()
+  ])
+  assert.equal(generated.status(),200)
+  assert.deepEqual(await checked.json(),totals)
+  // A session check temporarily hides role locators. Require a real unmount.
+  await page.waitForFunction(el=>!el.isConnected,oldButton,{timeout:4000})
+  const stopped=dialog.getByRole("status").filter({hasText:"Download stopped."})
+  await stopped.waitFor()
+  const region=dialog.getByRole("region",{name:"Attendance report for 2025-02"})
+  assert.equal(await region.getAttribute("aria-describedby"),await stopped.getAttribute("id"))
+  await page.waitForFunction(el=>document.activeElement===el,await region.elementHandle(),{timeout:4000})
   await dialog.getByText("Recorded days · 2025-02").waitFor()
-  assert.equal(generated,200)
   assert.equal(await dialog.getByLabel("Show absences only").count(),0)
   await close()
   assert.deepEqual(await report(), totals)

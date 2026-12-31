@@ -263,6 +263,7 @@ function ReportBody({school,room,day}:{school:string,room:string,day:string}){
   const retry=useRef<HTMLButtonElement>(null)
   const result=useRef<HTMLDivElement>(null)
   const retried=useRef(false)
+  const [stopped,setStopped]=useState(false)
   const message=useId()
   useEffect(()=>{
     const target=error?retry.current:retried.current&&data?result.current:null
@@ -279,16 +280,17 @@ function ReportBody({school,room,day}:{school:string,room:string,day:string}){
   </div>
   if(!data)return <p role="status">Loading report…</p>
   return <div role="region" ref={result} tabIndex={-1} aria-label={"Attendance report for "+day.slice(0,7)}
-    className="rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
+    aria-describedby={stopped?message:undefined} className="rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
+    {stopped&&<p id={message} role="status">Download stopped. Check the refreshed report before trying again.</p>}
     {data.export_revision!==undefined&&data.rows.length>0&&<SheetDownload
       school={school} room={room} day={day} revision={data.export_revision} detail={data.detail}
-      refresh={()=>{retried.current=true;reload()}}/>}
+      onStart={()=>setStopped(false)} refresh={()=>{setStopped(true);retried.current=true;reload()}}/>}
     <AttendanceSheet report={data} day={day}/>
   </div>
 }
 
-function SheetDownload({school,room,day,revision,detail,refresh}:{
-  school:string,room:string,day:string,revision:number,detail:boolean,refresh:()=>void
+function SheetDownload({school,room,day,revision,detail,onStart,refresh}:{
+  school:string,room:string,day:string,revision:number,detail:boolean,onStart:()=>void,refresh:()=>void
 }){
   const actor=useAppSelector(state=>state.auth.user?.id)
   const {verifySchoolSession}=useSchoolWorkspace()
@@ -301,6 +303,7 @@ function SheetDownload({school,room,day,revision,detail,refresh}:{
     if(!actor||pending.current||!visible())return
     pending.current=true
     setBusy(true)
+    onStart()
     announce("Checking attendance access…")
     try{
       if(!await verifySchoolSession(source)||!visible()){announce("Download paused. Try again after checking access.");return}
