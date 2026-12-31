@@ -34,8 +34,12 @@ def snapshot(name):
         log = db.execute(text("""
             SELECT actor_id, details->>'id' FROM tutor_access_log WHERE action='booking.save'
         """)).all()
-        assert len(log) == len(records) == len(set(log))
-        assert set(log) == {(actor, str(row.id)) for row in records}
+        cancelled = db.execute(text("""
+            SELECT actor_id, details->>'id' FROM tutor_access_log WHERE action='booking.cancel'
+        """)).one()
+        assert cancelled[0] == actor and cancelled[1] not in {str(row.id) for row in records}
+        assert len(log) == len(records) + 1 == len(set(log))
+        assert set(log) == {(actor, str(row.id)) for row in records} | {tuple(cancelled)}
         assert len({row.id for row in records}) == len(records)
         return str(sid), {str(row.id): row for row in records}
 

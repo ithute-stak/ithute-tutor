@@ -1021,7 +1021,7 @@ def check_queued_boarding(manager, admin, school):
     from utils.school_context import SchoolContext
 
     root = "/api/operations/boarding"
-    paths = (root, root+"/access", "/api/rooms?day=2027-01-18")
+    paths = (root, root+"/access", "/api/rooms?day=2027-01-18", "/api/rooms?day=2025-02-11")
     headers = {"X-School-ID":str(school), "X-Tutor-Expected-Actor":str(admin)}
     with SessionLocal() as db:
         reviewer, sid = admin_scope(db, "north-reviewer")
@@ -1039,13 +1039,16 @@ def check_queued_boarding(manager, admin, school):
             result = manager.get(path, headers=headers)
             assert result.status_code == 200 and result.headers["x-tutor-user-id"] == str(admin)
             assert result.headers["cache-control"] == "private, no-store"
-            if path == paths[-1]:
+            if path.startswith("/api/rooms?"):
                 assert result.headers["x-tutor-school-id"] == str(sid)
             views.append(result.json())
         return views
 
     before = snapshot()
-    board, scope, calendar = before
+    board, scope, calendar, lesson_day = before
+    [lesson] = lesson_day["lessons"]
+    occurrence = dict(school_id=str(sid), period=lesson["period"], original=lesson_day["day"])
+    booking = calendar["bookings"][0]
     assert board["manage"] and scope["enabled"] and board["policy"]["billing"] == "estimate"
     assert len(board["stays"]) == 2 and len(calendar["bookings"]) == 3
     for path in paths:
@@ -1064,6 +1067,8 @@ def check_queued_boarding(manager, admin, school):
         (root+"/rooms", room), (root+"/policy", policy),
         ("/api/rooms/room", dict(school_id=str(sid), name="Stale lab", capacity=8, revision=0)),
         ("/api/rooms/rules", dict(calendar["rules"], opens="07:00")),
+        ("/api/rooms/skip", occurrence), ("/api/rooms/restore", occurrence),
+        ("/api/rooms/cancel", dict(school_id=str(sid), id=booking["id"], revision=booking["revision"])),
     ]
     with ThreadPoolExecutor(max_workers=1) as pool:
         for path, payload in attempts:
@@ -1074,7 +1079,8 @@ def check_queued_boarding(manager, admin, school):
                 if payload is None:
                     waiting = pool.submit(manager.get, path, headers=headers)
                 else:
-                    waiting = pool.submit(manager.put, path, headers=headers, json=payload)
+                    method = manager.post if path in {"/api/rooms/skip", "/api/rooms/restore", "/api/rooms/cancel"} else manager.put
+                    waiting = pool.submit(method, path, headers=headers, json=payload)
                 wait_for_school_lock(db, waiting)
                 change(db, "school_admin", "registrar")
             denied = waiting.result(timeout=6)
@@ -1095,7 +1101,7 @@ def check_queued_boarding(manager, admin, school):
         assert Counter(tuple(row)[1:] for row in rows if row.id not in previous) == {
             ("staff.access",reviewer,admin,"school_admin","registrar"):len(attempts),
             ("staff.access",reviewer,admin,"registrar","school_admin"):len(attempts)}
-    print("PASS queued calendar, room settings, scheduling rules, boarding access, register, room and policy denied, original views and audit preserved")
+    print("PASS queued calendar, skip, restore, cancel, room settings, scheduling rules and boarding denied, original views and audit preserved")
 
 
 def check_shared_session(client, trust):
@@ -1158,9 +1164,12 @@ def check_shared_session(client, trust):
                 """), {"sid": sid}).all()
                 events = db.scalars(text("""
                     SELECT to_jsonb(e) FROM tutor_access_log e
-                    WHERE school_id=:sid AND action='booking.save' ORDER BY details->>'id'
+                    WHERE school_id=:sid AND action IN ('booking.save','booking.cancel','lesson.skip','lesson.restore')
+                    ORDER BY id
                 """), {"sid": sid}).all()
-                assert len(rows) == len(events) == 5
+                assert len(rows) == 5 and len(events) == 9
+                assert sorted(event["action"] for event in events) == (
+                    ["booking.cancel"] + ["booking.save"] * 6 + ["lesson.restore", "lesson.skip"])
                 snapshots.append((rows, events))
         return snapshots
 
@@ -1233,7 +1242,8 @@ def check_shared_session(client, trust):
     with SessionLocal() as db:
         admin_scope(db, "north")
         assert db.scalar(text("SELECT count(*) FROM room_bookings")) == 5
-        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 5
+        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 6
+        assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.cancel'")) == 1
         from collections import Counter
         events = db.execute(text("""
             SELECT actor_id, school_id, details->>'active', details->>'expected_role', details->>'role'

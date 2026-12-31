@@ -20,7 +20,27 @@ type Booking=Period & {assessment?:string,name:string,id:string,purpose:string,r
 type Calendar={rules:Rules,assessments:Exam[],interviews:Period[],changes:(Period & {moved_to:string|null})[],day:string,holiday:string|null,rooms:Room[],unconfirmed:string[],lessons:Period[],bookings:Booking[]}
 type PendingSlot={day:string,room:string,starts:string,ends:string}
 type SettingsReview={review:"room"|"rules",day:string}
-type CalendarNotice={id:string}|{unconfirmed:true}|SettingsReview
+type ActionReview={review:"cancel"|"skip"|"restore",day:string,target:string}
+type CalendarReview=SettingsReview|ActionReview
+type CalendarNotice={id:string}|{unconfirmed:true}|CalendarReview
+
+// A fresh read establishes the current state, never who made the change.
+function reviewResult(review:CalendarReview,calendar:Calendar){
+  if(!("target" in review)){
+    return "Could not confirm the save. Check "+(review.review==="room"?"Room directory":"Scheduling rules")+" before editing again."
+  }
+  if(review.review==="cancel"){
+    return calendar.bookings.some(row=>row.id===review.target)
+      ?"The booking is still listed. Review it before cancelling again."
+      :"The booking is no longer listed on this date."
+  }
+  const change=calendar.changes.find(row=>row.period===review.target)
+  if(change?.moved_to)return "The lesson moved to "+change.moved_to+". Review the new date."
+  if(change)return "The lesson is currently skipped on this date."
+  return calendar.lessons.some(row=>row.period===review.target)
+    ?"The lesson is on the timetable for this date."
+    :"The lesson is not listed. Review the timetable before making changes."
+}
 type Dialog={kind:"rules"}|{kind:"skip"|"restore",lesson:Period}|{kind:"room",room?:Room,name?:string}|{kind:"booking",lesson?:Period,exam?:Exam,item?:Booking}|{kind:"cancel",item:Booking}
 const card="space-y-3 rounded-xl border bg-card p-4 text-sm min-w-0 [overflow-wrap:anywhere]"
 const field="block w-full min-w-0 rounded-lg border bg-background px-2 py-3"
@@ -45,7 +65,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
   const {verifySchoolSession}=useSchoolWorkspace()
   const [day,select]=useState(""),[data,load]=useState<Calendar>(),[version,refresh]=useState(0)
   const [error,fail]=useState(""),[dialog,open]=useState<Dialog>(),[busy,wait]=useState(false)
-  const [pending,setPending]=useState<PendingSlot|SettingsReview>()
+  const [pending,setPending]=useState<PendingSlot|CalendarReview>()
   const [notice,setNotice]=useState<CalendarNotice>()
   const reviewNotice=useRef<HTMLParagraphElement>(null)
   useEffect(()=>{
@@ -53,6 +73,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
   },[data,notice])
   const retryCalendar=useRef<HTMLButtonElement>(null)
   const checkSlot=useRef<HTMLButtonElement>(null)
+  const submitting=useRef(false)
   const bookingError=useRef<HTMLDivElement>(null)
   useEffect(()=>{
     if(!data&&error)retryCalendar.current?.focus()
@@ -103,7 +124,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
   useEffect(()=>{
     if(!actor)return
     const ctl=new AbortController()
-    api.get<Calendar>(root,{headers:roomHeaders(school,actor),params:{day:day||undefined},signal:ctl.signal})
+    api.get<Calendar>(root,{headers:{...roomHeaders(school,actor),"Cache-Control":"no-cache"},params:{day:day||undefined},signal:ctl.signal})
       .then(r=>{
         if(ctl.signal.aborted)return
         if(!matchesCalendar(r,school,actor,day)){
@@ -121,7 +142,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
     load(undefined);select(date);fail("");refresh(v=>v+1)
   }
   if(!data)return <div role="status" aria-atomic="true">
-    {notice&&("review" in notice?"Save status unknown. ":"id" in notice?"Booking saved. ":"Booking status unknown. ")}
+    {notice&&("review" in notice?("target" in notice?"Checking schedule. ":"Save status unknown. "):"id" in notice?"Booking saved. ":"Booking status unknown. ")}
     {error?(notice?"Could not refresh the calendar.":error):"Loading school calendar…"}
     {error&&<Button ref={retryCalendar} onClick={()=>change(day,notice)}>Retry</Button>}
   </div>
@@ -140,9 +161,13 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
   }
   const save=async(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault()
+    if(submitting.current)return
+    submitting.current=true
+    try{await submitOnce(e.currentTarget)}finally{submitting.current=false}
+  }
+  const submitOnce=async(target:HTMLFormElement)=>{
     // Keep the original form across the async check. A retry of that check
     // must not submit the draft, even for another admin in this school.
-    const target=e.currentTarget
     if(!dialog||busy||!actor||!(await verifySchoolSession(checkSlot.current??undefined))||
       !target.isConnected||document.hidden)return
     const headers=roomHeaders(school,actor)
@@ -194,12 +219,17 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
           dialog.kind==="skip"||dialog.kind==="restore"?{school_id:school,period:dialog.lesson.period,original:data.day}:
           {...payload,school_id:school,id:room?.id??item?.id,revision:room?.revision??item?.revision??0}})
       open(undefined)
-      change(String(values.day||day),dialog.kind==="booking"?{id:response.data.id}:undefined)
+      change(String(values.day||data.day),dialog.kind==="booking"?{id:response.data.id}:undefined)
     }catch(e){
       if(denied(e)){window.location.reload();return}
       const status=isAxiosError(e)?e.response?.status:undefined
       const unknown=isAxiosError(e)&&(!status||status===408||status>=500)
-      if((dialog.kind==="rules"||dialog.kind==="room")&&unknown){
+      if((dialog.kind==="cancel"||dialog.kind==="skip"||dialog.kind==="restore")&&(unknown||status===409)){
+        const identity=dialog.kind==="cancel"?dialog.item.id:dialog.lesson.period
+        if(!identity){window.location.reload();return}
+        setPending({review:dialog.kind,day:data.day,target:identity})
+        fail((unknown?"Could not confirm the change.":failure(e))+" Check calendar to review the current schedule before trying again.")
+      }else if((dialog.kind==="rules"||dialog.kind==="room")&&unknown){
         setPending({review:dialog.kind,day:data.day})
         fail("Could not confirm the save. Check calendar to discard this draft and review current settings before editing again.")
       }else if(dialog.kind==="booking"&&unknown){
@@ -221,7 +251,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
       }}>Book room</Button>
     </div>
     {notice&&!dialog&&<p role="status" aria-atomic="true" tabIndex={-1} ref={reviewNotice}>
-      {"review" in notice?"Could not confirm the save. Check "+(notice.review==="room"?"Room directory":"Scheduling rules")+" before editing again.":
+      {"review" in notice?reviewResult(notice,data):
         "id" in notice?data.bookings.some(b=>b.id===notice.id)
         ?"Booking saved. Calendar updated.":"Booking saved but no longer listed on this date. Review the calendar."
         :"Could not confirm the save. Review the calendar before reserving again."}

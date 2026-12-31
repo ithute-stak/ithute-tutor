@@ -1347,7 +1347,97 @@ async function boarding(page, name, width, sid, other) {
   return {sid, id: stay.id, room: suite.id, student: drew.id}
 }
 
-async function linkedBookings(page, seed, other) {
+// Exercise real POSTs and interrupt only their acknowledgements. Fresh reads
+// must describe the current date without attributing the change to this tab.
+async function scheduleRecovery(page, sid, actor, date, period, focused, createTemporary) {
+  const button = name => page.getByRole("button", {name, exact:true})
+  const calendar = origin + "/api/rooms?day=" + date
+  const dialog = page.getByRole("dialog")
+  const check = button("Check calendar")
+  const writes = []
+  const track = req => {
+    if (req.method() !== "GET" && req.url().startsWith(origin + "/api/rooms/")) {
+      writes.push([req.method(), new URL(req.url()).pathname, req.headers()["x-school-id"],
+        req.headers()["x-tutor-expected-actor"]])
+    }
+  }
+  async function action(kind, label, outcome, message) {
+    await button(label).click()
+    const confirm = button(kind === "cancel" ? "Confirm cancellation" : "Confirm change")
+    const path = "/api/rooms/" + kind
+    let committed = false
+    if (outcome !== "conflict") {
+      await page.route(origin + path, async route => {
+        if (outcome === "committed") {
+          const response = await fetchFixture(route, 6000)
+          committed = response.status() === 200
+        }
+        await route.abort("failed")
+      }, {times:1})
+    }
+    writes.length = 0
+    page.on("request", track)
+    try {
+      if (outcome === "conflict") {
+        const [response] = await Promise.all([page.waitForResponse(origin + path), confirm.click()])
+        assert.equal(response.status(), 409)
+        await dialog.getByText(/Room, teacher or class already reserved/).waitFor()
+      } else {
+        await confirm.click()
+        await dialog.getByText(/Could not confirm the change/).waitFor()
+      }
+      assert.equal(committed, outcome === "committed")
+      await check.waitFor()
+      await focused(check)
+      assert.equal(await confirm.count(), 0)
+      // A second outage must leave only read recovery, never another POST.
+      if (outcome === "committed") {
+        await page.route(calendar, route => route.abort("failed"), {times:1})
+        await page.keyboard.press("Enter")
+        const retry = page.getByRole("status").filter({hasText:"Could not refresh the calendar."})
+          .getByRole("button", {name:"Retry"})
+        await retry.waitFor()
+        await focused(retry)
+        assert.equal(await confirm.count(), 0)
+      }
+      const [fresh] = await Promise.all([page.waitForResponse(calendar), page.keyboard.press("Enter")])
+      assert.equal(fresh.request().method(), "GET")
+      assert.equal(fresh.request().headers()["cache-control"], "no-cache")
+      assert.equal(fresh.headers()["x-tutor-user-id"], actor)
+      assert.equal(fresh.headers()["x-tutor-school-id"], sid)
+      const state = await fresh.json()
+      assert.equal(state.day, date)
+      const notice = page.getByRole("status").filter({hasText:message})
+      await notice.waitFor()
+      await focused(notice)
+      assert.deepEqual(writes, [["POST", path, sid, actor]])
+      return state
+    } finally {
+      page.off("request", track)
+    }
+  }
+  const scheduled = "The lesson is on the timetable for this date."
+  const skipped = "The lesson is currently skipped on this date."
+  const original = await action("skip","Skip lesson","disconnected",scheduled)
+  assert.deepEqual(original.lessons.map(row => row.period), [period])
+  const changed = await action("skip","Skip lesson","committed",skipped)
+  assert.deepEqual(changed.lessons, [])
+  assert.deepEqual(changed.changes.map(row => [row.period,row.moved_to]), [[period,null]])
+  const temporary = await createTemporary()
+  const conflict = await action("restore","Restore lesson","conflict",skipped)
+  assert.deepEqual(conflict.bookings.map(row => row.id), [temporary.id])
+  const untouched = await action("cancel","Cancel booking","disconnected","The booking is still listed.")
+  assert.deepEqual(untouched.bookings, conflict.bookings)
+  const cleared = await action("cancel","Cancel booking","committed","The booking is no longer listed on this date.")
+  assert.deepEqual(cleared.bookings, [])
+  assert.deepEqual(cleared.changes, changed.changes)
+  const restored = await action("restore","Restore lesson","committed",scheduled)
+  assert.deepEqual(restored.changes, [])
+  assert.deepEqual(restored.lessons, original.lessons)
+  console.log("PASS schedule recovery", page.viewportSize().width, "skip, conflict, cancellation and restoration, no replay")
+}
+
+async function linkedBookings(page, seed, other, actor, focused) {
   const sid = seed.school_id
   const date = "2025-02-11"
   const read = () => request(page, "rooms?day=" + date, 200, sid)
@@ -1375,6 +1465,9 @@ async function linkedBookings(page, seed, other) {
   // Use the actual assessment dialog for the conflicting attempt and the retry.
   await page.getByLabel("School date").fill(date)
   await page.getByText("Weekly period", {exact: true}).waitFor()
+  await scheduleRecovery(page, sid, actor, date, plan.lessons[0].period, focused,
+    () => save(200, {purpose:"Temporary class", starts:"11:00", ends:"12:00"}))
+  assert.deepEqual((await read()).bookings, [])
   const exams = page.locator("details").filter({hasText: "Assessments on this date"})
   await exams.locator("summary").click()
   await exams.getByRole("button", {name: "Reserve assessment", exact: true}).click()
@@ -2657,7 +2750,7 @@ async function exercise(browser, name, width, other) {
       await page.getByText("Lab practical · 12 attending").waitFor()
       console.log("PASS visible booking permission change", "registrar recovered, no draft sent, same bookings")
     }
-    const linked = await linkedBookings(page, seed, other?.linked)
+    const linked = await linkedBookings(page, seed, other?.linked, signedIn.id, focused)
     const reportScope = await attendance(browser, page, name, width, sid, other?.reportScope, req => {
       assert.equal(injectedRead, undefined)
       injectedRead = req

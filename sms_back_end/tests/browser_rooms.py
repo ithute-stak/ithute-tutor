@@ -289,13 +289,29 @@ def check_records():
                 SELECT actor_id, details->>'id' FROM tutor_access_log
                 WHERE school_id=:sid AND action='booking.save'
             """), {"sid": sid}).all()
-            assert len(saved) == len(audited) == 5
+            assert len(saved) == 5 and len(audited) == 6
+            cancelled = db.execute(text("""
+                SELECT actor_id, details->>'id' FROM tutor_access_log
+                WHERE school_id=:sid AND action='booking.cancel'
+            """), {"sid":sid}).one()
+            assert cancelled[0] == actor and cancelled[1] not in {str(row.id) for row in saved}
             assert [row.purpose for row in saved[:2]] == [name + " lesson", "Lab practical"]
             assert saved[2].purpose in ("Race A", "Race B")
             assert [row.purpose for row in saved[3:]] == ["Science practical", "After assessment"]
             assert saved[3].assessment and sum(r.assessment is not None for r in saved) == 1
-            assert set(audited) == {(actor, str(row.id)) for row in saved}
-            print("PASS booking audit", name, "five saved bookings and one matching event per booking")
+            assert set(audited) == {(actor, str(row.id)) for row in saved} | {tuple(cancelled)}
+            period = db.execute(text("SELECT id FROM timetable_entries WHERE school_id=:sid"),
+                                {"sid":sid}).scalar_one()
+            assert db.scalar(text("SELECT count(*) FROM lesson_changes WHERE school_id=:sid"), {"sid":sid}) == 0
+            actions = db.execute(text("""
+                SELECT action, actor_id, details->>'id' FROM tutor_access_log
+                WHERE school_id=:sid AND action IN ('lesson.skip','lesson.restore','booking.cancel')
+                ORDER BY created_at, id
+            """), {"sid":sid}).all()
+            assert [tuple(row) for row in actions] == [
+                ("lesson.skip",actor,str(period)), ("booking.cancel",actor,cancelled[1]),
+                ("lesson.restore",actor,str(period))]
+            print("PASS booking audit", name, "five retained, one cancelled, skip and restore in order, exact actor")
             from collections import Counter
             from routes.schedule import rules as scheduling_rules
             lab, hall = db.execute(text("""
@@ -678,7 +694,8 @@ def main():
     from routes import schedule
     api.include_router(rooms.router)
     api.router.routes.extend(route for route in schedule.router.routes
-                             if route.path == "/rooms/rules" and "PUT" in route.methods)
+                             if (route.path == "/rooms/rules" and "PUT" in route.methods)
+                             or (route.path in {"/rooms/skip", "/rooms/restore"} and "POST" in route.methods))
     api.include_router(boarding.router)
     api.include_router(register.router)
     api.include_router(lesson_register.router)
