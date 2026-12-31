@@ -2,6 +2,8 @@
 
 This is the outstanding manual portion of the v1 checklist in draft PR #116. No result is recorded by this document. Each four-point group stays at zero until its full evidence is available. Keep the CI, critical blocker and release requirements in #116 unchanged.
 
+Start with the [compact operator checklist and offline evidence packet](device-operator.md). Use the detailed cases below for every applicable variation.
+
 ## Set up an isolated review
 
 - Record the exact build SHA, date, time zone, device model, OS and browser versions, screen reader and input method. Match the revision to both passing CI runs. Review the real devices separately from Playwright and automated Orca output.

@@ -90,6 +90,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Validate offline device packet and reject incomplete evidence
+        run: timeout -k 2s 15s python -B tests/device-packet-test.py -v
       - name: Prepare disposable Tutor database
         working-directory: sms_back_end
         timeout-minutes: 4

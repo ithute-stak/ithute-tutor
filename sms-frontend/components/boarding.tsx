@@ -8,6 +8,7 @@ import {BedDouble, Wrench} from "lucide-react"
 import {isAxiosError} from "axios"
 import api from "@/lib/axios-setup"
 import {Button} from "./ui/button"
+import {focusStatus} from "@/lib/focus-status"
 import {config,field,panel,muted} from "./portal-controls"
 import {failure} from "./school-services"
 
@@ -58,6 +59,8 @@ export function Boarding({school}:{school:string}){
   const [error,fail]=useState("")
   const [tick,bump]=useState(0)
   const [notice,show]=useState("")
+  const [reportedStay,reportStay]=useState<string>()
+  const focusAfterRead=useRef<HTMLElement|null>(null)
   const [pending,setPending]=useState<PendingSave>()
   const result=useRef<HTMLHeadingElement>(null)
   const reload=useRef<HTMLButtonElement>(null)
@@ -110,7 +113,15 @@ export function Boarding({school}:{school:string}){
       : current?.status==="reserved"?"The register still shows a reservation. Review it before trying again."
       : "Could not verify this stay. Review the updated register."
   useEffect(()=>{
-    if(!pending||busy)return
+    if(busy){focusAfterRead.current=null;return}
+    if(!pending){
+      // Wait for the new register and its description to be exposed together.
+      // A dialog, another user action or unmount cancels the delayed focus.
+      const target=focusAfterRead.current
+      focusAfterRead.current=null
+      if(target)return focusStatus(target,document.activeElement===document.body)
+      return
+    }
     if(!data){
       // A read retry must never repeat a write.
       reload.current?.focus()
@@ -120,14 +131,16 @@ export function Boarding({school}:{school:string}){
     const frame=requestAnimationFrame(()=>{
       const target=result.current??feedback.current
       if(document.activeElement===document.body||document.activeElement===reload.current||document.activeElement===trigger.current){
-        target?.focus()
+        if(outcome&&current)focusAfterRead.current=target
+        else target?.focus()
       }
       if(outcome)show(outcome)
+      reportStay(outcome?current?.id:undefined)
       trigger.current=null
       setPending(undefined)
     })
     return ()=>cancelAnimationFrame(frame)
-  },[pending,busy,data,outcome])
+  },[pending,busy,data,outcome,current])
   function changeStay(button:HTMLButtonElement,id:string,action:StayAction){
     // Pointer activation does not always focus a button. Give the session
     // dialog a concrete return target if its access check needs a retry.
@@ -146,7 +159,7 @@ export function Boarding({school}:{school:string}){
     const button=returnTo??document.activeElement
     if(!actor||!shown||!(await verifySchoolSession(returnTo))||shown!==boardingAccess.current||document.hidden)return
     trigger.current=button
-    start(true);fail("");show("")
+    start(true);fail("");show("");reportStay(undefined)
     let reference:string|undefined
     try{
       // The reference identifies the audit entry, not the learner or the bed.
@@ -183,8 +196,9 @@ export function Boarding({school}:{school:string}){
     : data?error||outcome||notice
     : error&&pending?(transition?.name??"Save")+(pending.acknowledged?" saved. ":" unconfirmed. ")+"Could not refresh the register. "+error
     : error||"Loading boarding…"
-  const status=<p role="status" id="boarding-load" aria-atomic="true" ref={feedback} tabIndex={-1}
-    aria-label={data&&error&&!busy?error:undefined}
+  const describedStay=busy||error?undefined:current?.id??reportedStay
+  const status=<p role="status" id="boarding-load" aria-live="polite" aria-atomic="true" ref={feedback} tabIndex={-1}
+    aria-label={data&&!busy&&message?message:undefined}
     className={!data?"":message?"sticky top-2 z-10 rounded-xl border bg-card p-3 shadow-sm "+(error?"text-destructive":"text-primary"):"sr-only"}>{message}</p>
   if(!data)return <div className={panel}>{status}
     {error&&<Button ref={reload} aria-describedby="boarding-load" variant="outline" disabled={busy} onClick={refresh}>Reload</Button>}</div>
@@ -194,7 +208,7 @@ export function Boarding({school}:{school:string}){
     <section className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-xl font-semibold"><BedDouble/>Hostels and rent</h2>
-        <Button variant="outline" disabled={busy} onClick={refresh}
+        <Button variant="outline" disabled={busy} onClick={()=>{if(reportedStay){reportStay(undefined);show("")}refresh()}}
           aria-describedby={error&&!busy?"boarding-load":undefined}>Refresh</Button>
       </div>
       <p className={muted}>{p.enabled?({estimate:"Estimates only",manual:"Approve rent after checkout",checkout:"Checkout issues rent invoices automatically. Overstays require approval."})[p.billing]:"Boarding is disabled for this school."}</p>
@@ -252,7 +266,9 @@ export function Boarding({school}:{school:string}){
         <h3 className="font-semibold">Stay register</h3>
         {!data.stays.length&&<p className={muted}>No reservations yet.</p>}
         {data.stays.map(r=><article key={r.id} className="space-y-2 border-t pt-4 text-sm">
-          <h4 ref={current?.id===r.id?result:undefined} tabIndex={-1} className="scroll-mt-32 font-bold">{r.name} · {labels[r.status]}</h4>
+          <h4 ref={current?.id===r.id?result:undefined} tabIndex={-1}
+            aria-describedby={describedStay===r.id?"boarding-load":undefined}
+            className="scroll-mt-32 rounded-sm font-bold focus-visible:ring-2 focus-visible:ring-ring">{r.name} · {labels[r.status]}</h4>
           <p>{r.hostel} · {r.room} · Bed {r.bed} · {r.term}</p>
           <p>{r.checked_in||r.arrival} → {r.checked_out||r.departure}</p>
           <p className={muted}>{r.rent?.posted?"Rent invoiced · "+r.currency+" "+r.rent.amount:r.estimate===null?"Overstay · rent review required":"Estimated rent · "+r.currency+" "+r.estimate}</p>

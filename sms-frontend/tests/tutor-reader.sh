@@ -143,7 +143,7 @@ print("Orca diagnostic line groups", counts)
 # Only log allowlisted action labels and aggregate counts, never trace content.
 required = {
     "eligibility checked", "approval control", "admission decision",
-    "attendance filter", "attendance offline retry", "checkout conflict",
+    "attendance filter", "attendance offline retry", "checkout conflict", "checkout recovery",
     "booking conflict", "booking revision", "cancellation recovery",
     "cancellation result", "guardian receipt retry", "guardian receipt recovered",
 }

@@ -9,14 +9,15 @@ const school = (n, name) => ({
   id: id(n), name, is_registered: true, is_active: true, category: "primary_school",
   timezone: "Africa/Maseru", currency: "LSL", locale: "en", settings_json: {}
 })
-const north = school(1, "North Fixture")
-const south = school(2, "South Fixture")
+const device = require("./device-fixture.json")
+const north = school(1, device.schools[0])
+const south = school(2, device.schools[1])
 const year = { id: id(3), name: "2027", start: "2027-01-01", end: "2027-12-31" }
 const grade = { id: id(4), name: "Grade-1" }
 const register = {
   id: id(5), school_id: north.id, revision: 3, name: "First intake", active: true,
   enabled: true, year, academic_year_id: year.id, grade_ids: [grade.id],
-  checklist: ["School record", "Transfer letter"], min_age: null, max_age: null,
+  checklist: [...device.applicant.documents], min_age: null, max_age: null,
   questions: [{ label: "Prerequisite", kind: "choice", required: true,
     help: "", choices: ["Complete", "Pending"] }]
 }
@@ -666,7 +667,7 @@ async function attendance(browser, width, backgroundSwitch = false, touch = fals
       const day = url.searchParams.get("month")
       assert.match(day, /^\d{4}-\d{2}-\d{2}$/)
       assert.equal(request.headers()["x-tutor-expected-actor"],id(99))
-      return Response.json({detail: true, dates: [day], rows: ["absent", "leave", "unmarked"].map((status,i) => ({
+      return Response.json({detail: true, dates: [day], rows: device.register.statuses.map((status,i) => ({
         id: id(30+i), name: "North pupil " + i, days: {[day]: status},
         present: 0, late: 0, excused: 0, absent: i === 0 ? 1 : 0
       }))}, {headers:{"X-Tutor-User-ID":id(99), "Cache-Control":"private, no-store",
@@ -973,7 +974,7 @@ async function changedReview(page, change, writes) {
 async function review(browser, width, change = null) {
   const root = "/api/admissions"
   const app = {
-    id: id(6), status: "under_review", applicant_first_name: "Synthetic", applicant_last_name: "Learner",
+    id: id(6), status: "under_review", applicant_first_name: device.applicant.first, applicant_last_name: device.applicant.last,
     desired_grade_id: grade.id, date_of_birth: "2020-01-02", guardian_name: "Example Guardian",
     intake: {register_name: register.name, academic_year: year.name, definition: register,
       answers: ["Pending"], review_questions: [0], source: "online"}
@@ -1211,7 +1212,7 @@ async function occupancy(browser, width, touch = false) {
       summary: {capacity: 4, occupied: departed ? 0 : 1, available: departed ? 3 : 2, held: 1, reserved: 1, conflicts: 0},
       students: [], wardens: {}, terms: [],
       stays: [0, 2].map(i => ({
-        id: id(50+i), room_id: rooms[i].id, name: "Private learner " + i, term: "First",
+        id: id(50+i), room_id: rooms[i].id, name: i ? "Private learner " + i : device.boarding.learner, term: "First",
         hostel: "West", room: rooms[i].room, bed: "A", status: i ? "reserved" : departed ? "departed" : "in_house", checked_out: !i && departed ? today : null,
         arrival: today, departure: "2027-01-22", estimate: "0.00", currency: "LSL"
       }))
@@ -1316,6 +1317,7 @@ async function occupancy(browser, width, touch = false) {
       console.log("ORCA_RELOAD_BEGIN", require("node:fs").statSync(process.env.ORCA_TRACE).size)
     }
     const live = await page.locator("#boarding-load").elementHandle()
+    let recoveredSpeech
     try {
       await page.keyboard.press("Enter")
       await page.getByRole("status").filter({hasText: "Refreshing stay register…"}).waitFor()
@@ -1323,6 +1325,8 @@ async function occupancy(browser, width, touch = false) {
       assert.equal(await page.getByText("Checked out. Stay register updated.").count(), 0)
       assert.equal(attempts, 2)
     } finally {
+      // Do not credit anything spoken before the verified register arrives.
+      recoveredSpeech = speechProbe()
       resumeRead()
     }
     const result = page.getByRole("heading", {name: "Private learner 0 · Checked out"})
@@ -1332,6 +1336,10 @@ async function occupancy(browser, width, touch = false) {
     assert.equal(attempts, 2)
     await page.getByRole("status").filter({hasText: "Checked out. Stay register updated."}).waitFor()
     assert.ok(await live.evaluate(el => el === document.getElementById("boarding-load") && el.isConnected))
+    assert.equal(await result.getAttribute("aria-describedby"), "boarding-load")
+    assert.equal(await page.locator('[aria-describedby="boarding-load"]').count(), 1)
+    await page.getByRole("status", {name:"Checked out. Stay register updated.",exact:true}).waitFor()
+    await recoveredSpeech("checkout recovery", "checked out")
     if (readerMode) {
       await page.waitForTimeout(2200)
       console.log("ORCA_RELOAD_END", require("node:fs").statSync(process.env.ORCA_TRACE).size)
@@ -1490,12 +1498,12 @@ async function visibleBookingSwitch(browser, width) {
 }
 
 async function booking(browser, width, touch = false) {
-  const day = "2027-01-18"
-  const room = {id: id(60), name: "Science lab", capacity: 12, facilities: [], revision: 1}
+  const day = device.room.day
+  const room = {id: id(60), name: device.room.name, capacity: device.room.capacity, facilities: [], revision: 1}
   const bookings = []
   const conflict = "Weekly period already uses this room, teacher or class."
   const attempts = []
-  const movedDay = "2027-01-19"
+  const movedDay = device.room.movedDay
   const checks = []
   let cancellations = 0
   await staff(browser, width, "school_admin", async (url, request) => {
