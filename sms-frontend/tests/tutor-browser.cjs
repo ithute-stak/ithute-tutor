@@ -933,6 +933,37 @@ async function review(browser, width) {
     // Send exactly one Enter to the focused browser control. A desktop
     // Return can be consumed by the reader before reaching the web page.
     assert.ok(await approval.evaluate(el=>el===document.activeElement && !el.disabled))
+    // Hold the identity preflight while dispatching two approval activations.
+    // Only the surviving session check may reach the decision endpoint.
+    let releaseIdentity
+    const identityGate = new Promise(resolve => { releaseIdentity = resolve })
+    let identityReads = 0
+    let duplicateDecisions = 0
+    const decisionUrl = origin + root + "/applications/" + app.id + "/decision"
+    await page.route(origin + "/api/auth/me", async route => {
+      identityReads++
+      await identityGate
+      await route.continue()
+    })
+    await page.route(decisionUrl, async route => {
+      duplicateDecisions++
+      await route.fulfill({
+        status: 412,
+        headers: {"content-type":"application/json"},
+        body: JSON.stringify({detail:"Synthetic stale reviewer"})
+      })
+    })
+    const firstDecision = page.waitForRequest(request => request.url() === decisionUrl)
+    await approval.evaluate(control => { control.click(); control.click() })
+    await page.waitForTimeout(150)
+    releaseIdentity()
+    await firstDecision
+    await page.waitForTimeout(250)
+    await page.unroute(decisionUrl)
+    await page.unroute(origin + "/api/auth/me")
+    assert.ok(identityReads > 0)
+    assert.equal(duplicateDecisions, 1)
+    console.log("PASS admissions duplicate approval guard", width, "two pending activations, one decision request")
     const decisionSpeech = speechProbe()
     await page.keyboard.press("Enter")
     const result = dialog.getByRole("status",{name:"Application accepted.",exact:true})
