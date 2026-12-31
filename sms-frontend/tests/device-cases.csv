@@ -27,7 +27,7 @@ access,A11,Interrupt leave submission and history read then switch siblings,Chec
 access,A12,Move a learner then interrupt capacity and teacher changes,Each read retry yields one saved event. Prior attendance stays with prior class
 access,A13,Resume Results or leave after class change or placement end,Only authorized placement or access explanation. No old draft or stale download
 access,A14,Check focus containment at both boundaries and return on dismissal,Visible focus and legible text with keyboard shown and enlarged text. No hidden controls exposed
-review,R01,Interrupt approval with same reviewer then retry,Session retry alone makes no decision. Note and acknowledgement restored. Explicit approval writes once
+review,R01,Interrupt approval with same reviewer then retry,Session retry makes no decision. Verify note and acknowledgement before explicit approval writes once. Record lost draft separately and never recreate it for a pass
 review,R02,Interrupt approval then expire session,No old note or confirmation. Zero decision writes or events
 review,R03,Interrupt approval then switch to admin-b,Same-role switch discards review and makes no decision
 review,R04,Interrupt approval then switch school,No prior application visible or submitted

@@ -52,12 +52,33 @@ class DevicePacket(unittest.TestCase):
         items = rows(self.results)[1:]
         for platform, reader in packet["DEVICES"].items():
             subset = [r for r in items if r[1] == platform]
-            self.assertEqual(len(subset), 96)
+            self.assertEqual(len(subset), 111)
             self.assertEqual({r[4] for r in subset}, {"Touch", "Keyboard", reader})
             self.assertEqual({r[2] for r in subset}, {
                 f"{prefix}{i:02d}" for prefix, total in (("M",14),("A",14),("R",5))
                 for i in range(1,total+1)})
             self.assertEqual(len({tuple(r[:5]) for r in subset}), len(subset))
+
+            for i in range(1, 6):
+                paths = {(r[3], r[4]) for r in subset if r[2] == f"R{i:02d}"}
+                self.assertEqual(paths, {
+                    (path, method)
+                    for path in ("App resume", "OS discard and restore", "History back")
+                    for method in ("Touch", "Keyboard", reader)
+                })
+
+    def test_report_names_only_missing_and_open_cases_without_free_text(self):
+        data = rows(self.results)
+        missing = next(r for r in data if r[1] == "Android Chrome" and r[2:5] == ["R01", "App resume", "TalkBack"])
+        data.remove(missing)
+        denied = next(r for r in data if r[1] == "iPhone Safari" and r[2:5] == ["R05", "History back", "VoiceOver"])
+        denied[-2:] = ["private operator note", "blocked"]
+        write(self.results, data)
+        with redirect_stdout(StringIO()) as report:
+            self.assertEqual(packet["check"](self.directory, SHA), 1)
+        self.assertIn("Android Chrome | App resume | TalkBack | missing row R01", report.getvalue())
+        self.assertIn("iPhone Safari | History back | VoiceOver | blocked R05", report.getvalue())
+        self.assertNotIn("private operator note", report.getvalue())
 
     def test_missing_and_wrong_evidence(self):
         data = rows(self.results)
@@ -82,6 +103,12 @@ class DevicePacket(unittest.TestCase):
             row[7:] = ["2026-12-31T12:00:00+02:00"] + ["synthetic"] * 6 + ["", "pass"]
         write(self.results, data)
         self.assertEqual(self.check(), 0)
+        for index, value in ((2, "unknown"), (-3, "0"), (-2, "1"), (-2, "3"), (-1, "-")):
+            changed = [r.copy() for r in info]
+            changed[1][index] = value
+            write(self.devices, changed)
+            self.assertEqual(self.check(), 1)
+        write(self.devices, info)
         write(self.results, data[:-1])
         self.assertEqual(self.check(), 1)
         for index, value in ((-1,"blocked"),(-1,"fail"),(7,"undated"),(11,""),(13,""),(14,"open")):

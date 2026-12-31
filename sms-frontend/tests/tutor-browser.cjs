@@ -919,8 +919,21 @@ async function delayedReview(page, change, approve, note, writes) {
   await page.keyboard.press("Enter")
   await guard.waitFor({state:"hidden"})
   if (running) await finish()
-  await page.waitForFunction(el => el === document.activeElement && !el.matches(":disabled"),
-    await approve.elementHandle(), {timeout:3000})
+  try {
+    await page.waitForFunction(el => el === document.activeElement && !el.matches(":disabled"),
+      await approve.elementHandle(), {timeout:3000, polling:25})
+  } catch (error) {
+    console.error("Review recovery", change, await approve.evaluate(el => ({
+      disabled: el.matches(":disabled"), focused: el === document.activeElement,
+      activeTag: document.activeElement?.tagName, sameDialog: el.closest('[role="dialog"]')?.contains(document.activeElement),
+      coverOpen: !!document.querySelector("dialog[open]"), hidden: document.hidden
+    })))
+    throw error
+  }
+  // A transient focus before the modal and fieldset settle is insufficient.
+  await page.waitForTimeout(400)
+  assert.ok(await approve.evaluate(el => el === document.activeElement && !el.matches(":disabled")))
+  assert.ok(await page.getByRole("checkbox", {name: /I reviewed the flagged answers/}).isChecked())
   assert.equal(await note.inputValue(), "Private review draft")
   assert.deepEqual(writes, [])
   console.log("PASS delayed approval", page.context().browser().browserType().name(), change,

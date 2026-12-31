@@ -61,7 +61,7 @@ Use a disposable school and two synthetic reviewers. Open a flagged application 
 
 - With the original account, confirm the session message and retry action are announced. Check Tab, Shift+Tab and Escape while disconnected. The underlying review must stay concealed and intact. Restore connectivity and retry the session check. Confirm focus returns to Approve, the draft and acknowledgement survive, and no decision is sent. Approve explicitly and check for exactly one decision and one matching reviewer event.
 - Repeat separately with expiry, another reviewer with identical permissions, a different school and withdrawn access. The private draft must never reappear, even for a frame. Verify zero decisions and zero decision events for those attempts.
-- On each device, repeat after OS suspension and browser history return. Record whether the browser resumed or reloaded. Distinguish physical keyboard navigation from swipe navigation. Check timetable fields, booking cancellation recovery and the leave reason in both themes for visible focus, readable contrast and speech. Browser simulations cannot close these checks.
+- On each device, repeat separately after app suspension with the page still mounted, after actual OS discard and restoration, and after browser history return. Never count a fresh load as a successful mounted recovery. Record whether the browser resumed or reloaded. Distinguish physical keyboard navigation from swipe navigation. Check timetable fields, booking cancellation recovery and the leave reason in both themes for visible focus, readable contrast and speech. Browser simulations cannot close these checks.
 
 ## Evidence for the draft
 

@@ -67,6 +67,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       cancelAnimationFrame(focusFrame)
       document.removeEventListener("keydown", stopFocus, true)
       document.removeEventListener("pointerdown", stopFocus, true)
+      document.removeEventListener("click", stopFocus, true)
     }
 
     function mask() {
@@ -96,23 +97,30 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
         // Repair a delayed loss on the body or the dialog itself, but never
         // override keyboard or pointer navigation during the return.
         const deadline = performance.now() + 350
-        let initial = true
+        // The focus trap may select its fallback after the first frame or
+        // while the original fieldset is still disabled. Only reclaim an
+        // interrupted action in its own dialog and stop on user input.
+        let restored = false
         function restore() {
           if (!target || cover.open || document.hidden) return stopFocus()
           const control = target.isConnected ? target : target.id ? document.getElementById(target.id) : null
           const current = document.activeElement
           const dialog = control?.closest('[role="dialog"]')
           if (control && current !== control) {
-            const stranded = current === document.body || current === dialog
-            if (!stranded && !(initial && interruptedAction && dialog?.contains(current))) return stopFocus()
-            control.focus({ preventScroll: true })
+            const stranded = !current || current === document.documentElement || current === document.body ||
+              current === dialog || cover.contains(current)
+            const fallback = !stranded && interruptedAction && dialog?.contains(current) &&
+              (!restored || current?.matches('[data-slot="dialog-close"], [role="heading"], h1, h2, h3'))
+            if (!stranded && !fallback) return stopFocus()
+            if (!control.matches(":disabled")) control.focus({ preventScroll: true })
           }
-          initial = false
+          restored = !!control && document.activeElement === control && !control.matches(":disabled")
           if (performance.now() < deadline) focusFrame = requestAnimationFrame(restore)
           else stopFocus()
         }
         document.addEventListener("keydown", stopFocus, true)
         document.addEventListener("pointerdown", stopFocus, true)
+        document.addEventListener("click", stopFocus, true)
         if (target.isConnected && document.activeElement !== target) target.focus({ preventScroll: true })
         focusFrame = requestAnimationFrame(restore)
       }

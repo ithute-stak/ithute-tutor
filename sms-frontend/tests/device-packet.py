@@ -1,5 +1,6 @@
 """Offline operator packet for #116. Never starts Tutor, accesses a database or awards points."""
 import argparse
+from collections import defaultdict
 import csv
 from datetime import datetime
 import json
@@ -24,7 +25,7 @@ def cases(sha):
     for platform, reader in DEVICES.items():
         for group, code, action, expected in rows:
             paths = {"return": PATHS, "visible": ["Visible tab"], "access": ["Workflow"],
-                     "review": ["OS discard and restore", "History back"]}[group]
+                     "review": PATHS}[group]
             inputs = {"return": ["Touch"], "visible": ["Touch"], "access": ["Keyboard", reader],
                       "review": ["Touch", "Keyboard", reader]}[group]
             for path in paths:
@@ -84,15 +85,36 @@ def read_sheet(folder, filename, header):
             yield [item.strip() for item in row]
 
 
+def recorded(value):
+    return value.lower() not in {"", "-", "n/a", "unverified", "unknown"}
+
+
 def check(folder, sha):
     devices = set(DEVICES)
+    runs = set()
+    outstanding = defaultdict(list)
+
+    def flag(key, reason):
+        # Log fixed case identifiers only, never operator notes or credentials.
+        _, phone, code, path, method = key[:5]
+        outstanding[phone, path, method, reason].append(code)
     missing = 0
     for commit, platform, *info in read_sheet(folder, "devices.csv", INFO):
         if commit != sha or platform not in devices:
             raise ValueError("Wrong build or duplicate device")
         devices.remove(platform)
-        if not all(info) or not all(x.isdigit() for x in info[-3:-1]) or info[-3] == info[-2]:
+        pair = tuple(info[-3:-1])
+        if (not all(map(recorded, info)) or not all(re.fullmatch(r"[1-9][0-9]*", x) for x in pair)
+                or pair[0] == pair[1]):
+            print(platform, "needs complete metadata and distinct Actions runs")
             missing += 1
+        else:
+            runs.add(pair)
+    if len(runs) > 1:
+        print("Device records disagree on the CI runs. Verify the same build and run pair.")
+        missing += 1
+    for platform in sorted(devices):
+        print(platform, "missing device record")
     expected = {tuple(row) for row in cases(sha)}
     counts = dict.fromkeys(["pass", "fail", "blocked", "unverified"], 0)
     for row in read_sheet(folder, "observations.csv", FIXED + DETAIL):
@@ -112,10 +134,19 @@ def check(folder, sha):
             fields = [kind, frame, focus, actual, audit]
             if key[4] in DEVICES.values():
                 fields.append(speech)
-            if not dated or issue or any(v.lower() in {"", "-", "n/a", "unverified"} for v in fields):
+            if not dated or issue or not all(map(recorded, fields)):
+                flag(key, "incomplete pass")
                 missing += 1
-        elif verdict in {"fail", "blocked"} and not issue:
-            missing += 1
+        else:
+            if verdict in {"fail", "blocked"} and not recorded(issue):
+                flag(key, verdict + " needs reason")
+                missing += 1
+            else:
+                flag(key, verdict)
+    for key in expected:
+        flag(key, "missing row")
+    for group, codes in sorted(outstanding.items()):
+        print(" | ".join(group), ", ".join(sorted(codes)))
     print("Operator entries only", counts, "missing rows or metadata", len(expected)+len(devices)+missing)
     print("Human review and independent CI verification required. No score awarded.")
     return 1 if expected or devices or missing or any(counts[k] for k in ("fail","blocked","unverified")) else 0
