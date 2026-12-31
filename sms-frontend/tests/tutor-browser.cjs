@@ -125,14 +125,13 @@ function speechProbe() {
 
 // Orca tracks real desktop key events as well as accessibility tree changes.
 // Keep the key path on the focused loopback fixture in the private X display.
-async function approvalKey(page, key) {
-  assert.ok(["Tab","Enter"].includes(key))
-  if (!readerMode) return page.keyboard.press(key)
+async function tabToApproval(page) {
+  if (!readerMode) return page.keyboard.press("Tab")
   assert.ok(process.env.ORCA_TRACE && process.env.GITHUB_ACTIONS==="true")
   assert.equal(new URL(page.url()).origin,origin)
   assert.ok(await page.evaluate(()=>document.hasFocus()&&!document.hidden))
   require("node:child_process").execFileSync("xdotool",
-    ["key","--clearmodifiers",key==="Enter"?"Return":"Tab"],{timeout:2000,stdio:"ignore"})
+    ["key","--clearmodifiers","Tab"],{timeout:2000,stdio:"ignore"})
 }
 
 async function keyboardOpen(control) {
@@ -898,14 +897,17 @@ async function review(browser, width) {
     if (readerMode) await page.waitForTimeout(2400)
     assert.ok(await flag.evaluate(el=>el===document.activeElement))
     const readySpeech = speechProbe()
-    await approvalKey(page,"Tab")
+    await tabToApproval(page)
     await page.waitForFunction(el=>el===document.activeElement,await approval.elementHandle(),{timeout:3000})
     // Observe the reader on the replacement panel before activating it.
     // A focus announcement must never satisfy the decision result check.
     await readySpeech("approval control","approve")
     if (readerMode) await page.waitForTimeout(650)
+    // Send exactly one Enter to the focused browser control. A desktop
+    // Return can be consumed by the reader before reaching the web page.
+    assert.ok(await approval.evaluate(el=>el===document.activeElement && !el.disabled))
     const decisionSpeech = speechProbe()
-    await approvalKey(page,"Enter")
+    await page.keyboard.press("Enter")
     const result = dialog.getByRole("status",{name:"Application accepted.",exact:true})
     await result.waitFor()
     assert.equal(await result.getAttribute("aria-live"),"polite")
