@@ -84,6 +84,7 @@ function speechProbe() {
     const remaining = new Set(phrases)
     const file = fs.openSync(path, "r")
     let offset = start, partial = "", events = 0
+    const types = new Set()
     const bytes = Buffer.alloc(65536)
     try {
       while (performance.now() < deadline) {
@@ -99,6 +100,9 @@ function speechProbe() {
           const speech = line.split("SPEECH OUTPUT:")[1]?.toLowerCase()
           if (!speech) continue
           events++
+          for (const type of ["button","checked","checkbox","dialog","selected","focus mode","browse mode"]) {
+            if (speech.includes(type)) types.add(type)
+          }
           for (const phrase of remaining) if (speech.includes(phrase)) remaining.delete(phrase)
         }
         if (!remaining.size) {
@@ -111,7 +115,7 @@ function speechProbe() {
     }
     // Only fixed test phrases, never the private speech trace.
     throw new Error("Incomplete Orca feedback for " + scenario + " after " + events +
-      " speech events. Missing " + [...remaining].join(", "))
+      " speech events. Missing " + [...remaining].join(", ") + ". Event labels " + [...types].join(", "))
   }
 }
 
@@ -857,19 +861,23 @@ async function review(browser, width) {
     await button("Decision").click()
     assert.ok(await button("Approve").isDisabled())
     await flag.focus()
-    await flag.press("Space")
+    if (readerMode) await page.waitForTimeout(750)
+    await page.keyboard.press("Space")
     assert.ok(await flag.isChecked())
     const approval = button("Approve")
     assert.ok(await approval.isEnabled())
+    // Follow the keyboard path from the registrar's final checkbox.
+    // A scripted focus() can leave the reader's browse cursor behind.
+    if (readerMode) await page.waitForTimeout(750)
     const readySpeech = speechProbe()
-    await approval.focus()
+    await page.keyboard.press("Tab")
     assert.ok(await approval.evaluate(node=>node===document.activeElement))
     // Observe the reader on the replacement panel before activating it.
     // A focus announcement must never satisfy the decision result check.
     await readySpeech("approval control","approve")
     if (readerMode) await page.waitForTimeout(650)
     const decisionSpeech = speechProbe()
-    await approval.press("Enter")
+    await page.keyboard.press("Enter")
     const result = dialog.getByRole("status",{name:"Application accepted.",exact:true})
     await result.waitFor()
     assert.equal(await result.getAttribute("aria-live"),"polite")
