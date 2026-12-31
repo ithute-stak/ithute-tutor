@@ -6,7 +6,7 @@ from database.multi_tenant_school_management.models import Grade, Class, Student
 from utils.school_pdf import document
 from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from routes.service.school_actions import lock_family_read, placement_key, verified_roles
+from routes.service.school_actions import lock_school_read, placement_key, verified_roles
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import ParentStudent, Person, SchoolClass, StudentEnrollment, Teacher
@@ -212,7 +212,7 @@ def _family_snapshot(db, context, student):
 
 
 def _learner_portal(db, context):
-    lock_family_read(db, context)
+    lock_school_read(db, context)
     sid, uid = context.school_id, context.user_id
     # A current placement takes priority over a future reservation.
     places = db.query(StudentEnrollment).filter_by(school_id=sid, student_id=uid)
@@ -233,7 +233,7 @@ def _learner_portal(db, context):
 
 
 def _require_family(db, context, student_id):
-    lock_family_read(db, context)
+    lock_school_read(db, context)
     sid = context.school_id
     if context.role not in ("parent", "guardian") or not db.query(ParentStudent).filter_by(
             school_id=sid, student_id=student_id, parent_id=context.user_id).first():
@@ -347,7 +347,7 @@ def _teacher_portal(db, context, teacher):
 
 
 def _family_queries(db, context):
-    lock_family_read(db, context)
+    lock_school_read(db, context)
     links = db.query(ParentStudent).join(StudentEnrollment,
         StudentEnrollment.student_id == ParentStudent.student_id).filter(
         ParentStudent.school_id == context.school_id, ParentStudent.parent_id == context.user_id,

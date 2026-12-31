@@ -20,7 +20,7 @@ from routes.students import EnrollmentCreate, STUDENT_MANAGERS, _open_enrollment
 from routes.workspace_access import lock_admins, record
 from utils.school_date import school_today
 from utils.school_context import SchoolContext
-from routes.service.school_actions import check_membership_after_lock, verified_roles
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 
 router = APIRouter(prefix="/workspace/register", tags=["Class register"])
 TEACHERS = ("teacher", "class_teacher")
@@ -42,6 +42,7 @@ def assigned(db, context, day):
 @router.get("")
 def classes(db: Session = Depends(get_db), context: SchoolContext = Depends(readers),
             response: Response = None):
+    lock_school_read(db, context)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-Id"] = str(context.user_id)
@@ -83,6 +84,7 @@ def enrolments(db, context, room, day):
 def teacher_access(room: UUID, assignment: UUID, day: date, response: Response,
                    db: Session = Depends(get_db), context: SchoolContext = Depends(verified_roles(*TEACHERS))):
     """Confirm the displayed course without returning any learner information."""
+    lock_school_read(db, context)
     allowed = assigned(db, context, day).filter(
         TeachingAssignment.id == assignment, TeachingAssignment.class_id == room,
         AcademicYear.school_id == context.school_id, AcademicYear.is_closed.is_(False),
@@ -101,6 +103,7 @@ def teacher_access(room: UUID, assignment: UUID, day: date, response: Response,
 def roster(room: UUID, day: date, db: Session = Depends(get_db), context: SchoolContext = Depends(readers),
            response: Response = None):
     from routes.learner_leave import approved,config,exception_allowed
+    lock_school_read(db, context)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-Id"] = str(context.user_id)

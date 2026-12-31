@@ -15,7 +15,7 @@ from database.multi_tenant_school_management.models import (
 )
 from database.multi_tenant_school_management.models.academic_core import AcademicTerm, AcademicYear
 from routes.workspace_access import lock_admins, record
-from routes.service.school_actions import check_membership_after_lock, lock_family_read, verified_roles
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 from utils.school_context import SchoolContext, require_school_roles
 from utils.school_date import school_today
 from utils.school_policy import rules_for
@@ -96,6 +96,7 @@ def finish(db,ctx,event,key):
 @router.get("/rules")
 def settings(db: Session=Depends(get_db), context: SchoolContext=Depends(verified_roles(*REVIEWERS)),
              response: Response = None):
+    lock_school_read(db, context)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-ID"] = str(context.user_id)
@@ -228,6 +229,7 @@ def history(db,ctx,student=None):
 @router.get("/review")
 def review(db: Session=Depends(get_db), context: SchoolContext=Depends(verified_roles(*REVIEWERS)),
            response: Response = None):
+    lock_school_read(db, context)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-ID"] = str(context.user_id)
@@ -239,7 +241,7 @@ def mine(student: UUID, db: Session=Depends(get_db), context: SchoolContext=Depe
          response: Response = None):
     # Wait for a pending guardian unlink or access change before reading
     # the policy and private leave history for the displayed learner.
-    lock_family_read(db,context)
+    lock_school_read(db,context)
     access(db,context,student)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
@@ -371,10 +373,14 @@ def decide(decision: Literal["approve","decline","cancel","withdraw"], p: Action
 @router.get("/report")
 def monthly(room: UUID, month: date, db: Session=Depends(get_db),
             context: SchoolContext=Depends(verified_roles(*REVIEWERS)), response: Response = None):
+    lock_school_read(db, context)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-ID"] = str(context.user_id)
-    sid=context.school_id
+    return _monthly_totals(db, context.school_id, room, month)
+
+
+def _monthly_totals(db, sid, room, month):
     if not db.query(SchoolClass).filter_by(school_id=sid,class_id=room).first():
         raise HTTPException(404,"Class unavailable.")
     first=month.replace(day=1)
@@ -395,12 +401,13 @@ def monthly(room: UUID, month: date, db: Session=Depends(get_db),
 def sheet(room: UUID, month: date, db: Session = Depends(get_db),
           context: SchoolContext = Depends(verified_roles(*REVIEWERS)), response: Response = None):
     """Class history through the school-local date. Never create missing marks."""
+    lock_school_read(db, context)
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-ID"] = str(context.user_id)
     sid = context.school_id
     if not config(db, sid).attendance_detail:
-        return dict(detail=False, rows=monthly(room, month, db, context), dates=[])
+        return dict(detail=False, rows=_monthly_totals(db, sid, room, month), dates=[])
     if not db.query(SchoolClass).filter_by(school_id=sid, class_id=room).first():
         raise HTTPException(404, "Class unavailable.")
     first = month.replace(day=1)

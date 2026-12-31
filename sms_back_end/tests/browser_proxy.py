@@ -783,6 +783,111 @@ def check_other_guardian(client, trust, scope, school, child, former, term, stam
     print("PASS two guardians through TLS, dropped committed response, scoped reads only, unchanged timestamp and other guardian")
 
 
+def check_reviewer_change(client, manager, uid, membership, admin, sid):
+    """Keep the login and school active while a reviewer loses register permissions."""
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy import text
+    from browser_rooms import admin_scope
+    from database.session import SessionLocal, bind_actor, bind_school
+    from database.multi_tenant_school_management.models import SchoolMembership, StudentAttendance
+    from routes import learner_leave
+    from routes.workspace_access import AccessAction, change_access, lock_admins
+    from utils.school_context import SchoolContext
+
+    root = "/api/learner-leave/"
+    register = "/api/workspace/register"
+    reviewer = {"X-School-ID":str(sid), "X-Tutor-Expected-Actor":str(uid)}
+    owner = {**reviewer, "X-Tutor-Expected-Actor":str(admin)}
+    day = "2025-02-03"
+
+    def read(browser, path, headers):
+        result = browser.get(path, headers=headers)
+        assert result.status_code == 200, (path.split("?")[0], result.status_code)
+        assert result.headers["x-tutor-user-id"] == headers["X-Tutor-Expected-Actor"]
+        assert result.headers["cache-control"] == "private, no-store"
+        return result.json()
+
+    original = read(manager, root+"rules", owner)
+    enabled = manager.put(root+"rules", headers=owner, json={
+        **original, "learners":True, "categories":["Trip"], "attendance_detail":True})
+    assert enabled.status_code == 200
+    with SessionLocal() as db:
+        assert admin_scope(db, "north") == (admin, sid)
+        child = db.execute(text("SELECT id FROM users WHERE school_id=:sid AND username='Blake-north'"),
+                           {"sid":sid}).scalar_one()
+        room = db.query(StudentAttendance).filter_by(school_id=sid, student_id=child).one().classroom_id
+    # Use the actual request service for fixture setup without an extra login.
+    with SessionLocal() as db:
+        bind_actor(db, child)
+        bind_school(db, sid)
+        link = db.query(SchoolMembership).filter_by(school_id=sid, user_id=child, is_active=True).one()
+        assert link.role == "student"
+        learner = SchoolContext(school_id=sid, role=link.role, user_id=child, membership_id=link.id)
+        pending = learner_leave.request(learner_leave.Request(
+            school_id=sid, student=child, starts=day, ends=day, category="Trip",
+            policy_revision=enabled.json()["revision"], reason="Private reviewer check"), db, learner)
+    action = {"school_id":str(sid), "id":str(pending["id"])}
+    query = f"?room={room}&month={day}"
+    paths = [root+"review", root+"rules", root+"report"+query, root+"sheet"+query,
+             register, f"{register}/{room}?day={day}"]
+    baseline = [read(client, path, reviewer) for path in paths]
+    [item] = [r for r in baseline[0] if r["id"] == action["id"]]
+    assert item["status"] == "pending" and item["reason"] == "Private reviewer check"
+    assert baseline[3]["detail"] and len(baseline[2]) == len(baseline[5]) == 3
+    def audit():
+        with SessionLocal() as db:
+            admin_scope(db, "north")
+            return db.execute(text("""SELECT action,actor_id FROM tutor_access_log
+                WHERE school_id=:sid AND details->>'id'=:key ORDER BY action"""),
+                {"sid":sid, "key":action["id"]}).all()
+
+    assert audit() == [("learner_leave.request", child)]
+    # Use one waiter at a time. For every endpoint observe a real database
+    # wait before committing the role change, then recover via the manager.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for path in [*paths, root+"approve"]:
+            with SessionLocal() as db:
+                assert admin_scope(db, "north") == (admin, sid)
+                member = db.query(SchoolMembership).filter_by(
+                    school_id=sid, user_id=admin, role="school_admin", is_active=True).one()
+                ctx = SchoolContext(school_id=sid, user_id=admin, role=member.role, membership_id=member.id)
+                db.execute(text("SET LOCAL statement_timeout='4s'"))
+                lock_admins(db, sid)
+                if path == root+"approve":
+                    waiting = pool.submit(client.post, path, headers=reviewer, json=action)
+                else:
+                    waiting = pool.submit(client.get, path, headers=reviewer)
+                wait_for_school_lock(db, waiting)
+                changed = change_access(membership, AccessAction(
+                    expected_role="principal", expected_active=True, role="hostel_master",
+                    active=True, reason="Synthetic reviewer change"), db, ctx)
+                assert changed["active"] and changed["role"] == "hostel_master"
+            denied = waiting.result(timeout=6)
+            assert denied.status_code == 403 and "x-tutor-user-id" not in denied.headers
+            assert denied.json() == {"detail":"School permissions changed. Reload the workspace."}
+            assert read(client, "/api/schools/workspace", reviewer)["role"] == "hostel_master"
+            restored = manager.patch(f"/api/workspace/access/{membership}", json={
+                "role":"principal", "active":True, "expected_role":"hostel_master",
+                "expected_active":True, "reason":"Restore synthetic reviewer"})
+            assert restored.status_code == 200 and restored.json()["role"] == "principal"
+
+    assert [read(manager, path, owner) for path in paths] == baseline
+    assert audit() == [("learner_leave.request", child)]
+    assert manager.post(root+"approve", headers=owner, json=action).status_code == 200
+    assert manager.post(root+"approve", headers=owner, json=action).status_code == 409
+    approved = read(manager, paths[3], owner)
+    [updated] = [r for r in approved["rows"] if r["id"] == str(child)]
+    assert updated["excused"] == 1 and updated["absent"] == 0
+    assert manager.post(root+"cancel", headers=owner, json=action).status_code == 200
+    assert read(client, paths[3], reviewer) == baseline[3]
+    assert audit() == [("learner_leave.approved",admin), ("learner_leave.cancelled",admin),
+                       ("learner_leave.request",child)]
+    reset = manager.put(root+"rules", headers=owner, json={**original, "revision":enabled.json()["revision"]})
+    assert reset.status_code == 200 and reset.json() == {**original, "revision":original["revision"]+2}
+    print("PASS reviewer TLS role changes, six blocked reads and one approval denied, manager recovery and marks restored")
+    return len(paths)+1
+
+
 def check_shared_session(client, trust):
     """An administrator revokes one membership during an active two-school session."""
     from secrets import token_urlsafe
@@ -872,6 +977,7 @@ def check_shared_session(client, trust):
     with httpx.Client(base_url=ORIGIN, headers={"Origin": ORIGIN}, trust_env=False,
                       verify=trust, timeout=8) as manager:
         check_school(manager)
+        rounds = check_reviewer_change(client, manager, uid, membership_id, admin, north)
         changed = manager.patch(f"/api/workspace/access/{membership_id}", json={
             "role": "principal", "active": False, "expected_role": "principal",
             "expected_active": True, "reason": "Synthetic one-school revocation"})
@@ -900,11 +1006,16 @@ def check_shared_session(client, trust):
         admin_scope(db, "north")
         assert db.scalar(text("SELECT count(*) FROM room_bookings")) == 5
         assert db.scalar(text("SELECT count(*) FROM tutor_access_log WHERE action='booking.save'")) == 5
-        event = db.execute(text("""
-            SELECT actor_id, school_id, details->>'active' FROM tutor_access_log
-            WHERE action='staff.access' AND subject_id=:uid
-        """), {"uid": uid}).one()
-        assert tuple(event) == (admin, north, "false")
+        from collections import Counter
+        events = db.execute(text("""
+            SELECT actor_id, school_id, details->>'active', details->>'expected_role', details->>'role'
+            FROM tutor_access_log WHERE action='staff.access' AND subject_id=:uid
+        """), {"uid": uid}).all()
+        assert Counter(tuple(row) for row in events) == {
+            (admin, north, "true", "principal", "hostel_master"): rounds,
+            (admin, north, "true", "hostel_master", "principal"): rounds,
+            (admin, north, "false", "principal", "principal"): 1,
+        }
         expired = db.execute(text("""UPDATE tutor_local_accounts SET expires_at=now()-interval '1 second'
             WHERE user_id=:uid AND email=:email AND expires_at>now() RETURNING user_id"""),
             {"uid": uid, "email": email}).scalar_one()

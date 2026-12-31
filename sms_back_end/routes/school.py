@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from database.config.config import settings
 from database.multi_tenant_school_management.models import School, SchoolMembership, StudentEnrollment, User
-from routes.service.school_actions import lock_family_read, placement_key
+from routes.service.school_actions import lock_school_read, placement_key
 from database.multi_tenant_school_management.schemas.school import (
     SchoolCreate,
     SchoolMembershipResponse,
@@ -122,7 +122,7 @@ def current_school_workspace(
     # A change of class or withdrawal does not necessarily change the role.
     placements = None
     if context.role in ("student", "prefect"):
-        lock_family_read(db, context)
+        lock_school_read(db, context)
         rows = db.query(StudentEnrollment).filter_by(
             school_id=context.school_id, student_id=context.user_id).filter(
             (StudentEnrollment.is_current.is_(True) & (StudentEnrollment.status == "active")) |

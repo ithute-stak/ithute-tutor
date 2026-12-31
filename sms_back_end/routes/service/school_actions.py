@@ -42,9 +42,9 @@ def placement_key(placement: StudentEnrollment) -> str:
     return sha256(fields.encode()).hexdigest()
 
 
-def lock_family_read(db: Session, ctx: SchoolContext) -> None:
-    # Family reads can proceed together. A pending unlink, publication
-    # or policy change must finish before loading private records.
+def lock_school_read(db: Session, ctx: SchoolContext) -> None:
+    # Reads may proceed together. Wait for pending school changes and
+    # recheck the membership before loading any restricted records.
     if db.query(School.id).filter_by(id=ctx.school_id).with_for_update(read=True).first() is None:
-        raise HTTPException(403, "Family access required")
+        raise HTTPException(403, "School access required")
     check_membership_after_lock(db, ctx)

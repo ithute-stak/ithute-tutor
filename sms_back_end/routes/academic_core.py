@@ -30,7 +30,7 @@ from database.multi_tenant_school_management.models import (
     Teacher,
 )
 from database.session import get_db
-from routes.service.school_actions import check_membership_after_lock, lock_family_read, verified_roles
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 from utils.school_policy import Category, Configuration, KEY, PolicyView, ScheduledRules, local_day, configuration, rules_for
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
@@ -776,7 +776,7 @@ def report_card(
     context: SchoolContext = Depends(get_school_context),
 ):
     if not context.is_platform_admin and context.role not in ACADEMIC_WRITERS:
-        lock_family_read(db, context)
+        lock_school_read(db, context)
         own = context.role in {"student", "prefect"} and context.user_id == student_id
         linked = context.role in {"parent", "guardian"} and db.query(ParentStudent).filter_by(
             school_id=context.school_id, student_id=student_id, parent_id=context.user_id).first()
