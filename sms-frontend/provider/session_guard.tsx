@@ -122,7 +122,26 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
       }
       const attempt = new AbortController()
       active = attempt
+      const expires = Date.now() + 10000
       const timer = window.setTimeout(() => attempt.abort(), 10000)
+      // Aborting fetch cannot cancel a body already buffered for decoding.
+      // Also check elapsed wall time after a suspended tab resumes.
+      async function readBody<T>(response: Response): Promise<T> {
+        const signal = attempt.signal
+        if (signal.aborted || Date.now() >= expires) throw new Error()
+        let cancel: () => void
+        const stopped = new Promise<never>((_, reject) => {
+          cancel = () => reject(new Error())
+        })
+        signal.addEventListener("abort", cancel!, {once: true})
+        try {
+          const value = await Promise.race([response.json(), stopped])
+          if (signal.aborted || Date.now() >= expires) throw new Error()
+          return value
+        } finally {
+          signal.removeEventListener("abort", cancel!)
+        }
+      }
       const options = { cache: "no-store", credentials: "include", signal: attempt.signal } as const
       try {
         // Read cookies afresh, without attaching a previous account's in-memory token.
@@ -130,7 +149,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
           const me = await fetch(AUTH_ENDPOINTS.ME, options)
           if (me.status === 401 || me.status === 403) return false
           if (!me.ok) throw new Error()
-          return (await me.json()).id === userId
+          return (await readBody<{id: string}>(me)).id === userId
         }
         const matches = await sameAccount()
         if (active !== attempt || document.hidden) return
@@ -140,7 +159,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
         if (active !== attempt || document.hidden) return
         if ([401, 403, 409].includes(response.status)) return resetWorkspace()
         if (!response.ok) throw new Error()
-        const current: SchoolWorkspace = await response.json()
+        const current: SchoolWorkspace = await readBody(response)
         if (active !== attempt || document.hidden) return
         // Re-bootstrap Redux and every school-specific component on a scope change.
         if (permissions(current) !== scope) return resetWorkspace()
@@ -158,7 +177,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
           if (active !== attempt || document.hidden) return
           if (list.status === 401 || list.status === 403) return resetWorkspace()
           if (!list.ok) throw new Error()
-          const available: SchoolMembership[] = await list.json()
+          const available: SchoolMembership[] = await readBody(list)
           if (active !== attempt || document.hidden) return
           const owner = list.headers.get("X-Tutor-User-Id")
           const matchesOwner = owner === null ? await sameAccount() : owner === userId
@@ -182,7 +201,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
           if (active !== attempt || document.hidden) return
           if ([401,403,404,409].includes(access.status)) return resetWorkspace()
           if (!access.ok) throw new Error()
-          const allowed: FamilyAccess = await access.json()
+          const allowed: FamilyAccess = await readBody(access)
           if (active !== attempt || document.hidden) return
           const shown = familyAccess.current
           if (!shown || access.headers.get("X-Tutor-User-Id") !== userId ||
@@ -204,7 +223,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
           if (active !== attempt || document.hidden) return
           if ([401,403,404,409].includes(access.status)) return resetWorkspace()
           if (!access.ok) throw new Error()
-          const allowed: TeacherRegister = await access.json()
+          const allowed: TeacherRegister = await readBody(access)
           if (active !== attempt || document.hidden) return
           if (teacherRegister.current !== register || access.headers.get("X-Tutor-User-Id") !== userId ||
               allowed.school_id !== register.school_id ||
@@ -222,7 +241,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
           if (active !== attempt || document.hidden) return
           if ([401, 403, 404, 409].includes(access.status)) return resetWorkspace()
           if (!access.ok) throw new Error()
-          const allowed: BoardingAccess = await access.json()
+          const allowed: BoardingAccess = await readBody(access)
           if (active !== attempt || document.hidden) return
           const shown = boardingAccess.current
           if (shown && (access.headers.get("X-Tutor-User-Id") !== userId ||

@@ -812,9 +812,57 @@ async function admissionsSwitch(browser,width) {
   })
 }
 
+// Hold a decoded response beyond the session deadline. Simulate both a
+// running timer and a suspended tab whose wall clock advanced first.
+async function delayedReview(page, change, approve, note, writes) {
+  const running = change === "timeout"
+  await page.evaluate(endpoint => {
+    const original = window.fetch
+    window.fetch = async (...args) => {
+      const response = await original(...args)
+      if (response.url === endpoint) {
+        window.fetch = original
+        const data = await response.json()
+        response.json = () => new Promise(resolve => {
+          window.finishDelayedReview = () => resolve(data)
+        })
+      }
+      return response
+    }
+  }, origin + (running ? "/api/schools/workspace" : "/api/auth/me"))
+  await keyboardOpen(approve)
+  await page.waitForFunction(() => !!window.finishDelayedReview, null, {timeout:4000})
+  const guard = page.getByRole("dialog", {name:"School session"})
+  const retry = guard.getByRole("button", {name:"Try again"})
+  const finish = () => page.evaluate(() => window.finishDelayedReview())
+  if (running) {
+    await page.clock.fastForward(10001)
+    // The retry must be usable even if the stalled body never finishes.
+    await retry.waitFor({timeout:3000})
+  } else {
+    await page.clock.setSystemTime(new Date(await page.evaluate(() => Date.now() + 10001)))
+    await finish()
+    await retry.waitFor({timeout:3000})
+  }
+  assert.ok(await retry.evaluate(el => el === document.activeElement))
+  assert.equal(await page.getByLabel(/Review note/).isVisible(), false)
+  assert.deepEqual(writes, [])
+  await page.keyboard.press("Enter")
+  await guard.waitFor({state:"hidden"})
+  if (running) await finish()
+  await page.waitForFunction(el => el === document.activeElement && !el.matches(":disabled"),
+    await approve.elementHandle(), {timeout:3000})
+  assert.equal(await note.inputValue(), "Private review draft")
+  assert.deepEqual(writes, [])
+  console.log("PASS delayed approval", page.context().browser().browserType().name(), change,
+    "late response ignored, retry restored draft and focus, no decision")
+}
+
 // After an interrupted approval the same browser may have a new actor or
 // school. Intercept only the retry response, then observe a fresh bootstrap.
 async function changedReview(page, change, writes) {
+  const delayed = change === "timeout" || change === "suspended"
+  if (delayed) await page.clock.install()
   const applicant = page.getByRole("button", {name: /Synthetic Learner/})
   await page.goto(origin + "/dashboard/admissions")
   await applicant.click()
@@ -823,6 +871,7 @@ async function changedReview(page, change, writes) {
   await note.fill("Private review draft")
   await review.getByRole("checkbox", {name: /I reviewed the flagged answers/}).check()
   const approve = review.getByRole("button", {name: "Approve", exact: true})
+  if (delayed) return delayedReview(page, change, approve, note, writes)
   const identity = origin + "/api/auth/me"
   const scope = origin + "/api/schools/workspace"
   await page.route(identity, r => r.abort("internetdisconnected"), {times: 1})
@@ -2359,6 +2408,8 @@ async function main() {
       await attendance(engine, 390, true)
       await review(engine, 390, "account")
       await review(engine, 390, "expired")
+      await review(engine, 390, "suspended")
+      await review(engine, 390, "timeout")
       await openSchoolMenu(engine, 390)
       await uncertainSwitch(engine, 390)
       await wardenAccess(engine, 390)
@@ -2383,7 +2434,7 @@ async function main() {
       await uncertainSwitch(browser, width)
       await wardenAccess(browser, width)
       await admissionsSwitch(browser, width)
-      for (const change of (width === 390 ? ["account","expired"] : ["role","school"])) {
+      for (const change of (width === 390 ? ["account","expired","suspended"] : ["role","school","timeout"])) {
         await review(browser, width, change)
       }
       await review(browser, width)
