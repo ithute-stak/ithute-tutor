@@ -79,7 +79,19 @@ function SchoolOperations() {
 
   const tabs: Array<[Tab, string, React.ReactNode, number]> = [["calendar", "Calendar", <CalendarDays key="c" className="h-4 w-4" />, events.length], ["library", "Library", <BookOpen key="b" className="h-4 w-4" />, books.length], ["transport", "Transport", <Bus key="t" className="h-4 w-4" />, routes.length], ["assets", "Assets", <Package key="a" className="h-4 w-4" />, assets.length]]
 
-  return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}<div className="flex flex-wrap gap-2">{tabs.filter(([k])=>k==="calendar"||k==="library"||(k==="transport"?transport:inventory)).map(([key, label, icon, count]) => <Button key={key} variant={tab === key ? "default" : "outline"} onClick={() => {setTab(key); if(tab==="desk") void refresh()}}>{icon}<span className="ml-2">{label} ({count})</span></Button>)}{(library||transport||inventory)&&<Button variant={tab==="desk"?"default":"outline"} onClick={()=>setTab("desk")}>Service desk</Button>}{boarding&&<Button variant={tab==="boarding"?"default":"outline"} onClick={()=>setTab("boarding")}>Hostels and rent</Button>}{community&&<Button variant={tab==="community"?"default":"outline"} onClick={()=>setTab("community")}>Learning community</Button>}</div>
+  return <div className="space-y-6"><div className="rounded-2xl border bg-card p-6"><h1 className="text-3xl font-bold tracking-tight">School Operations</h1><p className="mt-2 text-sm text-muted-foreground">One operational workspace for calendar, library, learner transport and school assets.</p></div>{error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}
+  {/* Interpolating foreground and background separately loses contrast
+      when a selected section changes between outline and primary. */}
+  <div role="group" aria-label="School operations" className="flex flex-wrap gap-2 [&>button]:transition-[box-shadow,transform,translate]">
+    {tabs.filter(([k])=>k==="calendar"||k==="library"||(k==="transport"?transport:inventory)).map(([key, label, icon, count]) =>
+      <Button key={key} aria-pressed={tab===key} variant={tab===key?"default":"outline"}
+        onClick={()=>{setTab(key); if(tab==="desk") void refresh()}}>
+        {icon}<span className="ml-2">{label} ({count})</span>
+      </Button>)}
+    {(library||transport||inventory)&&<Button aria-pressed={tab==="desk"} variant={tab==="desk"?"default":"outline"} onClick={()=>setTab("desk")}>Service desk</Button>}
+    {boarding&&<Button aria-pressed={tab==="boarding"} variant={tab==="boarding"?"default":"outline"} onClick={()=>setTab("boarding")}>Hostels and rent</Button>}
+    {community&&<Button aria-pressed={tab==="community"} variant={tab==="community"?"default":"outline"} onClick={()=>setTab("community")}>Learning community</Button>}
+  </div>
   {tab==="desk"&&(library||transport||inventory)&&workspace&&<OperationsControls key={workspace.school.id+role} school={workspace.school.id}/>}
   {tab==="community"&&community&&workspace&&<Community key={workspace.school.id} school={workspace.school.id}/>}
   {tab==="boarding"&&boarding&&workspace&&<Boarding key={workspace.school.id} school={workspace.school.id}/>}

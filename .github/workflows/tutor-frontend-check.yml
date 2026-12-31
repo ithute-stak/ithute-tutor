@@ -1,0 +1,243 @@
+name: Tutor frontend verification
+
+on:
+  pull_request:
+    paths:
+      - "sms-frontend/**"
+      - ".github/workflows/tutor-frontend-check.yml"
+      - "sms_back_end/tests/browser_rooms.py"
+      - "sms_back_end/tests/browser_recovery.py"
+      - "sms_back_end/tests/browser_load.py"
+      - "sms_back_end/tests/browser_proxy.py"
+      - "sms_back_end/main.py"
+      - "sms_back_end/utils/authContextMiddleware.py"
+      - "sms_back_end/utils/central_auth.py"
+      - "sms_back_end/utils/school_context.py"
+      - "sms_back_end/routes/workspace_access.py"
+      - "sms_back_end/routes/school.py"
+      - "sms_back_end/routes/academic_core.py"
+      - "sms_back_end/routes/auth.py"
+      - "sms_back_end/utils/auth/local_school.py"
+      - "sms_back_end/routes/portal.py"
+      - "sms_back_end/routes/boarding.py"
+      - "sms_back_end/routes/rooms.py"
+      - "sms_back_end/routes/schedule.py"
+      - "sms_back_end/routes/learner_leave.py"
+      - "sms_back_end/routes/register.py"
+      - "sms_back_end/routes/school_classes.py"
+      - "sms_back_end/routes/service/capacity.py"
+      - "sms_back_end/routes/lesson_register.py"
+      - "sms_back_end/routes/admissions.py"
+      - "sms_back_end/routes/applicant.py"
+      - "sms_back_end/routes/school_intake.py"
+      - "sms_back_end/routes/service/admission_register.py"
+      - "sms_back_end/routes/service/school_actions.py"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Pin the OS supported by the locked WebKit build and its native dependencies.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: browser_ci_only
+          # Authenticate the health check and recovery tools on the local socket too.
+          POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
+          PGPASSWORD: browser_ci_only
+          POSTGRES_DB: tutor_browser_test
+        ports:
+          - "127.0.0.1:55432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tutor_browser_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      recoverydb:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: browser_ci_only
+          POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
+          PGPASSWORD: browser_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - "127.0.0.1:55433:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    defaults:
+      run:
+        working-directory: sms-frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_TUTOR_API_URL: /api
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install from the locked workspace
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build Tutor
+        run: timeout -k 5s 180s pnpm build
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Validate offline device packet and reject incomplete evidence
+        run: timeout -k 2s 15s python -B tests/device-packet-test.py -v
+      - name: Prepare disposable Tutor database
+        working-directory: sms_back_end
+        timeout-minutes: 4
+        run: |
+          python -m pip install -r requirements.txt
+          export DATABASE_URL=postgresql://postgres:browser_ci_only@127.0.0.1:55432/tutor_browser_test
+          auth_ok=$(timeout 10 psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -c "
+            SELECT count(*) > 0 AND bool_and(error IS NULL AND auth_method IS NOT DISTINCT FROM 'scram-sha-256')
+            FROM pg_hba_file_rules")
+          test "$auth_ok" = t
+          echo "PASS disposable PostgreSQL authentication on local and host connections"
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE browser_runtime LOGIN PASSWORD 'runtime_ci_only' NOSUPERUSER NOBYPASSRLS"
+          TUTOR_RUNTIME_ROLE=browser_runtime ./docker-entrypoint.sh true
+      - name: Verify a schema-only restore before adding browser fixtures
+        working-directory: sms_back_end
+        timeout-minutes: 2
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          # Test-only PostgreSQL 16 syntax parser. Never execute policy text.
+          timeout -k 3s 35s python -m pip install --only-binary=:all: "pglast>=6,<7"
+          timeout -k 5s 70s python tests/browser_recovery.py --schema-only
+      - name: Check applicant and school workflows in Chrome
+        id: chrome
+        timeout-minutes: 4
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-fund --no-audit playwright-core@1.56.1 axe-core@4.10.3
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
+          web=$!
+          trap 'kill "$web" 2>/dev/null || true' EXIT
+          curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:3217/apply >/dev/null
+          timeout 150 node tests/tutor-browser.cjs
+      - name: Exercise synthetic workflows with the Orca screen reader
+        timeout-minutes: 7
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          packages=(orca speech-dispatcher speech-dispatcher-espeak-ng pulseaudio xdotool at-spi2-core dbus-x11 openbox xvfb xauth)
+          apt=(sudo apt-get -o Acquire::Languages=none -o Acquire::Retries=2
+               -o Acquire::http::Timeout=12 -o Acquire::https::Timeout=12)
+          timeout -k 5s 60s "${apt[@]}" update --error-on=any
+          fetch_reader_packages() {
+            timeout -k 5s 70s "${apt[@]}" install -y --download-only --no-install-recommends "${packages[@]}"
+          }
+          if ! fetch_reader_packages; then
+            echo "Retrying screen reader download using cached packages"
+            fetch_reader_packages
+          fi
+          timeout -k 5s 45s sudo apt-get install -y --no-download --no-install-recommends "${packages[@]}"
+          timeout -k 5s 140s xvfb-run -a dbus-run-session -- bash tests/tutor-reader.sh
+      - name: Check school session restoration in isolated WebKit
+        id: webkit
+        # Keep the reader failure blocking while collecting independent evidence.
+        if: ${{ !cancelled() && steps.chrome.outcome == 'success' }}
+        working-directory: sms-frontend
+        timeout-minutes: 5
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          # Keep installed dependencies unless a new package needs a newer
+          # version. Avoid upgrading the runner's entire compiler toolchain.
+          # Bound stalled reads without retrying dpkg or skipping WebKit.
+          apt_config=$(sudo mktemp /etc/apt/apt.conf.d/99tutor-webkit-XXXXXXXX)
+          trap 'sudo rm -f -- "$apt_config"' EXIT
+          printf '%s\n' 'APT::Get::Upgrade "false";' 'Acquire::Languages "none";' 'Acquire::Retries "2";' \
+            'Acquire::http::Timeout "12";' 'Acquire::https::Timeout "12";' | sudo tee "$apt_config" >/dev/null
+          timeout -k 5s 170s node "$NODE_PATH/playwright-core/cli.js" install --with-deps webkit
+          sudo rm -f -- "$apt_config"
+          trap - EXIT
+          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
+          web=$!
+          trap 'kill "$web" 2>/dev/null || true' EXIT
+          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 4 http://127.0.0.1:3217/apply >/dev/null
+          timeout -k 5s 75s node tests/tutor-browser.cjs --webkit
+      - name: Exercise authenticated bookings, attendance, admissions and boarding through FastAPI and PostgreSQL
+        id: schools
+        if: ${{ !cancelled() && steps.webkit.outcome == 'success' }}
+        timeout-minutes: 4
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          export BROWSER_PASSWORD="$(openssl rand -hex 20)"
+          printf '::add-mask::%s\n' "$BROWSER_PASSWORD"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+            -addext subjectAltName=IP:127.0.0.1 -keyout "$RUNNER_TEMP/room.key" -out "$RUNNER_TEMP/room.crt"
+          runtime=postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/tutor_browser_test
+          (
+            cd ../sms_back_end
+            export DATABASE_URL="$runtime"
+            export TUTOR_FRONTEND_URL=https://127.0.0.1:3218
+            PYTHONPATH=. exec python tests/browser_rooms.py
+          ) &
+          api=$!
+          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
+          web=$!
+          trap 'kill "$web" "$api" 2>/dev/null || true' EXIT
+          curl -fsS --cacert "$RUNNER_TEMP/room.crt" --retry 15 --retry-connrefused --retry-delay 1 --max-time 4 https://127.0.0.1:3218/ready
+          curl -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 4 http://127.0.0.1:3217/apply >/dev/null
+          # Two school runs include sequential login rate-limit windows and cross-date recovery.
+          DATABASE_URL="$runtime" timeout -k 5s 175s node tests/rooms-api.cjs
+          cd ../sms_back_end
+          DATABASE_URL="$runtime" PYTHONPATH=. timeout 20 python tests/browser_rooms.py --verify
+          printf 'BROWSER_PASSWORD=%s\n' "$BROWSER_PASSWORD" >> "$GITHUB_ENV"
+      - name: Rehearse synthetic PostgreSQL recovery and check school isolation
+        id: recovery
+        if: ${{ !cancelled() && steps.schools.outcome == 'success' }}
+        working-directory: sms_back_end
+        timeout-minutes: 3
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          PYTHONPATH: .
+        run: timeout -k 5s 140s python tests/browser_recovery.py
+      - name: Restore the same two schools on an independent PostgreSQL cluster
+        id: cold
+        if: ${{ !cancelled() && steps.recovery.outcome == 'success' }}
+        working-directory: sms_back_end
+        timeout-minutes: 3
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          PG_COLD_CONTAINER: ${{ job.services.recoverydb.id }}
+          PYTHONPATH: .
+        run: timeout -k 5s 140s python -u tests/browser_recovery.py --cold
+      - name: Check independent recovery through TLS across two fresh application processes
+        if: ${{ !cancelled() && steps.cold.outcome == 'success' }}
+        working-directory: sms_back_end
+        timeout-minutes: 2
+        env:
+          DATABASE_URL: postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55433/tutor_browser_restore
+          PYTHONPATH: .
+        run: |
+          timeout -k 4s 35s python -u tests/browser_proxy.py --cold-write
+          timeout -k 4s 35s python -u tests/browser_proxy.py --cold-restart
+      - name: Verify real middleware through isolated TLS and synthetic identity
+        id: proxy
+        if: ${{ !cancelled() && steps.recovery.outcome == 'success' }}
+        working-directory: sms_back_end
+        timeout-minutes: 2
+        env:
+          DATABASE_URL: postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/tutor_browser_restore
+          PYTHONPATH: .
+        run: timeout -k 5s 65s python -u tests/browser_proxy.py
+      - name: Check two-school request latency and competing saves on the restored copy
+        id: load
+        if: ${{ !cancelled() && steps.proxy.outcome == 'success' }}
+        working-directory: sms_back_end
+        timeout-minutes: 3
+        env:
+          DATABASE_URL: postgresql+psycopg2://browser_runtime:runtime_ci_only@127.0.0.1:55432/tutor_browser_restore
+          TUTOR_FRONTEND_URL: https://127.0.0.1:3218
+          PYTHONPATH: .
+        run: timeout -k 5s 120s python -u tests/browser_load.py

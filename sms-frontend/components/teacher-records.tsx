@@ -2,11 +2,14 @@
 
 import {MarkReview} from "./gradebook"
 import {AssessmentFields} from "./assessment-fields"
-import {DailyCorrection,LessonRegister} from "@/components/lesson-register"
+import {useAppSelector} from "@/store/hooks"
+import {isAxiosError} from "axios"
+import {DailyCorrection,LessonRegister,useRegisterRead} from "@/components/lesson-register"
 
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
-import {useState,type FormEvent} from "react"
+import {useLayoutEffect,useState,type FormEvent} from "react"
+import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import {ReportReview} from "./report-review"
 import {Button} from "./ui/button"
 import {failure} from "./school-services"
@@ -18,53 +21,73 @@ export type Scope={id:string,course:Course,today:string}
 import {field,muted,panel,config,useList,Load} from "./portal-controls"
 
 type Learner={correctable?:boolean;on_leave?:boolean,id:string,name:string,number:string,current:boolean,status?:string}
-function Roll({id,course,day}:{id:string,course:Course,day:string}){
+function Roll({id,actor,course,day}:{id:string,actor:string,course:Course,day:string}){
   const base="/api/workspace/register/"+course.class_id
-  const {rows,error,reload}=useList<Learner>(id,base+"?day="+day)
+  const {rows,error,busy,wait,retry,feedback,retryRead,refresh,verifySchoolSession}=
+    useRegisterRead<Learner[]>(id,actor,base+"?day="+day)
   const [marks,edit]=useState<Record<string,string>>({})
-  const [busy,setBusy]=useState(false)
   const [message,notify]=useState("")
-  if(!rows)return <Load error={error} reload={reload}/>
-  const open=rows.filter(r=>r.current&&!r.status)
-  async function save(){
-    setBusy(true)
+  const open=rows?.filter(r=>r.current&&!r.status)??[]
+  async function submit(action:"attendance"|"correct",body:object){
+    const source=document.activeElement
+    if(!rows||busy||!(await verifySchoolSession(source instanceof HTMLElement?source:undefined))||
+      !source?.isConnected||document.hidden)return
+    wait(true);notify("")
     try{
-      await api.post(base+"/attendance",{day,marks:Object.fromEntries(open.map(r=>[r.id,r.on_leave?"excused":marks[r.id]]))},config(id))
-      notify("Attendance recorded.")
-      edit({});reload()
-    }catch(e){notify(failure(e))}
-    finally{setBusy(false)}
+      await api.post(base+"/"+action,body,{
+        headers:{"X-School-ID":id,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true
+      })
+      notify(action==="correct"?"Daily attendance corrected.":"Attendance recorded.")
+    }catch(e){
+      const status=isAxiosError(e)?e.response?.status:undefined
+      if(status===401||status===403){window.location.reload();return}
+      if(status&&status!==408&&status!==409&&status<500){notify(failure(e));return}
+      notify("Review the current register before making another change.")
+    }finally{wait(false)}
+    edit({});refresh()
   }
-  return <FormDialog title="Record attendance"><fieldset disabled={busy} className="space-y-3">
+  return <FormDialog title="Record attendance" busy={busy}>
+    {error?<div><p role="alert">{error}</p><Button ref={retry} onClick={retryRead}>Check register</Button></div>:
+    !rows?<p role="status">Loading register…</p>:<>
+    {message&&<p ref={feedback} role="status" tabIndex={-1} className="rounded-lg bg-secondary p-3 focus-visible:ring-2">{message}</p>}
     <div className="flex flex-wrap items-center justify-between gap-2"><p>{rows.length} on register · {open.length} unmarked</p>
       {!!open.length&&<Button variant="outline" onClick={()=>edit({...Object.fromEntries(open.map(r=>[r.id,"present"])),...marks})}>Mark remaining present</Button>}</div>
     {rows.map(r=><div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
       <div><b>{r.name}</b><p className={muted}>{r.number}</p></div>
-      {r.correctable&&r.status?<DailyCorrection key={r.status} school={id} room={course.class_id} day={day}
-        student={r.id} previous={r.status} refresh={reload}/>:r.on_leave&&!r.status?<span>Approved leave · Excused</span>:r.status||!r.current?<span className="capitalize">{r.status||"Former learner"}</span>:
+      {r.correctable&&r.status?<DailyCorrection key={r.status} name={r.name} previous={r.status} busy={busy}
+        onCorrect={status=>submit("correct",{school_id:id,student:r.id,day,previous:r.status,status})}/>:r.on_leave&&!r.status?<span>Approved leave · Excused</span>:r.status||!r.current?<span className="capitalize">{r.status||"Former learner"}</span>:
       <select aria-label={"Attendance for "+r.name} className={field+" max-w-40"} value={marks[r.id]??""} onChange={e=>edit({...marks,[r.id]:e.target.value})}>
         <option disabled value="">Select status</option>
         {["present","absent","late","excused"].map(s=><option key={s} value={s}>{s}</option>)}
       </select>}
     </div>)}
-    {!!open.length&&<Button onClick={save} disabled={open.some(r=>!r.on_leave&&!marks[r.id])}>Save attendance</Button>}
-    {message&&<p role="status">{message}</p>}
-  </fieldset></FormDialog>
+    {!!open.length&&<Button onClick={()=>submit("attendance",{day,
+      marks:Object.fromEntries(open.map(r=>[r.id,r.on_leave?"excused":marks[r.id]]))})} disabled={open.some(r=>!r.on_leave&&!marks[r.id])}>Save attendance</Button>}
+    </>}
+  </FormDialog>
 }
 
 export function Attendance({id,course,today,lessons}:Scope & {lessons?:boolean}){
+  const actor=useAppSelector(state=>state.auth.user?.id)
   const [day,setDay]=useState(today)
   const starts=course.terms.map(term=>term.start).sort()
   const first=starts[0]
   const upcoming=starts.find(start=>start>today)
   const available=day && day<=today && course.terms.some(t=>t.start<=day && day<=t.end)
+  const {teacherRegister}=useSchoolWorkspace()
+  useLayoutEffect(()=>{
+    if(!actor||!available)return
+    const view={school_id:id,room:course.class_id,assignment:course.id,day}
+    teacherRegister.current=view
+    return ()=>{if(teacherRegister.current===view)teacherRegister.current=null}
+  },[teacherRegister,id,actor,available,course.class_id,course.id,day])
   const opens=upcoming && <p role="status">Attendance opens on {new Date(upcoming).toLocaleDateString("en-GB",{dateStyle:"long",timeZone:"UTC"})} for {course.terms.find(t=>t.start===upcoming)?.name}.</p>
   return <section className={panel}><h2 className="text-xl font-bold">Daily attendance</h2>
     <p className={muted}>One register per class per day, shared across subjects.</p>
     {!first?<p role="status">No open terms for this class.</p>:first>today?opens:<>
       <label className="block max-w-xs">School date<input type="date" className={field} min={first} max={today} value={day} onChange={e=>setDay(e.target.value)}/></label>
       {lessons&&available&&<LessonRegister key={course.id+day} school={id} room={course.class_id} assignment={course.id} day={day}/>}
-      {available?<Roll key={day} id={id} day={day} course={course}/>:<>
+      {available&&actor?<Roll key={[id,actor,course.id,day].join("/")} actor={actor} id={id} day={day} course={course}/>:<>
         <p>Choose a date in an open term, up to today.</p>
         {opens}
       </>}

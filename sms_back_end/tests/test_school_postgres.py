@@ -498,6 +498,7 @@ def test_packages_support_and_expiry(workspace):
 
 def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     from datetime import date
+    from decimal import Decimal
     from routes.school_setup import configure, Setup, options
     from routes.register import classes, roster, mark, Roll, move, Move
     from routes.academic_core import TeachingAssignmentCreate, create_teaching_assignment
@@ -737,7 +738,7 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     first,second=[create_timetable_entry(slot.model_copy(update=dict(
         day_of_week=today.isoweekday(),start_time=later.starts.replace(hour=h),
         end_time=later.ends.replace(hour=h+1))),db,ctx) for h in (10,11)]
-    cfg=leave.configure(leave.Rules(school_id=b.id,revision=0,locked_through=today,lessons=True),db,ctx)
+    cfg=leave.configure(leave.Rules(school_id=b.id,revision=0,locked_through=today,lessons=True,attendance_detail=True),db,ctx)
     assert len(lessons.read(dest,today,None,db,staff))==2
     def roll_for(t):
         return lessons.Roll(school_id=b.id,original=today,period=t.id,day=today,room=dest,
@@ -759,6 +760,9 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
         lessons.save(roll_for(first),db,staff)
     assert len(get_all_student_attendance(db,staff))==1
     assert leave.monthly(dest,today,db,ctx)[0]["late"]==1
+    assert leave.sheet(dest,today,db,ctx)["rows"][0]["days"][str(today)] == "late"
+    assert all(str(today) not in row["days"] for row in leave.sheet(src,today,db,ctx)["rows"]
+               if row["id"] == student.id)
     assert all(i["rows"][0]["status"]=="present" for i in lessons.read(dest,today,None,db,staff))
     with pytest.raises(HTTPException,match="recorded"):
         remove_period(first.id,db,ctx)
@@ -1007,7 +1011,7 @@ def test_calendar_roster_capacity_and_roll(workspace, monkeypatch):
     assert summary["average"] == 92 and summary["grade"] == card["overall_grade"]
     assert report_pdf(student.id, term.id, db, learner).body.startswith(b"%PDF")
     written = create_assessment(test.model_copy(update={"title": "Written", "assessment_type": "quiz",
-                                                        "weight": 3}), db, staff)
+                                                        "weight": Decimal("3")}), db, staff)
     questions = [quiz.add_quiz_question(written.id, quiz.QuizQuestionCreate(
         prompt=prompt, question_type="long_answer", points=25), db, staff)
         for prompt in ("Explain the method", "Give an example")]
@@ -2334,7 +2338,16 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
         assert approve(aid).status_code==409
         assert client.put(file,headers=admin,json={"status":"rejected","reason":"Unreadable"}).is_success
         assert approve(aid).status_code==409
-        assert client.post(file,headers=admin,files={"document":("new.pdf",b"%PDF-1.4 new")}).is_success
+        old_file = file
+        new_file = client.post(file,headers=admin,files={"document":("new.pdf",b"%PDF-1.4 new")})
+        assert new_file.is_success and new_file.json()["status"] == "pending"
+        file = path + "/" + new_file.json()["id"]
+        assert old_file != file
+        assert client.get(old_file,headers=admin).status_code == 404
+        assert client.put(old_file,headers=admin,json={"status":"verified"}).status_code == 404
+        assert client.post(old_file,headers=admin,files={"document":("old.pdf",b"%PDF-1.4 old")}).status_code == 409
+        assert client.get(file,headers=admin).content == b"%PDF-1.4 new"
+        assert approve(aid).status_code == 409
         assert client.put(file,headers=admin,json={"status":"verified"}).is_success
         # A new intake must not redirect an existing applicant to a different year.
         later=AcademicYear(school_id=sid,name="2028",start_date=date(2028,1,1),end_date=date(2028,12,31))
@@ -2471,7 +2484,11 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
         if future:
             from routes.portal import my_portal
             from utils.school_context import SchoolContext
-            scheduled = my_portal(db,SchoolContext(sid,"guardian",entry.scheduled_guardian_id))
+            from fastapi import Response
+            from routes.portal import family_access
+            from routes.school import current_school_workspace
+            family_actor = SchoolContext(sid, "guardian", entry.scheduled_guardian_id)
+            scheduled = my_portal(db, family_actor)
             assert len(scheduled["scheduled"])==2 and not scheduled["children"]
             assert all(item["classroom"]=="North" and item["admission_number"].startswith("2027")
                        for item in scheduled["scheduled"])
@@ -2482,14 +2499,35 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
             assert preview["admission_number"].startswith("2027")
             assert set(preview) == {"portal", "status", "student_id", "name", "admission_number",
                                     "grade", "classroom", "year", "start"}
+            def placement_state():
+                [key] = current_school_workspace(Response(), account, db).learner_placements
+                scope = family_access(Response(), db, family_actor)
+                assert scope["school_id"] == sid and key in scope["placements"]
+                assert len(set(scope["placements"])) == 2
+                return key, scope
+
+            before, reserved = placement_state()
+            siblings = sorted(row["student_id"] for row in scheduled["scheduled"])
+            assert reserved["scheduled"] == siblings and not reserved["active"]
+            assert reserved["placements"] == sorted(row["placement"] for row in scheduled["scheduled"])
             assert intake_calendar.activate_due(db,sid)==0
+            assert placement_state() == (before, reserved)
             assert db.query(StudentEnrollment).filter_by(status="scheduled").count()==2
             clock[0]=date(2027,1,1)
             assert intake_calendar.activate_due(db,sid)==2
             active = my_portal(db, account)
             assert "assignments" in active and active["admission_number"] == preview["admission_number"]
+            after, admitted = placement_state()
+            assert after != before and set(reserved["placements"]).isdisjoint(admitted["placements"])
+            assert admitted["active"] == siblings and not admitted["scheduled"]
+            children = my_portal(db, family_actor)["children"]
+            assert admitted["placements"] == sorted(row["placement"] for row in children)
+            def events():
+                return set(db.scalars(text("SELECT id FROM tutor_access_log WHERE school_id=:sid"), {"sid":sid}))
+            recorded = events()
             assert intake_calendar.activate_due(db,sid)==0
             db.flush()
+            assert placement_state() == (after, admitted) and events() == recorded
         assert db.query(ParentStudent).filter_by(school_id=sid).count()==2
         from utils.auth.local_school import start, current, COOKIE
         from routes.portal import my_portal
@@ -2504,6 +2542,11 @@ def test_school_intake_journey(workspace, monkeypatch, future, reply):
             guardian=current(visitor,portal_db)
             family=select_school(portal_db,guardian,b)
             assert family.role=="guardian" and len(my_portal(portal_db,family)["children"])==2
+            if future:
+                assert family_access(Response(), portal_db, family) == admitted
+                with pytest.raises(HTTPException) as foreign:
+                    select_school(portal_db, guardian, a)
+                assert foreign.value.status_code == 403
 
 
 def test_school_reset(workspace):
@@ -2991,6 +3034,38 @@ def exercise_activity(db,ctx,room,term,uid,learner):
         assert "no-store" in response.headers["Cache-Control"]
         return next(x for x in data["rows"] if x["student_id"]==uid and x["guardian"]==guardian)
     initial = activity()
+    # End just the placement in a savepoint. The identity, role, historical
+    # term, published PDF and family link remain valid in this fixture.
+    from database.multi_tenant_school_management.models import StudentEnrollment
+    from routes import portal, school
+    def places():
+        return school.current_school_workspace(Response(), learner, db).learner_placements
+    original_places = places()
+    assert original_places
+    savepoint = db.begin_nested()
+    try:
+        current = db.query(StudentEnrollment).filter_by(
+            school_id=sid, student_id=uid, is_current=True, status="active").one()
+        current.is_current, current.status = False, "completed"
+        current.end_date = current.start_date
+        db.flush()
+        assert places() != original_places
+        assert uid not in portal.family_access(Response(), db, parent)["active"]
+        with pytest.raises(HTTPException) as hidden:
+            portal.my_portal(db, learner)
+        assert hidden.value.status_code == 404
+        for audience in (learner, parent):
+            for read in (rr.ac.report_card, rr.ac.report_pdf):
+                with pytest.raises(HTTPException) as denied:
+                    read(uid, term, db, audience)
+                assert denied.value.status_code == 403
+        with pytest.raises(HTTPException) as stale:
+            track.confirm(uid,term,track.Receipt(publication=initial["stamp"]),db,parent)
+        assert stale.value.status_code == 403
+    finally:
+        savepoint.rollback()
+    assert places() == original_places
+    assert activity() == initial
     assert dashboard()["status"]=="off"
     assert initial["eligible"] and not initial["downloaded"]
     selection = track.Selection(keys=[initial["key"]])
@@ -3219,6 +3294,79 @@ def test_separate_admission_registers(workspace, monkeypatch):
     with SessionLocal(bind=connection,join_transaction_mode="create_savepoint") as alternate:
         bind_school(alternate, other)
         assert alternate.scalar(text("SELECT count(*) FROM admission_registers")) == 0
+
+
+def test_register_eligibility_and_required_documents(workspace, monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+
+    db, _, (other, school), _ = workspace
+    app, admin, _, year, _, grade_id, _, _ = intake_workspace(workspace, monkeypatch, True)
+    sid = str(school.id)
+    question = dict(label="Prerequisite", kind="choice", required=True,
+                    choices=["Complete", "Pending", "Missing"],
+                    eligibility={"Pending": "review", "Missing": "block"})
+    config = dict(school_id=sid, academic_year_id=str(year.id), grade_ids=[str(grade_id)],
+                  name="Scholarship intake", enabled=True, revision=0,
+                  checklist=["Record", "Letter"], questions=[question])
+    with TestClient(app, client=("192.0.2.116", 5050)) as client:
+        path = "/admissions/registers"
+        for invalid in [dict(required=False), dict(eligibility={"Unknown": "block"}),
+                        dict(eligibility=dict.fromkeys(question["choices"], "block"))]:
+            bad = dict(config, questions=[dict(question, **invalid)])
+            assert client.put(path, headers=admin, json=bad).status_code == 422
+        saved = client.put(path, headers=admin, json=config)
+        assert saved.status_code == 200, saved.text
+        register = saved.json()["registers"][0]
+        assert register["questions"][0]["eligibility"] == question["eligibility"]
+        public = "/admissions/public/" + sid
+        assert "eligibility" not in client.get(public).json()["registers"][0]["questions"][0]
+        details = dict(applicant_first_name="Sample", applicant_last_name="Learner",
+                       date_of_birth="2021-01-01", gender="female", nationality="Mosotho",
+                       guardian_name="Test Guardian", guardian_email=f"{uuid4().hex}@example.org",
+                       guardian_phone="50123456", desired_grade_id=str(grade_id), revision=1,
+                       consent=True, academic_year_id=str(year.id), register_id=register["id"])
+        files = [("documents", (name + ".pdf", b"%PDF-1.4 sample")) for name in config["checklist"]]
+
+        def submit(answer, assisted=False, uploads=files):
+            return client.post("/admissions/assisted/" + sid if assisted else public,
+                               headers=admin if assisted else {},
+                               data={"details": json.dumps(dict(details, answers=[answer]))}, files=uploads)
+
+        assert submit("Missing").status_code == 422
+        assert submit("Missing", assisted=True).status_code == 422
+        assert submit("Complete", uploads=files[:1]).status_code == 409
+        reply = submit("Pending")
+        assert reply.status_code == 201, reply.text
+        aid = reply.json()["reference"]
+        # A later revision must not remove a submitted review requirement.
+        updated = dict(config, id=register["id"], revision=1, questions=[], checklist=["Record"])
+        assert client.put(path, headers=admin, json=updated).status_code == 200
+        application = client.get("/admissions/applications", headers=admin).json()[0]
+        assert application["intake"]["review_questions"] == [0]
+        decision = f"/admissions/applications/{aid}/decision"
+        docs = f"/admissions/file/{aid}"
+        records = client.get(docs, headers=admin).json()
+        assert len(records) == 2
+        accept = {"status": "accepted", "eligibility_reviewed": True}
+        assert client.put(decision, headers={"X-School-ID": str(other.id)}, json=accept).status_code == 403
+        for entry in records:
+            assert client.put(decision, headers=admin, json=accept).status_code == 409
+            file = docs + "/" + entry["id"]
+            assert client.post(file, headers=admin, files={"document": ("new.pdf", b"%PDF-1.4")}).status_code == 409
+            assert client.put(file, headers=admin, json={"status": "verified"}).is_success
+        blocked = client.put(decision, headers=admin, json={"status": "accepted"})
+        assert blocked.status_code == 409 and "flagged" in blocked.text
+        assert client.put(decision, headers=admin, json=dict(accept, eligibility_reviewed="yes")).status_code == 422
+        ids = [entry["id"] for entry in records]
+        for stale_ids in [ids[:1], [ids[0], ids[0]], [ids[0], str(uuid4())]]:
+            stale = client.put(decision, headers=admin, json=dict(accept, reviewed_document_ids=stale_ids))
+            assert stale.status_code == 409 and "documents changed" in stale.text
+        reviewed = dict(accept, reviewed_document_ids=ids[::-1])
+        assert client.put(decision, headers=admin, json=reviewed).json()["status"] == "accepted"
+        assert db.scalar(text("""SELECT count(*) FROM tutor_access_log
+            WHERE school_id=:sid AND action='admissions.eligibility'
+              AND details->>'application'=:aid"""), dict(sid=school.id, aid=aid)) == 1
 
 
 def test_applicant_workflow(workspace, monkeypatch):
@@ -3556,6 +3704,27 @@ def test_learner_leave(workspace, monkeypatch):
     with pytest.raises(HTTPException,match="disabled"):
         leave.request(p,db,child)
     register.mark(room.id,register.Roll(day=first,marks={student.id:"absent"}),db,ctx)
+    disabled = leave.sheet(room.id, first, db, ctx)
+    assert disabled == {"detail": False, "dates": [], "rows": leave.monthly(room.id, first, db, ctx)}
+    assert "days" not in disabled["rows"][0]
+    with pytest.raises(HTTPException):
+        leave.manage(guardian)
+    with pytest.raises(HTTPException):
+        leave.manage(SchoolContext(b.id, "teacher", user.id))
+    cfg.attendance_detail = True
+    cfg = leave.configure(cfg, db, ctx)
+    with pytest.raises(HTTPException, match="Class unavailable"):
+        leave.sheet(uuid4(), first, db, ctx)
+    assert leave.sheet(other.id, first, db, ctx)["rows"] == []
+    assert leave.sheet(room.id, date(2027, 2, 1), db, ctx)["dates"] == []
+    initial = leave.sheet(room.id, first, db, ctx)
+    assert initial["detail"] and initial["dates"][-1] == today
+    initial_row = initial["rows"][0]
+    assert initial_row["absent"] == 1
+    assert initial_row["days"][str(first)] == "absent"
+    assert initial_row["days"][str(holiday)] == "holiday"
+    assert initial_row["days"]["2027-01-03"] == "off"
+    assert initial_row["days"][str(last)] == "unmarked"
     action=leave.Action(school_id=b.id,**leave.request(p,db,guardian))
     assert leave.review(db,ctx)[0]["days"]==[first,last]
     with pytest.raises(HTTPException,match="already"):
@@ -3564,6 +3733,10 @@ def test_learner_leave(workspace, monkeypatch):
         leave.decide("approve",action,db,guardian)
     leave.decide("approve",action,db,ctx)
     assert leave.monthly(room.id,first,db,ctx)[0]["excused"]==2
+    excused = leave.sheet(room.id, first, db, ctx)["rows"][0]
+    assert excused["days"][str(first)] == "leave_excused"
+    assert excused["absent"] == 0 and excused["excused"] == 2
+    assert "reason" not in excused and "category" not in excused
     cfg.locked_through=first
     cfg=leave.configure(cfg,db,ctx)
     with pytest.raises(HTTPException,match="locked"):
@@ -3573,13 +3746,17 @@ def test_learner_leave(workspace, monkeypatch):
     leave.decide("cancel",action,db,ctx)
     totals=leave.monthly(room.id,first,db,ctx)[0]
     assert totals["absent"]==1 and totals["excused"]==0
+    assert leave.sheet(room.id, first, db, ctx) == initial
     future=date(2027,1,8)
     p.starts=p.ends=future
     action=leave.Action(school_id=b.id,**leave.request(p,db,guardian))
     leave.decide("approve",action,db,ctx)
     row=register.roster(room.id,future,db,ctx)[0]
     assert row["on_leave"] and row["status"] is None and "reason" not in row
+    assert future not in leave.sheet(room.id, first, db, ctx)["dates"]
     today=future
+    upcoming = leave.sheet(room.id, first, db, ctx)["rows"][0]
+    assert upcoming["days"][str(future)] == "leave" and upcoming["excused"] == 0
     with pytest.raises(HTTPException,match="excused"):
         register.mark(room.id,register.Roll(day=future,marks={student.id:"present"}),db,ctx)
     register.mark(room.id,register.Roll(day=future,marks={student.id:"excused"}),db,ctx)
@@ -3600,6 +3777,9 @@ def test_learner_leave(workspace, monkeypatch):
     with SessionLocal(bind=db.get_bind(),join_transaction_mode="create_savepoint") as separate:
         bind_school(separate,a.id)
         assert separate.scalar(text("SELECT count(*) FROM learner_leave"))==0
+        assert not leave.config(separate, a.id).attendance_detail
+        with pytest.raises(HTTPException, match="Class unavailable"):
+            leave.sheet(room.id, first, separate, SchoolContext(a.id, "school_admin", user.id))
 
 
 def test_assessment_templates_and_custom_grade_weights(workspace):
@@ -3736,7 +3916,7 @@ def test_school_fee_planning(workspace):
 
 @pytest.mark.parametrize("automatic", [True,False])
 def test_learner_fee_runs(workspace,automatic,monkeypatch):
-    from datetime import date
+    from datetime import date, datetime, timezone
     from decimal import Decimal
     from database.session import bind_school
     from database.multi_tenant_school_management.models import (
@@ -3775,7 +3955,12 @@ def test_learner_fee_runs(workspace,automatic,monkeypatch):
     payment=FeePayment(school_id=b.id,student_id=user.id,amount_paid=110,payment_number=uuid4().hex[:12])
     db.add(payment)
     db.flush()
-    db.add(StudentCredit(student_id=user.id,source_payment_id=payment.id,amount=110))
+    created = StudentCredit(student_id=user.id,source_payment_id=payment.id,amount=110)
+    before = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.add(created)
+    db.flush()
+    assert created.created_at.tzinfo is None
+    assert before <= created.created_at <= datetime.now(timezone.utc).replace(tzinfo=None)
     db.commit()
     draft=fp.save(fp.Plan(school_id=b.id,year=year.id,grade=grade.id,name="Plan",
         items=[dict(name="Tuition",amount=120,kind="fixed",discount=10)],

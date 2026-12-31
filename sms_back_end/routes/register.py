@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
@@ -17,13 +17,14 @@ from database.multi_tenant_school_management.models.academic_core import Academi
 from database.session import get_db
 from routes.service.capacity import reserve_place
 from routes.students import EnrollmentCreate, STUDENT_MANAGERS, _open_enrollment
-from routes.workspace_access import record
+from routes.workspace_access import lock_admins, record
 from utils.school_date import school_today
-from utils.school_context import SchoolContext, require_school_roles
+from utils.school_context import SchoolContext
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 
 router = APIRouter(prefix="/workspace/register", tags=["Class register"])
 TEACHERS = ("teacher", "class_teacher")
-readers = require_school_roles("school_admin", "principal", "vice_principal", "registrar", *TEACHERS)
+readers = verified_roles("school_admin", "principal", "vice_principal", "registrar", *TEACHERS)
 
 
 def assigned(db, context, day):
@@ -39,7 +40,12 @@ def assigned(db, context, day):
 
 
 @router.get("")
-def classes(db: Session = Depends(get_db), context: SchoolContext = Depends(readers)):
+def classes(db: Session = Depends(get_db), context: SchoolContext = Depends(readers),
+            response: Response = None):
+    lock_school_read(db, context)
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     sid = context.school_id
     rooms = db.query(Class, SchoolClass, Grade.name).join(
         SchoolClass, SchoolClass.class_id == Class.id
@@ -74,9 +80,33 @@ def enrolments(db, context, room, day):
     )
 
 
+@router.get("/{room}/access")
+def teacher_access(room: UUID, assignment: UUID, day: date, response: Response,
+                   db: Session = Depends(get_db), context: SchoolContext = Depends(verified_roles(*TEACHERS))):
+    """Confirm the displayed course without returning any learner information."""
+    lock_school_read(db, context)
+    allowed = assigned(db, context, day).filter(
+        TeachingAssignment.id == assignment, TeachingAssignment.class_id == room,
+        AcademicYear.school_id == context.school_id, AcademicYear.is_closed.is_(False),
+        or_(TeachingAssignment.term_id.is_(None),
+            (AcademicTerm.school_id == context.school_id) & AcademicTerm.is_closed.is_(False)),
+        db.query(SchoolClass.id).filter_by(school_id=context.school_id, class_id=room).exists(),
+    )
+    if not allowed.first():
+        raise HTTPException(403, "This teaching assignment is unavailable.")
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return dict(school_id=context.school_id, room=room, assignment=assignment, day=day)
+
+
 @router.get("/{room}")
-def roster(room: UUID, day: date, db: Session = Depends(get_db), context: SchoolContext = Depends(readers)):
+def roster(room: UUID, day: date, db: Session = Depends(get_db), context: SchoolContext = Depends(readers),
+           response: Response = None):
     from routes.learner_leave import approved,config,exception_allowed
+    lock_school_read(db, context)
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     correction=exception_allowed(config(db,context.school_id),day,db,room,context)
     leave=approved(db,context.school_id,day)
     rows = enrolments(db, context, room, day).add_columns(Person, Student, StudentAttendance.status).join(
@@ -93,16 +123,23 @@ def roster(room: UUID, day: date, db: Session = Depends(get_db), context: School
 class Move(BaseModel):
     destination: UUID
     enrollment: UUID
+    expected_day: date | None = None
 
 
 @router.post("/{room}/move")
 def move(room: UUID, payload: Move, db: Session = Depends(get_db),
-         context: SchoolContext = Depends(require_school_roles(*STUDENT_MANAGERS))):
+         context: SchoolContext = Depends(verified_roles(*STUDENT_MANAGERS))):
     sid = context.school_id
+    # Match the daily register's lock order. Access and attendance can
+    # change while the move is waiting, before the placement is locked.
+    lock_admins(db, sid)
+    check_membership_after_lock(db, context)
     old = db.query(StudentEnrollment).filter_by(
         school_id=sid, class_id=room, id=payload.enrollment, is_current=True
     ).with_for_update().first()
     today = school_today(db, context.school_id)
+    if payload.expected_day is not None and payload.expected_day != today:
+        raise HTTPException(409, "The school date changed. Reload the register before moving learners.")
     if not old or payload.destination == room or old.start_date > today:
         raise HTTPException(409, "Choose a current placement and a different class")
     if db.query(StudentAttendance).filter_by(school_id=sid, student_id=old.student_id,
@@ -134,6 +171,7 @@ def mark(room: UUID, payload: Roll, db: Session = Depends(get_db), context: Scho
     from routes import learner_leave as leave
     sid, day = context.school_id, payload.day
     leave.lock_admins(db,sid)
+    check_membership_after_lock(db, context)
     leave.unlocked(leave.config(db,sid),day,db,room,context)
     requests=leave.approved(db,sid,day)
     if any(k in requests and v!="excused" for k,v in payload.marks.items()):
@@ -191,6 +229,7 @@ def correct(room: UUID, p: Correction, db: Session=Depends(get_db), context: Sch
     from routes import learner_leave as leave
     from utils.school_policy import check_attendance
     leave.begin(db,context,p)
+    check_membership_after_lock(db, context)
     sid=context.school_id
     if not leave.exception_allowed(leave.config(db,sid),p.day,db,room,context):
         raise HTTPException(409,"A current daily exception is required.")

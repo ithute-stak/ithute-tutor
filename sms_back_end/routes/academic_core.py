@@ -1,11 +1,11 @@
 from utils.registration import includes, excluded_placements
 from collections import defaultdict
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text, and_, or_, func
 from sqlalchemy.orm import Session
@@ -30,6 +30,7 @@ from database.multi_tenant_school_management.models import (
     Teacher,
 )
 from database.session import get_db
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 from utils.school_policy import Category, Configuration, KEY, PolicyView, ScheduledRules, local_day, configuration, rules_for
 from utils.school_context import SchoolContext, get_school_context, require_school_roles
 
@@ -354,11 +355,21 @@ def list_terms(
 def create_teaching_assignment(
     payload: TeachingAssignmentCreate,
     db: Session = Depends(get_db),
-    context: SchoolContext = Depends(require_school_roles(*ACADEMIC_MANAGERS)),
+    context: SchoolContext = Depends(verified_roles(*ACADEMIC_MANAGERS)),
+    current_year_only: bool = False,
 ):
-    year = _year(db, context.school_id, payload.academic_year_id)
+    from routes.workspace_access import lock_admins, record
+    lock_admins(db, context.school_id)
+    check_membership_after_lock(db, context)
+    year = db.query(AcademicYear).filter_by(
+        id=payload.academic_year_id, school_id=context.school_id
+    ).populate_existing().with_for_update().first()
+    if year is None:
+        raise HTTPException(404, "Academic year not found in this school")
     if year.is_closed:
         raise HTTPException(409, "Academic year is closed")
+    if current_year_only and not year.is_current:
+        raise HTTPException(409, "Current academic year changed. Reload the register.")
     if payload.term_id:
         term = _term(db, context.school_id, payload.term_id)
         if term.academic_year_id != year.id:
@@ -370,7 +381,6 @@ def create_teaching_assignment(
     check_assignment(db,context.school_id,payload.teacher_id,payload.subject_id)
     if payload.term_id and term.is_closed:
         raise HTTPException(409, "Academic term is closed")
-    db.query(AcademicYear).filter_by(id=year.id).with_for_update().one()
     matches = db.query(TeachingAssignment).filter_by(
         school_id=context.school_id, academic_year_id=year.id, class_id=payload.class_id,
         teacher_id=payload.teacher_id, subject_id=payload.subject_id, is_active=True)
@@ -380,6 +390,9 @@ def create_teaching_assignment(
         raise HTTPException(409, "This assignment already covers the selected period")
     item = TeachingAssignment(school_id=context.school_id, **payload.model_dump())
     db.add(item)
+    db.flush()
+    record(db, context.school_id, context.user_id, "teaching.assign",
+           dict(id=str(item.id), **payload.model_dump(mode="json")))
     db.commit()
     db.refresh(item)
     return item
@@ -393,9 +406,17 @@ def list_teaching_assignments(
     class_id: UUID | None = None,
     db: Session = Depends(get_db),
     context: SchoolContext = Depends(get_school_context),
+    response: Response = None,
+    expected: Annotated[UUID | None, Header(alias="X-Tutor-Expected-Actor")] = None,
+    subject_id: UUID | None = None,
 ):
+    if expected is not None and expected != context.user_id:
+        raise HTTPException(403, "Account changed. Reload the workspace.")
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     query = db.query(TeachingAssignment).filter(TeachingAssignment.school_id == context.school_id, TeachingAssignment.is_active.is_(True))
-    for column, value in ((TeachingAssignment.academic_year_id, academic_year_id), (TeachingAssignment.term_id, term_id), (TeachingAssignment.teacher_id, teacher_id), (TeachingAssignment.class_id, class_id)):
+    for column, value in ((TeachingAssignment.academic_year_id, academic_year_id), (TeachingAssignment.term_id, term_id), (TeachingAssignment.teacher_id, teacher_id), (TeachingAssignment.class_id, class_id), (TeachingAssignment.subject_id, subject_id)):
         if value:
             query = query.filter(column == value)
     return query.order_by(TeachingAssignment.created_at.desc()).all()
@@ -755,10 +776,17 @@ def report_card(
     context: SchoolContext = Depends(get_school_context),
 ):
     if not context.is_platform_admin and context.role not in ACADEMIC_WRITERS:
+        lock_school_read(db, context)
         own = context.role in {"student", "prefect"} and context.user_id == student_id
         linked = context.role in {"parent", "guardian"} and db.query(ParentStudent).filter_by(
             school_id=context.school_id, student_id=student_id, parent_id=context.user_id).first()
         if not own and not linked:
+            raise HTTPException(403, "Report card access denied")
+        # An old term's placement is needed for its grading policy. It does
+        # not by itself authorize a learner or family after withdrawal.
+        if not db.query(StudentEnrollment.id).filter_by(
+                school_id=context.school_id, student_id=student_id,
+                is_current=True, status="active").first():
             raise HTTPException(403, "Report card access denied")
     term = _term(db, context.school_id, term_id)
     enrollment = report_enrollment(db, context.school_id, student_id, term)
@@ -975,15 +1003,25 @@ def mark_sheet(assessment_id: UUID, db: Session = Depends(get_db),
 
 @router.get("/report-cards/{student_id}/pdf")
 def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
-               context: SchoolContext = Depends(get_school_context), school_id: UUID | None = None, inline: bool = False):
+               context: SchoolContext = Depends(get_school_context), school_id: UUID | None = None, inline: bool = False,
+               expected: Annotated[UUID | None, Header(alias="X-Tutor-Expected-Actor")] = None,
+               publication: datetime | None = None):
     from utils.school_pdf import document
     from database.multi_tenant_school_management.models import Person
     if school_id is not None and school_id != context.school_id:
         raise HTTPException(409, "School changed. Reopen the selected school.")
+    if expected is not None and expected != context.user_id:
+        raise HTTPException(403, "Account changed. Reload the workspace.")
+    from routes.report_review import download, lock_school
+    if context.role in ("parent", "guardian"):
+        # A tracked open or download can stop reminders. Recheck access
+        # after waiting for any concurrent unlink or publication.
+        lock_school(db, context.school_id)
+        check_membership_after_lock(db, context)
     card = report_card(student_id, term_id, db, context)
-    from routes.report_review import download
-    published = download(db, context, student_id, term_id, inline)
+    published = download(db, context, student_id, term_id, inline, publication)
     if published is not None:
+        published.headers["X-Tutor-User-Id"] = str(context.user_id)
         return published
     person = db.get(Person, student_id)
     name = f"{person.first_name} {person.last_name}" if person else card["student"]
@@ -1011,8 +1049,10 @@ def report_pdf(student_id: UUID, term_id: UUID, db: Session = Depends(get_db),
         lines.append((card["report_note"], ""))
     if card["signature"]:
         lines.append((card["signature"], "_____________________"))
-    return document(db.get(School, context.school_id), card["report_title"], f'{year.name} / {card["term"]}',
-                    lines, f"report-{student_id}-{term_id}")
+    pdf = document(db.get(School, context.school_id), card["report_title"], f'{year.name} / {card["term"]}',
+                   lines, f"report-{student_id}-{term_id}")
+    pdf.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return pdf
 
 
 @router.delete("/timetable/{entry_id}")

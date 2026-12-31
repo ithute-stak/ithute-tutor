@@ -1,4 +1,5 @@
 "use client"
+import {focusStatus} from "@/lib/focus-status"
 import {Sandbox,type Offer} from "./payment-operations"
 
 import { FamilyLeave } from "@/components/learner-leave"
@@ -8,7 +9,9 @@ import {SharedRecord} from "./school-records"
 
 import { FormDialog } from "@/components/ui/form-dialog"
 import { TaskViews } from "@/components/task-views"
-import {useEffect,useState} from "react"
+import {useEffect,useId,useLayoutEffect,useRef,useState} from "react"
+import {isAxiosError} from "axios"
+import {useAppSelector} from "@/store/hooks"
 
 import {Widgets} from "./portal-experience"
 import {Cover,Shortcuts} from "./dashboard-home"
@@ -20,7 +23,7 @@ import {SchoolDownload} from "./school-download"
 import {sections,useSection} from "./parent-navigation"
 import api from "@/lib/axios-setup"
 
-type Profile={student_id:string,name:string,admission_number:string,grade:string,classroom:string,year:string,start:string}
+type Profile={student_id:string,placement?:string,name:string,admission_number:string,grade:string,classroom:string,year:string,start:string}
 type Statement={
   invoices:{checkout?:Offer|null,pdf_id?:string|null,number:string,year:string,description:string,due:string,billed:string,paid:string,balance:string,status:string}[]
   payments:{number:string,date:string,amount:string}[]
@@ -74,7 +77,7 @@ function StatementView({child}:{child:Active}){
 }
 
 export type AcademicRecords=Pick<Active,"student_id"|"attendance"|"attendance_days"|"results"|"reports"|"schedule">
-export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:string,learner?:string}){
+export function AcademicView({child,tab,learner,guardian=false}:{child:AcademicRecords,tab:string,learner?:string,guardian?:boolean}){
   if(tab==="attendance")return <>
     <FamilyLeave student={child.student_id}/>
     <div className="my-4 flex flex-wrap gap-3">{Object.entries(child.attendance).map(([key,n])=><span className="rounded-lg bg-secondary px-3 py-2 capitalize" key={key}>{key} · {n}</span>)}</div>
@@ -96,9 +99,9 @@ export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:stri
           <span>{s.subject}</span><b>{s.percentage==null?"Incomplete":s.percentage+"%"} {s.grade}</b>
         </div>)}
         {t.available===false?<p className={muted}>Report awaiting publication</p>:<SchoolDownload
-        url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id}
+        url={"/academic/report-cards/"+child.student_id+"/pdf?term_id="+t.id} publication={t.publication}
         label={(t.publication?"Download ":"")+t.name+" · "+t.start.slice(0,4)+" report"} filename={"report-"+t.id}/>}
-        {t.publication&&<ParentReport period={[learner,t.name,t.start.slice(0,4)].filter(Boolean).join(" · ")} key={child.student_id+t.publication} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
+        {guardian&&t.publication&&<ParentReport period={[learner,t.name,t.start.slice(0,4)].filter(Boolean).join(" · ")} key={child.student_id+t.id+t.publication+String(!!t.confirmed)} student={child.student_id} term={t.id} stamp={t.publication} confirmed={!!t.confirmed}/>}
       </section>)}
     </> },
     { label: "Assessment results", icon: "review", content: <>
@@ -121,8 +124,8 @@ export function AcademicView({child,tab,learner}:{child:AcademicRecords,tab:stri
 }
 
 function Records({child,tab}:{child:Active,tab:string}){
-  if(tab==="fees")return <StatementView child={child}/>
-  if(tab!=="classwork")return <AcademicView child={child} tab={tab} learner={child.name}/>
+  if(tab==="fees")return <StatementView key={child.student_id} child={child}/>
+  if(tab!=="classwork")return <AcademicView child={child} tab={tab} learner={child.name} guardian/>
   return <TaskViews key={child.student_id} label="Classwork tasks" tasks={[
     { label: "Lessons", icon: "list", content: <>
       {!child.lessons.length&&<p>No lessons yet.</p>}
@@ -140,6 +143,12 @@ function Records({child,tab}:{child:Active,tab:string}){
 }
 
 export function ParentPortal({id}:{id:string,school:string}){
+  const actor=useAppSelector(state=>state.auth.user?.id)
+  return actor?<FamilyView key={id+actor} id={id} actor={actor}/>:null
+}
+
+function FamilyView({id,actor}:{id:string,actor:string}){
+  const {familyAccess}=useSchoolWorkspace()
   const [tab,title]=useSection()
   const [family,setFamily]=useState<Family>()
   const [choice,select]=useState("")
@@ -152,17 +161,48 @@ export function ParentPortal({id}:{id:string,school:string}){
   },[])
   useEffect(()=>{
     const controller=new AbortController()
-    api.get<Family>("/api/portal/me",{headers:{"X-School-ID":id},signal:controller.signal}).then(({data})=>{
-      if(data.portal!=="parent")throw new Error()
+    // A response started before the tab was hidden can contain a learner
+    // who has since been unlinked. Discard in-flight reads on suspension.
+    let pending=true
+    const suspend=()=>{if(pending)controller.abort()}
+    const resume=()=>{
+      if(controller.signal.aborted&&!document.hidden){
+        cleanup()
+        refresh(n=>n+1)
+      }
+    }
+    const visibility=()=>document.hidden?suspend():resume()
+    function cleanup(){
+      window.removeEventListener("pagehide",suspend)
+      window.removeEventListener("pageshow",resume)
+      document.removeEventListener("visibilitychange",visibility)
+    }
+    window.addEventListener("pagehide",suspend)
+    window.addEventListener("pageshow",resume)
+    document.addEventListener("visibilitychange",visibility)
+    if(document.hidden)suspend()
+    const headers={"X-School-ID":id,"X-Tutor-Expected-Actor":actor}
+    api.get<Family>("/api/portal/me",{headers,skipAuthRefresh:true,signal:controller.signal}).then(res=>{
+      const data=res.data
+      if(data.portal!=="parent"||res.headers["x-tutor-user-id"]!==actor)throw new Error()
       if(!controller.signal.aborted){setFamily(data);setFailed(false)}
     }).catch(()=>{if(!controller.signal.aborted){setFailed(true);setFamily(undefined)}})
-    return ()=>controller.abort()
-  },[id,revision])
+      .finally(()=>{pending=false;if(!controller.signal.aborted)cleanup()})
+    return ()=>{cleanup();controller.abort()}
+  },[id,actor,revision])
+  useLayoutEffect(()=>{
+    if(!family)return
+    const ids=(rows:Profile[])=>Array.from(new Set(rows.map(row=>row.student_id))).sort()
+    const placements=[...family.children,...family.scheduled].flatMap(row=>row.placement?[row.placement]:[]).sort()
+    const scope={school_id:id,active:ids(family.children),scheduled:ids(family.scheduled),placements}
+    familyAccess.current=scope
+    return ()=>{if(familyAccess.current===scope)familyAccess.current=null}
+  },[id,family,familyAccess])
   const children:Profile[]=family?[...family.children,...family.scheduled]:[]
   const profile=children.find(c=>c.student_id===choice)??children[0]
   const active=family?.children.find(c=>c.student_id===profile?.student_id)
   const unread=family?.notices?.filter(n=>!n.is_read).length??0
-  return <main className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
+  return <div className="mx-auto w-full min-w-0 max-w-6xl space-y-5 p-4 wrap-anywhere sm:p-7">
     <Cover title="Parent portal" refresh={()=>refresh(n=>n+1)}/>
     {failed?<p role="alert">Unable to load school records. Please refresh.</p>:!family?<p role="status">Loading family records…</p>:<>
       {tab!=="notices"&&profile&&<section className={panel}>
@@ -189,43 +229,129 @@ export function ParentPortal({id}:{id:string,school:string}){
         {family.notices?.length?<Notices id={id} manage={false} items={family.notices} refresh={()=>refresh(n=>n+1)}/>:<p className={panel}>No school announcements yet.</p>}
       </>:active&&<section className={panel}><h2 className="mb-3 text-xl font-bold">{title}</h2><Records child={active} tab={tab}/></section>}
     </>}
-  </main>
+  </div>
 }
 
 function ParentReport({student,term,stamp,confirmed,period}:{period:string;student:string;term:string;stamp:string;confirmed:boolean}){
-  const {workspace}=useSchoolWorkspace()
+  const {workspace,verifySchoolSession}=useSchoolWorkspace()
+  const actor=useAppSelector(state=>state.auth.user?.id)
   const [url,setUrl]=useState("")
   const [received,ack]=useState(confirmed)
+  const receipt=useRef<HTMLSpanElement>(null)
   const [busy,block]=useState(false)
   const [error,notify]=useState("")
+  const [checking,checkOnly]=useState(false)
+  const [attempt,resetDialog]=useState(0)
+  const [message,explain]=useState("")
+  const [outcome,finishCheck]=useState(0)
+  const messageId=useId()
+  const retry=useRef<HTMLButtonElement>(null)
+  const feedback=useRef<HTMLParagraphElement>(null)
+  useEffect(()=>{
+    if(!outcome||busy)return
+    if(received&&!confirmed&&receipt.current)return focusStatus(receipt.current,true)
+    const target=message?(checking?retry:feedback).current:null
+    if(!target)return
+    // Both dialogs can finish restoring focus after the first successful
+    // frame. Repair a stranded body focus only until the user takes over.
+    const deadline=performance.now()+450
+    let frame=0
+    function stop(){
+      cancelAnimationFrame(frame)
+      document.removeEventListener("keydown",stop,true)
+      document.removeEventListener("pointerdown",stop,true)
+    }
+    function focusResult(){
+      if(!target?.isConnected||document.hidden||document.querySelector("dialog[open]"))return stop()
+      if(document.activeElement===document.body)target.focus()
+      if(performance.now()<deadline)frame=requestAnimationFrame(focusResult)
+      else stop()
+    }
+    document.addEventListener("keydown",stop,true)
+    document.addEventListener("pointerdown",stop,true)
+    frame=requestAnimationFrame(focusResult)
+    return stop
+  },[checking,busy,message,outcome,received,confirmed])
   useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url])
-  async function act(open:boolean){
-    if(!workspace)return
-    const headers={"X-School-ID":workspace.school.id}
+  async function act(action:"open"|"confirm"|"check",source:HTMLButtonElement){
+    if(!workspace||!actor||busy||!(await verifySchoolSession(source))||!source.isConnected||document.hidden)return
+    const headers={"X-School-ID":workspace.school.id,"X-Tutor-Expected-Actor":actor}
+    const options={headers,skipAuthRefresh:true,timeout:10000}
     const path="/api/academic/report-cards/"+student
+    const version=path+"/"+term
     block(true);notify("")
     try{
-      if(open){
-        const {data}=await api.get<Blob>(path+"/pdf",{headers,responseType:"blob",params:{term_id:term,inline:true}})
-        if(data.type!=="application/pdf")throw Error()
+      if(action==="open"){
+        const {data,headers:reply}=await api.get<Blob>(path+"/pdf",{...options,
+          responseType:"blob",params:{term_id:term,inline:true,publication:stamp}})
+        if(data.type!=="application/pdf"||reply["x-tutor-user-id"]!==actor)throw Error()
+        if(!source.isConnected||document.hidden||!(await verifySchoolSession(source))||
+          !source.isConnected||document.hidden)return
         setUrl(URL.createObjectURL(data))
-      }else{
-        await api.post(path+"/"+term+"/confirm",{publication:stamp},{headers})
-        ack(true)
+        return
       }
-    }catch{notify("Refresh the report list and try again.")}
-    finally{block(false)}
+      let recorded=false
+      if(action==="confirm"&&!checking){
+        try{
+          const result=await api.post(version+"/confirm",{publication:stamp},options)
+          recorded=result.headers["x-tutor-user-id"]===actor&&result.data?.confirmed===true
+        }catch(e){
+          if(isAxiosError(e)&&[401,403,404,409].includes(e.response?.status??0))throw e
+        }
+      }
+      if(!recorded){
+        // A missing response can follow a committed change. Never replay the POST.
+        const {data,headers:reply}=await api.get(version+"/receipt",{...options,params:{publication:stamp}})
+        if(reply["x-tutor-user-id"]!==actor||data.school_id!==workspace.school.id||
+          data.student!==student||data.term!==term||data.publication!==stamp||typeof data.confirmed!=="boolean")throw Error()
+        recorded=data.confirmed
+      }
+      // Two guardians can have identical roles and links. A valid response
+      // for the previous account cannot establish the current user's status.
+      if(!source.isConnected||document.hidden||!(await verifySchoolSession(source))||
+        !source.isConnected||document.hidden)throw Error()
+      checkOnly(false)
+      if(recorded){explain("");ack(true)}
+      else{
+        resetDialog(n=>n+1)
+        explain("No receipt is recorded for this report. You can confirm it now.")
+      }
+    }catch(e){
+      const status=isAxiosError(e)?e.response?.status:undefined
+      if(status===401||status===403){window.location.reload();return}
+      if(action==="open")notify("Report unavailable. Refresh the report list.")
+      else if(status===404||status===409){
+        checkOnly(true)
+        explain("Report changed or unavailable. Refresh the report list before confirming.")
+      }else{
+        checkOnly(true)
+        explain("Receipt status unavailable. Check again without resending your confirmation.")
+      }
+    }finally{
+      block(false)
+      // Consecutive failures can carry identical text, even when React
+      // batches the intermediate loading state. Restore focus each time.
+      if(action!=="open")finishCheck(n=>n+1)
+    }
   }
   return <div className="space-y-3">
     <p className={muted}>The school records report opens, downloads and receipt confirmations. Any of these stops reminders for this copy.</p>
     <div className="flex flex-wrap items-center gap-2">
-      <Button disabled={busy} onClick={()=>url?setUrl(""):act(true)}>{url?"Close report":"Open report"}</Button>
-      {received?<span role="status">Receipt confirmed</span>:<FormDialog title="Confirm receipt" feedback={error}>
+      <Button disabled={busy} onClick={e=>url?setUrl(""):act("open",e.currentTarget)}>{url?"Close report":"Open report"}</Button>
+      {/* Keep the live region mounted while a confirmation or retry is in flight.
+          A newly inserted, already populated status can miss the change event. */}
+      <span ref={receipt} role="status" aria-live="polite" aria-relevant="additions text" aria-atomic="true"
+        aria-label={received?"Receipt confirmed":undefined} tabIndex={received?-1:undefined}
+        className={received?"rounded-sm focus-visible:ring-2":"sr-only"}>{received?"Receipt confirmed":""}</span>
+      {received?null:checking?<Button ref={retry} className="transition-colors" aria-disabled={busy} aria-describedby={messageId}
+          onClick={e=>act("check",e.currentTarget)}>Check receipt status</Button>:
+        <FormDialog key={attempt} title="Confirm receipt" busy={busy}>
         <p>Confirm that you received the {period} report card. This stops reminders for this copy.</p>
-        <Button disabled={busy} onClick={()=>act(false)}>Confirm receipt</Button>
+        <Button disabled={busy} onClick={e=>act("confirm",e.currentTarget)}>Confirm receipt</Button>
       </FormDialog>}
     </div>
     {error&&<p role="alert">{error}</p>}
+    {message&&<p role="status" ref={feedback} id={messageId} tabIndex={-1} className="rounded-sm focus-visible:ring-2">{message}</p>}
     {url&&<><a className="underline" href={url} target="_blank" rel="noreferrer">View PDF in browser</a>
       <iframe className="h-[60vh] w-full rounded border" src={url} title="Published term report"/></>}
   </div>

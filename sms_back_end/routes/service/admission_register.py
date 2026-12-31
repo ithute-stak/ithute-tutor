@@ -23,11 +23,17 @@ class Question(Fields):
     required: bool
     help: str = Field(default="", max_length=250)
     choices: list[str] = Field(default_factory=list, max_length=50)
+    eligibility: dict[str, Literal["review", "block"]] = Field(default_factory=dict, max_length=50)
 
     @model_validator(mode="after")
     def check_choices(self):
         if (self.kind == "choice") != bool(self.choices) or not distinct(self.choices, 100):
             raise ValueError("Supply distinct options for choice questions only.")
+        if self.eligibility:
+            if not self.required or self.kind != "choice" or not self.eligibility.keys() <= set(self.choices):
+                raise ValueError("Eligibility rules need a required choice question and existing options.")
+            if all(self.eligibility.get(option) == "block" for option in self.choices):
+                raise ValueError("Keep at least one option open for submission.")
         return self
 
 
@@ -73,17 +79,24 @@ class Register(Fields):
             raise HTTPException(422, "The learner does not meet the age requirements at the start of this academic year.")
         if len(form.answers) != len(self.questions):
             raise HTTPException(422, "Check the register questions.")
-        for question, value in zip(self.questions, form.answers):
+        flags = []
+        for index, (question, value) in enumerate(zip(self.questions, form.answers)):
             if not value and not question.required:
                 continue
             if not value or len(value) > 500 or (question.kind == "choice" and value not in question.choices):
                 raise HTTPException(422, "Check the answer for " + question.label)
+            action = question.eligibility.get(value)
+            if action == "block":
+                raise HTTPException(422, "This answer does not meet the admission requirement for " + question.label)
+            if action == "review":
+                flags.append(index)
             if question.kind == "date":
                 try:
                     if date.fromisoformat(value).isoformat() != value:
                         raise ValueError
                 except ValueError:
                     raise HTTPException(422, "Check the date for " + question.label) from None
+        return flags
 
 
 def registers(db, sid):

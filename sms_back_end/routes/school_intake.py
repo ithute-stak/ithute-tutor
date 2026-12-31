@@ -2,10 +2,10 @@
 import json
 import secrets
 from datetime import date, datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationError, model_validator
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -20,19 +20,21 @@ from database.multi_tenant_school_management.models import (
     Student, StudentEnrollment, User,
 )
 from database.multi_tenant_school_management.models.tutor_completion import AdmissionApplication as Application
-from routes.admissions import MANAGERS
+from routes.admissions import MANAGERS, private_applications
 from routes.service.admission_register import Register, registers
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 from routes.service.student_number import StudentAdmissionNumberService as Numbers
 from routes.service.intake_calendar import years, target_year, period
 from routes.workspace_access import record
 from utils.auth.local_school import digest
-from utils.school_context import SchoolContext, require_school_roles
+from utils.school_context import SchoolContext
 from utils.school_date import school_today
 
 router = APIRouter(prefix="/admissions", tags=["School intake"])
 limiter = Limiter(key_func=get_remote_address)
-manager = require_school_roles(*MANAGERS)
-admin = require_school_roles("school_admin", "principal", "vice_principal")
+manager = verified_roles(*MANAGERS)
+PLACEMENT_ROLES = ("school_admin", "principal", "vice_principal")
+admin = verified_roles(*PLACEMENT_ROLES)
 MAX_BYTES = 2 * 1024 * 1024
 DEFAULT = ["Proof of birth", "Guardian identification"]
 
@@ -75,6 +77,7 @@ class ApplicationForm(Fields):
 
 
 class Review(Fields):
+    expected_status: Literal["pending", "verified", "rejected"] | None = None
     status: Literal["verified","rejected"]
     reason: str = Field(default="",max_length=300)
 
@@ -112,6 +115,8 @@ def _options(db,school,public=False):
         item = register.model_dump()
         if public:
             item.pop("capacity")
+            for question in item["questions"]:
+                question.pop("eligibility", None)
         else:
             item.update(received=received)
         entries.append(dict(**item, active=active, year=available.get(register.academic_year_id)))
@@ -127,12 +132,21 @@ def _options(db,school,public=False):
                 grades=[dict(id=k,name=v) for k,v in grades.items()], registers=entries, **config)
 
 
+def staff_writer(authorize):
+    def writer(response: Response, context: SchoolContext = Depends(authorize)) -> SchoolContext:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
+        return context
+    return writer
+
+
 @router.put("/registers")
-def save_register(payload:Register, db:Session=Depends(get_db), context:SchoolContext=Depends(admin)):
+def save_register(payload:Register, db:Session=Depends(get_db), context:SchoolContext=Depends(staff_writer(admin))):
     sid = context.school_id
     if payload.school_id != sid:
         raise HTTPException(409, "School changed. Reload admissions.")
     school = _lock(db, sid)
+    check_membership_after_lock(db, context)
     existing = registers(db, sid)
     current = next((r for r, _ in existing if r.id == payload.id), None)
     if (payload.id and not current) or payload.revision != (current.revision if current else 0):
@@ -164,16 +178,17 @@ def _lock(db,sid):
 
 
 @router.get("/intake")
-def intake(db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def intake(db:Session=Depends(get_db),context:SchoolContext=Depends(private_applications)):
     return _options(db,db.get(School,context.school_id))
 
 
 @router.put("/intake")
-def configure(payload:Settings,db:Session=Depends(get_db),context:SchoolContext=Depends(admin)):
+def configure(payload:Settings,db:Session=Depends(get_db),context:SchoolContext=Depends(staff_writer(admin))):
     sid=context.school_id
     if payload.school_id!=sid:
         raise HTTPException(409,"School changed. Reload admissions.")
     school=_lock(db,sid)
+    check_membership_after_lock(db, context)
     if _settings(db,sid)["revision"]!=payload.revision:
         raise HTTPException(409,"Settings changed. Reload admissions.")
     if payload.enabled and (not school.is_registered or not school.is_active or not _rooms(db,sid).first()):
@@ -185,8 +200,9 @@ def configure(payload:Settings,db:Session=Depends(get_db),context:SchoolContext=
         ON CONFLICT(school_id) DO UPDATE SET enabled=excluded.enabled,checklist=excluded.checklist,
         academic_year_id=excluded.academic_year_id,revision=school_intakes.revision+1"""),dict(year=payload.academic_year_id,s=sid,enabled=payload.enabled,labels=json.dumps(payload.checklist)))
     record(db,sid,context.user_id,"admissions.settings",payload.model_dump(mode="json"))
+    result = _options(db,school)
     db.commit()
-    return _options(db,school)
+    return result
 
 
 def _public(db,sid,lock=False):
@@ -238,9 +254,9 @@ def _submit(db,sid,form,files,actor=None):
     if form.academic_year_id != year.id:
         raise HTTPException(409,"The intake year has changed. Reload the application.")
     if register:
-        register.validate_answers(form, year.start_date)
+        flags = register.validate_answers(form, year.start_date)
         snapshot = dict(register_id=str(register.id), register_name=register.name, revision=register.revision,
-                        definition=register.model_dump(mode="json"), answers=form.answers)
+                        definition=register.model_dump(mode="json"), answers=form.answers, review_questions=flags)
     duplicate=db.query(Application).filter(
         Application.school_id==sid, Application.status.notin_(["rejected","withdrawn"]),
         func.lower(Application.applicant_first_name)==form.applicant_first_name.lower(),
@@ -291,11 +307,12 @@ def apply_online(request:Request,school_id:UUID,details:str=Form(...),
 
 @router.post("/assisted/{school_id}",status_code=201)
 def assisted(school_id:UUID,details:str=Form(...),documents:list[UploadFile]=File(...),
-             db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+             db:Session=Depends(get_db),context:SchoolContext=Depends(staff_writer(manager))):
     if school_id!=context.school_id:
         raise HTTPException(409,"School changed.")
     form,files=_parse(details,documents)
     _lock(db,school_id)
+    check_membership_after_lock(db, context)
     return _submit(db,school_id,form,files,context.user_id)
 
 
@@ -311,37 +328,67 @@ def _files(db,app):
         WHERE school_id=:s AND application_id=:a ORDER BY label"""),dict(s=app.school_id,a=app.id)).mappings().all()
 
 
-def verified(db,app):
-    files=_files(db,app)
-    if not files or {f["label"] for f in files if f["status"]=="verified"}!=set(app.intake["checklist"]):
+def verified(db, app, reviewed_document_ids=None):
+    files = _files(db, app)
+    # The decision holds the same application row lock as review and replacement.
+    # A replaced file may already have been verified again in another tab.
+    if reviewed_document_ids is not None and sorted(reviewed_document_ids) != sorted(f["id"] for f in files):
+        raise HTTPException(409, "Supporting documents changed. Reload and review them before approval.")
+    if (not files or any(f["status"] != "verified" for f in files)
+            or sorted(f["label"] for f in files) != sorted(app.intake["checklist"])):
         raise HTTPException(409,"Verify every document before approval.")
 
 
+ExpectedReviewer = Annotated[UUID | None, Header(alias="X-Tutor-Expected-Reviewer")]
+
+
+def check_reviewer(context, expected):
+    if expected is not None and expected != context.user_id:
+        raise HTTPException(403, "Reviewer account changed. Reload admissions.")
+
+
 @router.get("/file/{aid}")
-def evidence(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def evidence(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(private_applications),
+             expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     return _files(db,_app(db,context.school_id,aid))
 
 
 @router.get("/file/{aid}/{fid}")
-def download(aid:UUID,fid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def download(aid:UUID,fid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(private_applications),
+             expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     row=db.execute(text("""SELECT kind,content FROM application_evidence
         WHERE school_id=:s AND application_id=:a AND id=:f"""),dict(s=context.school_id,a=aid,f=fid)).first()
     if not row:
         raise HTTPException(404,"File unavailable.")
     return Response(bytes(row.content),media_type="application/octet-stream",headers={
         "Content-Disposition":f'attachment; filename="document-{fid}.{row.kind}"',
-        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
+        "X-Tutor-User-Id":str(context.user_id)})
 
 
 @router.put("/file/{aid}/{fid}")
-def review(aid:UUID,fid:UUID,payload:Review,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def review(aid:UUID,fid:UUID,payload:Review,db:Session=Depends(get_db),context:SchoolContext=Depends(manager),
+           expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
+    lock_school_read(db, context)
     app=_app(db,context.school_id,aid)
     if app.status not in ("submitted","under_review","waitlisted") or (
         payload.status=="rejected" and not payload.reason):
         raise HTTPException(409,"Reopen the review or supply a reason for rejection.")
+    # Check the exact document under lock, including a change by another reviewer.
+    if payload.expected_status is not None:
+        current = db.scalar(text("""SELECT status FROM application_evidence
+            WHERE id=:id AND school_id=:sid AND application_id=:aid FOR UPDATE"""),
+            dict(id=fid, sid=context.school_id, aid=aid))
+        if current is None:
+            raise HTTPException(404, "Document unavailable.")
+        if current != payload.expected_status:
+            raise HTTPException(409, "Document review changed. Reload documents before deciding.")
     result=db.execute(text("""UPDATE application_evidence SET status=:status,reason=:reason,reviewer=:actor,
         reviewed_at=now() WHERE id=:id AND school_id=:s AND application_id=:a"""),
-        dict(id=fid,s=context.school_id,a=aid,actor=context.user_id,**payload.model_dump()))
+        dict(id=fid,s=context.school_id,a=aid,actor=context.user_id,status=payload.status,reason=payload.reason))
     if not result.rowcount:
         raise HTTPException(404,"Document unavailable.")
     if app.status=="submitted":
@@ -353,19 +400,26 @@ def review(aid:UUID,fid:UUID,payload:Review,db:Session=Depends(get_db),context:S
 
 @router.post("/file/{aid}/{fid}")
 def replace(aid:UUID,fid:UUID,document:UploadFile=File(...),db:Session=Depends(get_db),
-            context:SchoolContext=Depends(manager)):
+            context:SchoolContext=Depends(manager), expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     kind,data=_read(document)
+    lock_school_read(db, context)
     app=_app(db,context.school_id,aid)
     if app.status not in ("submitted","under_review","waitlisted"):
         raise HTTPException(409,"Reopen the review first.")
-    result=db.execute(text("""UPDATE application_evidence SET status='pending',kind=:kind,content=:data,
-        reviewer=NULL,reviewed_at=NULL,reason=NULL WHERE id=:id AND school_id=:s AND application_id=:a"""),
-        dict(id=fid,s=context.school_id,a=aid,kind=kind,data=data))
+    # A reviewer holding the old URL must never approve different bytes.
+    replacement = uuid4()
+    result = db.execute(text("""UPDATE application_evidence
+        SET id=:replacement, status='pending', kind=:kind, content=:data,
+            reviewer=NULL, reviewed_at=NULL, reason=NULL
+        WHERE id=:id AND school_id=:s AND application_id=:a AND status='rejected'"""),
+        dict(id=fid, replacement=replacement, s=context.school_id, a=aid, kind=kind, data=data))
     if not result.rowcount:
-        raise HTTPException(404,"Document unavailable.")
-    record(db,context.school_id,context.user_id,"admissions.replaced",dict(id=str(fid)))
+        raise HTTPException(409, "Only the current rejected document can be replaced. Reload the application.")
+    record(db, context.school_id, context.user_id, "admissions.replaced",
+           dict(id=str(fid), replacement=str(replacement), application=str(aid)))
     db.commit()
-    return {"status":"pending"}
+    return {"status": "pending", "id": replacement}
 
 
 def _application_year(db,app):
@@ -388,22 +442,52 @@ def _available(db,app):
     return sorted(available,key=lambda r:(r["used"],r["name"],str(r["id"])))
 
 
-def approval(db,app):
-    verified(db,app)
+def approval(db, app, reviewed_document_ids=None):
+    verified(db, app, reviewed_document_ids)
     if not app.intake.get("academic_year_id"):
         year=_application_year(db,app)
         app.intake={**app.intake,"academic_year_id":str(year.id),"academic_year":year.name}
     return "accepted" if _available(db,app) else "waitlisted"
 
 
+# Keep the read and atomic renewal scoped to the same unclaimed school account.
+# Only its expiry crosses the wire. Never return an invitation or its digest on GET.
+_PENDING_GUARDIAN = """
+    users u JOIN (
+        SELECT school_id,parent_id,student_id FROM parent_students
+        UNION ALL
+        SELECT school_id,scheduled_guardian_id,student_id FROM student_enrollments WHERE status='scheduled'
+    ) l ON l.parent_id=u.id
+    JOIN school_memberships m ON m.user_id=u.id AND m.school_id=l.school_id
+    WHERE t.user_id=u.id AND u.channel='local_school' AND u.auth_user_id IS NULL
+    AND u.school_id=:s AND u.role='guardian' AND l.school_id=:s AND l.student_id=:student
+    AND m.is_active AND m.role='guardian' AND t.email=:email AND t.enabled
+    AND t.password_hash IS NULL AND t.invite_digest IS NOT NULL
+"""
+
+
+def _guardian_scope(app):
+    return dict(s=app.school_id, student=app.enrolled_student_id, email=app.guardian_email)
+
+
 @router.get("/placement/{aid}")
-def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(manager)):
+def placement(aid:UUID,db:Session=Depends(get_db),context:SchoolContext=Depends(private_applications),
+              expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     app=_app(db,context.school_id,aid)
     if app.enrolled_student_id:
         e=db.query(StudentEnrollment).filter_by(school_id=app.school_id,student_id=app.enrolled_student_id).order_by(
             StudentEnrollment.start_date.desc()).first()
         student=db.get(Student,app.enrolled_student_id)
-        return dict(start=e.start_date if e else None,scheduled=bool(e and e.status=="scheduled"),number=student.admission_number if student else None,room=e.classroom.name if e and e.classroom else None)
+        result = dict(start=e.start_date if e else None, scheduled=bool(e and e.status=="scheduled"),
+                      number=student.admission_number if student else None,
+                      room=e.classroom.name if e and e.classroom else None)
+        if app.intake and app.status=="enrolled" and (context.is_platform_admin or context.role in PLACEMENT_ROLES):
+            expiry = db.scalar(text("SELECT t.invite_expires FROM tutor_local_accounts t, " + _PENDING_GUARDIAN),
+                               _guardian_scope(app))
+            if expiry is not None:
+                result["invite_expires"] = expiry
+        return result
     year=_application_year(db,app)
     return {"rooms":_available(db,app),"year":year.name,"start":max(school_today(db,app.school_id),year.start_date)}
 
@@ -448,11 +532,13 @@ def _guardian(db,app,actor):
 
 @router.post("/placement/{aid}")
 def enrol(aid:UUID,payload:Placement,response:Response,db:Session=Depends(get_db),
-          context:SchoolContext=Depends(admin)):
+          context:SchoolContext=Depends(admin), expected: ExpectedReviewer = None):
+    check_reviewer(context, expected)
     sid=context.school_id
     if payload.school_id!=sid:
         raise HTTPException(409,"School changed.")
     _lock(db,sid)
+    check_membership_after_lock(db, context)
     app=_app(db,sid,aid)
     return _place(db, app, response, context.user_id, payload.class_id)
 
@@ -528,28 +614,25 @@ def _place(db, app, response, actor, class_id=None):
 
 
 @router.post("/placement/{aid}/renew")
-def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolContext=Depends(admin)):
+def renew(aid:UUID,response:Response,db:Session=Depends(get_db),context:SchoolContext=Depends(admin),
+          expected: ExpectedReviewer = None,
+          expires: Annotated[datetime | None, Header(alias="X-Tutor-Invite-Expires")] = None):
     """Rotate only an unclaimed invitation issued by the current school."""
+    check_reviewer(context, expected)
     sid=context.school_id
+    lock_school_read(db, context)
     app=_app(db,sid,aid)
     if not app.intake or app.status!="enrolled":
         raise HTTPException(409,"An enrolled learner is required.")
     token=secrets.token_urlsafe(32)
     account=db.execute(text("""UPDATE tutor_local_accounts t
         SET invite_digest=:token,invite_expires=now()+interval '24 hours'
-        FROM users u JOIN (
-            SELECT school_id,parent_id,student_id FROM parent_students
-            UNION ALL
-            SELECT school_id,scheduled_guardian_id,student_id FROM student_enrollments WHERE status='scheduled'
-        ) l ON l.parent_id=u.id
-        JOIN school_memberships m ON m.user_id=u.id AND m.school_id=l.school_id
-        WHERE t.user_id=u.id AND u.channel='local_school' AND u.auth_user_id IS NULL
-        AND u.school_id=:s AND u.role='guardian' AND l.school_id=:s AND l.student_id=:student
-        AND m.is_active AND m.role='guardian' AND t.email=:email AND t.enabled
-        AND t.password_hash IS NULL AND t.invite_digest IS NOT NULL
-        RETURNING t.user_id"""),dict(s=sid,student=app.enrolled_student_id,email=app.guardian_email,
-                                     token=digest(token))).first()
+        FROM """ + _PENDING_GUARDIAN + """
+        AND (CAST(:expires AS timestamptz) IS NULL OR t.invite_expires=:expires)
+        RETURNING t.user_id"""), dict(**_guardian_scope(app), expires=expires, token=digest(token))).first()
     if not account:
+        if expires is not None:
+            raise HTTPException(412, "The pending guardian invitation changed. Check the current placement.")
         raise HTTPException(409,"There is no pending guardian invitation for this school.")
     record(db,sid,context.user_id,"admissions.invite_renewed",dict(application=str(aid)),account.user_id)
     db.commit()

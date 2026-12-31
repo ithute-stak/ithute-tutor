@@ -4,10 +4,15 @@ from decimal import Decimal
 from sqlalchemy import Column, Numeric, ForeignKey, DateTime, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from datetime import datetime, timezone
 
 from database.base import Base
-from datetime import datetime
+
+
+def _utc_timestamp():
+    # Existing student_credits.created_at stores UTC without a timezone offset.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 
 class StudentCredit(Base):
     __tablename__ = "student_credits"
@@ -17,7 +22,7 @@ class StudentCredit(Base):
 
     amount = Column(Numeric(12,2))
 
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utc_timestamp)
 
     student = relationship("Student", back_populates="credits")
     source_payment = relationship("FeePayment", back_populates="credits")

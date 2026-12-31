@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "timezone": "Africa/Maseru",
+  "schools": [
+    "North Fixture",
+    "South Fixture"
+  ],
+  "disabled": [
+    "Community",
+    "delivery",
+    "payments",
+    "automatic reminders",
+    "automatic billing",
+    "external sign-in"
+  ],
+  "identities": {
+    "admin-a": [
+      "North Fixture",
+      "South Fixture"
+    ],
+    "admin-b": [
+      "North Fixture"
+    ],
+    "admin-c": [
+      "North Fixture"
+    ],
+    "learner": [
+      "North Fixture"
+    ],
+    "teacher": [
+      "North Fixture"
+    ],
+    "guardian-a": [
+      "North Fixture"
+    ],
+    "guardian-b": [
+      "North Fixture"
+    ],
+    "warden": [
+      "North Fixture"
+    ]
+  },
+  "room": {
+    "name": "Science lab",
+    "capacity": 12,
+    "day": "2027-01-18",
+    "class": [
+      "08:00",
+      "09:00"
+    ],
+    "assessment": [
+      "10:00",
+      "11:00"
+    ],
+    "conflict": [
+      "08:59",
+      "10:00"
+    ],
+    "adjacent": [
+      "09:00",
+      "10:00"
+    ],
+    "movedDay": "2027-01-19",
+    "thirdDay": "2027-01-20"
+  },
+  "register": {
+    "class": "Grade 1 A",
+    "other": "Grade 1 B",
+    "statuses": [
+      "absent",
+      "leave",
+      "unmarked"
+    ],
+    "totals": {
+      "absent": 1,
+      "unmarked": 1,
+      "enrolled": 3
+    },
+    "outside": "Fourth learner joins the next day. Keep outside the first day totals."
+  },
+  "applicant": {
+    "first": "Synthetic",
+    "last": "Learner",
+    "documents": [
+      "School record",
+      "Transfer letter"
+    ],
+    "question": "Prerequisite",
+    "flag": "Pending",
+    "firstReview": [
+      "verified",
+      "rejected"
+    ]
+  },
+  "boarding": {
+    "hostel": "West",
+    "room": "A, 1",
+    "beds": [
+      "A",
+      "B",
+      "C"
+    ],
+    "occupied": "A",
+    "held": "C",
+    "charge": "estimate only",
+    "learner": "Private learner 0"
+  },
+  "guardian": {
+    "first": "absent",
+    "second": "leave",
+    "third": "reserved place",
+    "shared": "absent",
+    "publication": "Two versions of a synthetic report card for the same term"
+  }
+}

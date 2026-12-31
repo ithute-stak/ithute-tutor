@@ -4,7 +4,9 @@ from decimal import Decimal
 from uuid import UUID
 from database.multi_tenant_school_management.models import Grade, Class, Student, FeePayment
 from utils.school_pdf import document
-from fastapi import APIRouter, Depends, HTTPException, Response
+from typing import Annotated
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from routes.service.school_actions import lock_school_read, placement_key, verified_roles
 from sqlalchemy.orm import Session
 
 from database.multi_tenant_school_management.models import ParentStudent, Person, SchoolClass, StudentEnrollment, Teacher
@@ -153,23 +155,34 @@ def _academic_snapshot(db, context, student):
     from utils.school_policy import rules_for
     from routes.report_review import enabled
     reviewed = enabled(db, sid)
-    published = set(db.scalars(text("""SELECT term_id FROM tutor_report_review
-        WHERE school_id=:sid AND student_id=:student AND published IS NOT NULL"""),
-        {"sid": sid, "student": student})) if reviewed else set()
-    activity = {}
-    if reviewed and context.role in ("parent","guardian"):
-        activity = {r.term_id:r for r in db.execute(text("""SELECT r.term_id,r.published_at,a.confirmed_at
+    released = {}
+    guardian = context.role in ("parent", "guardian")
+    if reviewed and guardian:
+        released = {r.term_id:r for r in db.execute(text("""SELECT r.term_id,r.published_at,a.confirmed_at
             FROM tutor_report_review r LEFT JOIN tutor_report_activity a
             ON a.school_id=r.school_id AND a.student_id=r.student_id AND a.term_id=r.term_id
             AND a.published_at=r.published_at AND a.guardian_id=:guardian
             WHERE r.school_id=:sid AND r.student_id=:student AND r.published IS NOT NULL"""),
             dict(sid=sid,student=student,guardian=context.user_id))}
+    elif reviewed and context.role in ("student", "prefect") and context.user_id == student:
+        released = {r.term_id:r for r in db.execute(text("""SELECT term_id,published_at
+            FROM tutor_report_review WHERE school_id=:sid AND student_id=:student AND published IS NOT NULL"""),
+            dict(sid=sid,student=student))}
+    # Include released copies even without marks. Guardian activity stays private.
+    missing = released.keys() - {report["id"] for report in data["reports"]}
+    if missing:
+        terms = db.query(AcademicTerm).filter(
+            AcademicTerm.school_id == sid, AcademicTerm.id.in_(missing)).all()
+        data["reports"].extend(dict(id=t.id, name=t.name, start=t.start_date) for t in terms)
+        data["reports"].sort(key=lambda item: item["start"], reverse=True)
     defaults = rules_for(db, sid)
     for report in data["reports"]:
-        if report["id"] in activity:
-            entry = activity[report["id"]]
-            report.update(publication=entry.published_at, confirmed=bool(entry.confirmed_at))
-        report["available"] = not reviewed or report["id"] in published
+        entry = released.get(report["id"])
+        report["available"] = not reviewed or entry is not None
+        if entry is not None:
+            report["publication"] = entry.published_at
+            if guardian:
+                report["confirmed"] = bool(entry.confirmed_at)
         book = defaults.gradebook
         if book.gpa or book.credits or book.attendance:
             from routes.academic_core import report_card
@@ -193,11 +206,13 @@ def _academic_snapshot(db, context, student):
 
 def _family_snapshot(db, context, student):
     data = _academic_snapshot(db, context, student)
+    data["placement"] = placement_key(data["enrollment"])
     data["statement"] = _statement(db, context.school_id, student)
     return data
 
 
 def _learner_portal(db, context):
+    lock_school_read(db, context)
     sid, uid = context.school_id, context.user_id
     # A current placement takes priority over a future reservation.
     places = db.query(StudentEnrollment).filter_by(school_id=sid, student_id=uid)
@@ -218,6 +233,7 @@ def _learner_portal(db, context):
 
 
 def _require_family(db, context, student_id):
+    lock_school_read(db, context)
     sid = context.school_id
     if context.role not in ("parent", "guardian") or not db.query(ParentStudent).filter_by(
             school_id=sid, student_id=student_id, parent_id=context.user_id).first():
@@ -231,7 +247,7 @@ def _require_family(db, context, student_id):
 
 @router.get("/family/{student_id}/invoices/{invoice_id}.pdf")
 def family_invoice(student_id: UUID, invoice_id: UUID, db: Session = Depends(get_db),
-                   context: SchoolContext = Depends(get_school_context)):
+                   context: SchoolContext = Depends(verified_roles("parent", "guardian"))):
     _require_family(db, context, student_id)
     sid = context.school_id
     invoice = db.query(FeeInvoice).filter_by(school_id=sid, student_id=student_id, id=invoice_id).first()
@@ -240,13 +256,15 @@ def family_invoice(student_id: UUID, invoice_id: UUID, db: Session = Depends(get
         raise HTTPException(404, "Invoice unavailable")
     person = db.get(Person, student_id)
     name = f"{person.first_name} {person.last_name}" if person else "Learner"
-    return family_invoices.render(db, db.get(School, sid), invoice, name,
-                                  db.get(Student, student_id).admission_number, access)
+    pdf = family_invoices.render(db, db.get(School, sid), invoice, name,
+                                 db.get(Student, student_id).admission_number, access)
+    pdf.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return pdf
 
 
 @router.get("/family/{student_id}/statement.pdf")
 def family_statement(student_id: UUID, db: Session = Depends(get_db),
-                     context: SchoolContext = Depends(get_school_context)):
+                     context: SchoolContext = Depends(verified_roles("parent", "guardian"))):
     sid = context.school_id
     enrollment = _require_family(db, context, student_id)
     school = db.get(School, sid)
@@ -261,14 +279,20 @@ def family_statement(student_id: UUID, db: Session = Depends(get_db),
     for payment in statement["payments"]:
         lines.append((f"Payment {payment['number']}   |   {payment['date']}", payment["amount"]))
     name = f"{person.first_name} {person.last_name}" if person else "Learner"
-    return document(school, "Fee statement", name, lines, "fee-statement")
+    pdf = document(school, "Fee statement", name, lines, "fee-statement")
+    pdf.headers["X-Tutor-User-Id"] = str(context.user_id)
+    return pdf
 
 
 @router.get("/me")
 def my_portal(db: Session = Depends(get_db), context: SchoolContext = Depends(get_school_context),
-              response: Response = None):
+              response: Response = None,
+              expected: Annotated[UUID | None, Header(alias="X-Tutor-Expected-Actor")] = None):
+    if expected is not None and expected != context.user_id:
+        raise HTTPException(403, "Account changed. Reload the workspace.")
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Tutor-User-Id"] = str(context.user_id)
     result = _portal(db, context)
     if result.get("status") == "scheduled":
         return result
@@ -322,25 +346,48 @@ def _teacher_portal(db, context, teacher):
                 pending_marking=[dict(id=i, class_id=c, subject_id=s) for i,c,s in pending])
 
 
+def _family_queries(db, context):
+    lock_school_read(db, context)
+    links = db.query(ParentStudent).join(StudentEnrollment,
+        StudentEnrollment.student_id == ParentStudent.student_id).filter(
+        ParentStudent.school_id == context.school_id, ParentStudent.parent_id == context.user_id,
+        StudentEnrollment.school_id == context.school_id, StudentEnrollment.is_current.is_(True),
+        StudentEnrollment.status == "active")
+    upcoming = db.query(StudentEnrollment, Person).join(
+        Person, Person.id == StudentEnrollment.student_id).filter(
+        StudentEnrollment.scheduled_guardian_id == context.user_id,
+        StudentEnrollment.school_id == context.school_id, StudentEnrollment.status == "scheduled")
+    return links, upcoming
+
+
+@router.get("/family/access")
+def family_access(response: Response, db: Session = Depends(get_db),
+                  context: SchoolContext = Depends(verified_roles("parent", "guardian"))):
+    """Recheck every cached learner, without loading grades, leave reasons or statements."""
+    if context.role not in {"parent", "guardian"}:
+        raise HTTPException(403, "A family workspace is required.")
+    links, upcoming = _family_queries(db, context)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Tutor-User-Id"] = str(context.user_id)
+    active = [row for _, row in links.with_entities(ParentStudent.student_id, StudentEnrollment)]
+    scheduled = [row for row, _ in upcoming]
+    return dict(school_id=context.school_id,
+                active=sorted({row.student_id for row in active}),
+                scheduled=sorted({row.student_id for row in scheduled}),
+                placements=sorted(placement_key(row) for row in active + scheduled))
+
+
 def _portal(db, context):
     if context.role in {"student", "prefect"}:
         return _learner_portal(db, context)
 
     if context.role in {"parent", "guardian"}:
-        links = db.query(ParentStudent).join(StudentEnrollment,
-            StudentEnrollment.student_id == ParentStudent.student_id).filter(
-            ParentStudent.school_id == context.school_id, ParentStudent.parent_id == context.user_id,
-            StudentEnrollment.school_id == context.school_id, StudentEnrollment.is_current.is_(True),
-            StudentEnrollment.status == "active").all()
-        upcoming = db.query(StudentEnrollment, Person).join(
-            Person, Person.id == StudentEnrollment.student_id).filter(
-            StudentEnrollment.scheduled_guardian_id == context.user_id,
-            StudentEnrollment.school_id == context.school_id, StudentEnrollment.status == "scheduled").all()
+        links, upcoming = _family_queries(db, context)
         return {
             "portal": "parent",
             "scheduled": [dict(name=f"{person.first_name} {person.last_name}", student_id=e.student_id,
-                               **_profile(db, context.school_id, e)) for e,person in upcoming],
-            "children": [_family_snapshot(db, context, link.student_id) for link in links],
+                               placement=placement_key(e), **_profile(db, context.school_id, e)) for e,person in upcoming.all()],
+            "children": [_family_snapshot(db, context, link.student_id) for link in links.all()],
         }
 
     if context.role in {"teacher", "class_teacher"}:

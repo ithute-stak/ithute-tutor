@@ -1,8 +1,9 @@
 "use client"
 
-import {createContext,useContext,useEffect,useState,type ReactNode} from "react"
+import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from "react"
 import {Bell,CheckCheck,ChevronLeft,ChevronRight,House,Menu,Monitor,Moon,RefreshCw,Sun} from "lucide-react"
 import {useTheme} from "next-themes"
+import {isAxiosError} from "axios"
 import {usePathname} from "next/navigation"
 import Link from "next/link"
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
@@ -139,24 +140,45 @@ function Active({children,school}:{children:ReactNode,school:string}){
 }
 
 export function Toolbar({school}:{school:string}){
-  const {view,refresh}=useDashboard()
+  const {view,refresh,error:loadError}=useDashboard()
+  const dismiss=useRef<HTMLButtonElement>(null)
   const {enabled,count,open}=useContext(Centre)
   const [error,fail]=useState("")
   const [busy,start]=useState(false)
+  // Track the follow-up read separately from the save acknowledgement.
+  const [checking,setChecking]=useState<{previous:typeof view,saved:boolean}>()
+  useEffect(()=>{
+    if(!checking||view===checking.previous)return
+    setChecking(undefined)
+    if(checking.saved&&!view&&loadError)fail("Appearance saved.")
+  },[checking,view,loadError])
+
   async function save(theme:string|null){
-    if(!view||busy)return
+    if(!view||busy||checking)return
     start(true)
     try{
       await api.put(path+"/theme",{school_id:school,revision:view.revision,theme},config(school))
-      fail("");refresh()
-    }catch(e){fail(failure(e))}finally{start(false)}
+      fail("")
+      setChecking({previous:view,saved:true})
+      refresh()
+    }catch(e){
+      const status=isAxiosError(e)?e.response?.status:undefined
+      // A missing acknowledgement does not establish whether the write committed.
+      // Read the current policy and preference without replaying the save.
+      const uncertain=isAxiosError(e)&&(!status||status===408||status>=500)
+      if(uncertain||status===403||status===409){
+        setChecking({previous:view,saved:false})
+        refresh()
+      }
+      fail(uncertain?"Could not confirm the save. Check your current appearance before trying again.":failure(e))
+    }finally{start(false)}
   }
   return <>
     {enabled&&<Button variant="ghost" size="icon" aria-label="Notifications" className="relative" onClick={open}>
       <Bell/>{count>0&&<span className="absolute -top-1 -right-1 rounded-full bg-rose-600 px-1.5 text-xs text-white">{count>99?"99+":count}</span>}
     </Button>}
     {view?.personal_theme&&<DropdownMenu>
-      <DropdownMenuTrigger asChild><Button variant="outline" size="icon" disabled={busy} aria-label="Appearance">
+      <DropdownMenuTrigger asChild><Button variant="outline" size="icon" disabled={busy||!!checking} aria-label="Appearance">
         <Sun className="dark:hidden"/><Moon className="hidden dark:block"/></Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onClick={()=>save(null)}>School default · {themes[view.theme]} {!view.override&&"✓"}</DropdownMenuItem>
@@ -164,7 +186,22 @@ export function Toolbar({school}:{school:string}){
           {key==="dark"?<Moon/>:key==="light"?<Sun/>:<Monitor/>}{label} {view.override===key&&"✓"}</DropdownMenuItem>)}
       </DropdownMenuContent>
     </DropdownMenu>}
-    {error&&<button role="alert" className="absolute right-4 top-full rounded-lg border bg-card p-3" onClick={()=>fail("")}>{error}</button>}
+    {error&&<div className="absolute right-4 top-full max-w-[calc(100vw-2rem)] rounded-lg border bg-card p-3 shadow-md">
+      <p role="alert">{error}{!view&&loadError?" "+loadError:""}</p>
+      {!view&&loadError&&<Button type="button" variant="outline" className="mt-2 mr-2" onClick={()=>{
+        // Keep focus on a stable control when the retry disappears.
+        dismiss.current?.focus()
+        refresh()
+      }}>Retry loading settings</Button>}
+      <Button ref={dismiss} type="button" variant="outline" className="mt-2" onClick={event=>{
+        const toolbar=event.currentTarget.closest("header")
+        fail("")
+        // The policy may have removed the appearance trigger.
+        const target=toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Appearance"]:enabled')
+          ?? toolbar?.querySelector<HTMLButtonElement>("button:enabled")
+        target?.focus()
+      }}>Dismiss</Button>
+    </div>}
   </>
 }
 

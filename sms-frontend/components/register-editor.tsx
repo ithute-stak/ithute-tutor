@@ -1,17 +1,16 @@
 "use client"
 
 import {useState} from "react"
-import api from "@/lib/axios-setup"
 import {Button} from "@/components/ui/button"
 import {Input} from "@/components/ui/input"
-import {control,panel,root,Questions,type Intake,type Register,type Question} from "./admission-form"
+import {control,panel,type StaffWrite,Questions,type Intake,type Register,type Question} from "./admission-form"
 import {failure} from "./school-services"
 
-type Props={school:string,options:Intake,save:(options:Intake)=>void}
+type Props={write:StaffWrite,school:string,options:Intake,save:(options:Intake)=>void}
 const lines=(value:string)=>value.split("\n").map(v=>v.trim()).filter(Boolean)
 const unique=(items:string[])=>new Set(items.map(x=>x.trim().toLowerCase())).size===items.length
 
-export function RegisterEditor({school,options,save}:Props){
+export function RegisterEditor({school,options,save,write}:Props){
   const [draft,set]=useState<Register>()
   const [error,fail]=useState("")
   const [preview,review]=useState(false)
@@ -49,13 +48,24 @@ export function RegisterEditor({school,options,save}:Props){
     const questions=d.questions.map(q=>({...q,choices:lines(q.choices.join("\n"))}))
     if(!unique(questions.map(q=>q.label))||questions.some(q=>!q.label.trim()||q.kind==="choice"&&(!q.choices.length||!unique(q.choices)||q.choices.length>50||q.choices.some(v=>v.length>100))))
       return fail("Use distinct questions and supply up to 50 different options for each choice.")
+    for (const question of questions) {
+      const rules = new Map(Object.entries(question.eligibility ?? {}))
+      if (!rules.size) continue
+      if (!question.required || question.kind !== "choice" ||
+          [...rules.keys()].some(option => !question.choices.includes(option)))
+        return fail("Review the eligibility rules for " + question.label + " or clear them before changing the options.")
+      if (question.choices.every(option => rules.get(option) === "block"))
+        return fail("Keep at least one option open for " + question.label + ".")
+    }
     patch({questions,checklist})
     review(true)
   }
-  async function submit(){
+  async function submit(source:HTMLButtonElement){
+    if(busy)return
     wait(true)
     try{
-      const {data}=await api.put<Intake>(root+"/registers",d,{headers:{"X-School-ID":school}})
+      const data=await write<Intake>(source,"registers",d)
+      if(!data)return
       save(data);set(undefined);review(false)
     }catch(e){fail(failure(e))}finally{wait(false)}
   }
@@ -70,6 +80,9 @@ export function RegisterEditor({school,options,save}:Props){
         <p>Documents · {d.checklist.join(", ")}</p>
         <h3 className="font-semibold">School questions after guardian details</h3>
         <fieldset disabled className="min-w-0"><Questions questions={d.questions}/></fieldset>
+        {d.questions.map(q => Object.entries(q.eligibility ?? {}).map(([option, action]) =>
+          <p key={JSON.stringify([q.label, option])}>{q.label} · {option} · {action === "block" ? "Block submission" : "Require review"}</p>
+        ))}
       </section>:<>
         <label className="block">Register name<Input required maxLength={100} value={d.name} onChange={e=>patch({name:e.target.value})}/></label>
         <label className="block">Instructions for families<textarea className={control} maxLength={600} value={d.description} onChange={e=>patch({description:e.target.value})}/></label>
@@ -91,6 +104,27 @@ export function RegisterEditor({school,options,save}:Props){
             <option value="text">Short text</option><option value="date">Date</option><option value="choice">Single choice</option>
           </select></label>
           {q.kind==="choice"&&<label>Options (one per line)<textarea required className={control} value={q.choices.join("\n")} onChange={e=>modify(i,{choices:e.target.value.split("\n")})}/></label>}
+          {q.kind === "choice" && q.required && <fieldset className="min-w-0 space-y-2 rounded-xl border p-3">
+            <legend className="font-medium">Eligibility by answer</legend>
+            <p>Review lets a family apply and requires staff confirmation before approval. Block prevents submission.</p>
+            {[...new Set(lines(q.choices.join("\n")))].map(option => {
+              const rules = new Map(Object.entries(q.eligibility ?? {}))
+              return <label key={option} className="block [overflow-wrap:anywhere]">{option}
+                <select className={control} value={rules.get(option) ?? ""} onChange={e => {
+                  const action = e.target.value
+                  if (action === "review" || action === "block") rules.set(option, action)
+                  else rules.delete(option)
+                  modify(i, {eligibility: Object.fromEntries(rules)})
+                }}>
+                  <option value="">Allow</option>
+                  <option value="review">Require review</option>
+                  <option value="block">Block submission</option>
+                </select>
+              </label>
+            })}
+          </fieldset>}
+          {!!Object.keys(q.eligibility ?? {}).length && <Button type="button" variant="outline"
+            onClick={() => modify(i, {eligibility: {}})}>Clear eligibility rules</Button>}
           <label>Help text<Input maxLength={250} value={q.help} onChange={e=>modify(i,{help:e.target.value})}/></label>
           <div className="flex flex-wrap items-center justify-between gap-2"><label><input type="checkbox" checked={q.required} onChange={e=>modify(i,{required:e.target.checked})}/> Required</label>
             <Button type="button" variant="outline" onClick={()=>patch({questions:d.questions.filter((_,j)=>j!==i)})}>Remove question</Button></div>
@@ -101,7 +135,7 @@ export function RegisterEditor({school,options,save}:Props){
       {error&&<p role="alert" className="text-destructive">{error}</p>}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={()=>preview?review(false):set(undefined)}>{preview?"Edit draft":"Discard draft"}</Button>
-        {preview?<Button key="save" type="button" onClick={submit}>{busy?"Saving…":"Save register"}</Button>:<Button key="review" type="submit">Preview register</Button>}
+        {preview?<Button key="save" type="button" onClick={e=>submit(e.currentTarget)}>{busy?"Saving…":"Save register"}</Button>:<Button key="review" type="submit">Preview register</Button>}
       </div>
     </fieldset>
   </form>

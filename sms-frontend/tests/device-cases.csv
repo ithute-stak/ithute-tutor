@@ -1,0 +1,34 @@
+Group,Case,Setup and action,Expected observation
+return,M01,Leave a private unsaved booking note and return unchanged,Verify before showing records. Mounted draft and focus survive. Describe a fresh process separately
+return,M02,Disconnect on return and retry twice then reconnect,Concealed on every failure. Try again focused and explained. Restore the authorized view once without a save
+return,M03,Expire the local test session while away,Sign-in required. No private frame or stale action
+return,M04,Log out in a second tab,Sign-in required. Nothing usable from the former session
+return,M05,Switch admin-a from North to South in a second tab,Only South shown. No North draft or prior selection
+return,M06,Replace admin-a with the learner in the same browser,No staff actions or records. Only learner access
+return,M07,Sign in as admin-b with the same role in North,Discard the draft and recheck the new identity and preferences
+return,M08,Have admin-c withdraw the active permission,No restricted record or stale save. Verify rejected action and unchanged audit
+return,M09,Remove only the secondary South membership,South disappears. North mounted draft and legitimate access remain
+return,M10,Remove the selected child during an open leave draft,Old dialog gone. No former child data or write. Remaining child available
+return,M11,Remove the other sibling while records are pending,No late data or draft. Only authorized child remains
+return,M12,Remove the reserved child while offline and retry,No private flash or stale draft. Confirm remaining links
+visible,M13,Withdraw active permission with the tab visible,Restricted view closes without refresh. Verify the saved state stays unchanged
+visible,M14,Remove South membership with North visible,Only North remains available after recheck
+access,A01,Book a room using invalid time then weekly conflict then adjacent slot,Named error and visible focus. One explicit success. Review lost reply and settings recovery per guide
+access,A02,Reschedule then change date in another tab before stale cancellation,Only verified current date and revision announced. No cancellation replay. Check both actors
+access,A03,Skip and restore a lesson around a booking then move the lesson,Focus reaches Check calendar then Retry then the current schedule. Check the newer version
+access,A04,Toggle absence filter and review monthly report then retry offline,Announce one absence then all three and empty state. Preserve filter and focus. Verify download variants
+access,A05,Interrupt teacher correction and first read then withdraw permission,Correct learner announced. One correction and matching event. No stale save or altered daily totals for lesson mark
+access,A06,Replace rejected document and verify then acknowledge eligibility,Approval blocked until ready. Hear the flagged answer and decision. One decision event
+access,A07,Interrupt placement and renewal then attempt stale renewal in peer tab,Reload application focused. One seat and no stale invitation disclosed. Hear the warning
+access,A08,Filter occupancy then conflict and check out after refresh then lose first read,Reload focused. Hear Checked out and verify focused stay and updated counts. No duplicate checkout
+access,A09,Drop report confirmation reply and fail status read then retry,Named read-only retry and spoken outcome. One receipt. Second guardian remains unconfirmed
+access,A10,Change learner or link during a pending report or statement,No old file or false receipt. Verify unavailable feedback and focus. No payment action
+access,A11,Interrupt leave submission and history read then switch siblings,Check my requests focused. One saved request and matching history. No sibling disclosure
+access,A12,Move a learner then interrupt capacity and teacher changes,Each read retry yields one saved event. Prior attendance stays with prior class
+access,A13,Resume Results or leave after class change or placement end,Only authorized placement or access explanation. No old draft or stale download
+access,A14,Check focus containment at both boundaries and return on dismissal,Visible focus and legible text with keyboard shown and enlarged text. No hidden controls exposed
+review,R01,Interrupt approval with same reviewer then retry,Session retry makes no decision. Verify note and acknowledgement before explicit approval writes once. Record lost draft separately and never recreate it for a pass
+review,R02,Interrupt approval then expire session,No old note or confirmation. Zero decision writes or events
+review,R03,Interrupt approval then switch to admin-b,Same-role switch discards review and makes no decision
+review,R04,Interrupt approval then switch school,No prior application visible or submitted
+review,R05,Interrupt approval then withdraw reviewer access,No prior draft or stale decision. Verify zero decision events

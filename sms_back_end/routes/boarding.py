@@ -18,18 +18,22 @@ from database.multi_tenant_school_management.models import (
 from database.multi_tenant_school_management.models.academic_core import AcademicTerm, AcademicYear
 from routes.finance_management.batches import log as fee_action
 from routes.finance_management.planning import Fields, Label, Money
+from routes.service.school_actions import check_membership_after_lock, lock_school_read, verified_roles
 from routes.workspace_access import lock_admins, record
 from utils.school_context import SchoolContext, require_school_roles
 from utils.school_date import school_today
 
 router = APIRouter(prefix="/operations/boarding", tags=["Accommodation"])
 admin = require_school_roles("school_admin")
-staff = require_school_roles("school_admin", "hostel_master", "hostel_matron", "bursar")
+staff = verified_roles("school_admin", "hostel_master", "hostel_matron", "bursar")
 operators = require_school_roles("school_admin", "hostel_master", "hostel_matron")
 
 
 class Change(Fields):
     school_id: UUID
+    # Compare the original tab with the authenticated caller. The supplied ID
+    # never grants privileges or becomes part of saved policy or room data.
+    expected_actor: UUID | None = Field(default=None, exclude=True)
 
 
 class Policy(Change):
@@ -64,6 +68,7 @@ class Room(Change):
 
 
 class Reservation(Change):
+    reservation_ref: UUID | None = None
     room: UUID
     bed: Label
     student: UUID
@@ -77,6 +82,7 @@ class Reservation(Change):
 
 class Action(Change):
     action: Literal["check_in", "check_out", "cancel"]
+    policy_revision: int | None = Field(default=None, ge=0, strict=True)
 
 
 def check(ok, detail, status=409):
@@ -93,7 +99,12 @@ def access(db, ctx, cmd=None):
     sid = ctx.school_id
     if cmd:
         check(cmd.school_id==sid, "School changed. Reload boarding.",403)
+        if cmd.expected_actor is not None:
+            check(cmd.expected_actor == ctx.user_id, "Account changed. Reload boarding.", 403)
         lock_admins(db,sid)
+        check_membership_after_lock(db,ctx)
+    else:
+        lock_school_read(db,ctx)
     rules = policy(db,sid)
     if not ctx.is_platform_admin and ctx.role!="school_admin":
         allowed = rules.allow_bursar if ctx.role=="bursar" else rules.allow_wardens
@@ -127,6 +138,18 @@ def learners(db,sid):
     return db.query(StudentEnrollment,Person,Student.admission_number).join(
         Person,Person.id==StudentEnrollment.student_id).join(Student,Student.id==StudentEnrollment.student_id).filter(
         StudentEnrollment.school_id==sid,StudentEnrollment.is_current,StudentEnrollment.status=="active")
+
+
+def enrolled_for_stay(db, sid, student, term, arrival, departure):
+    # Departure is exclusive. Recheck the remaining nights on arrival because
+    # an enrolment may have been shortened since the reservation was made.
+    enrollment = StudentEnrollment
+    last_night = departure - timedelta(days=1)
+    return learners(db, sid).filter(
+        enrollment.student_id == student, enrollment.academic_year_id == term.academic_year_id,
+        enrollment.start_date.is_(None) | (enrollment.start_date <= arrival),
+        enrollment.end_date.is_(None) | (enrollment.end_date >= last_night),
+    ).with_for_update(of=enrollment).first() is not None
 
 
 def estimate(snapshot, arrival, departure):
@@ -181,6 +204,17 @@ def save_room(cmd: Room, db: Session=Depends(get_db), ctx: SchoolContext=Depends
     return saved
 
 
+def reservation_receipt(db, ctx, reference):
+    # Only a committed event by the same actor in this school can confirm
+    # a lost response. Never infer success from a matching bed or name.
+    if reference is None:
+        return None
+    return db.scalar(text("""SELECT details->>'id' FROM tutor_access_log
+        WHERE school_id=:sid AND actor_id=:actor AND action='boarding.reserve'
+          AND details->>'reservation_ref'=:reference LIMIT 1"""),
+        dict(sid=ctx.school_id, actor=ctx.user_id, reference=str(reference)))
+
+
 @router.post("/stays")
 def reserve(cmd: Reservation, db: Session=Depends(get_db), ctx: SchoolContext=Depends(operators)):
     sid = ctx.school_id
@@ -188,6 +222,9 @@ def reserve(cmd: Reservation, db: Session=Depends(get_db), ctx: SchoolContext=De
     check(rules.enabled, "Boarding is disabled.",403)
     room = inventory(db,sid).get(cmd.room)
     check(room and allowed_room(ctx,room), "Room unavailable.",404)
+    # access() holds the school lock until the stay and audit commit.
+    check(reservation_receipt(db, ctx, cmd.reservation_ref) is None,
+          "Reservation already processed. Refresh the register.")
     check(room.active and cmd.bed in room.beds and cmd.bed not in room.holds,"Bed unavailable.")
     code = db.get(School,sid).currency
     check((rules.revision,room.revision,code)==(cmd.policy_revision,cmd.room_revision,cmd.currency),
@@ -195,10 +232,7 @@ def reserve(cmd: Reservation, db: Session=Depends(get_db), ctx: SchoolContext=De
     term = terms(db,sid).filter(AcademicTerm.id==cmd.term).with_for_update(of=AcademicTerm).first()
     check(term and max(term.start_date,school_today(db,sid))<=cmd.arrival<cmd.departure<=term.end_date+timedelta(days=1),
           "Use at least one night within an open term, starting today or later.",422)
-    learner = learners(db,sid).filter(StudentEnrollment.student_id==cmd.student).with_for_update(of=StudentEnrollment).first()
-    check(learner and learner[0].academic_year_id==term.academic_year_id and
-          (not learner[0].start_date or learner[0].start_date<=cmd.arrival) and
-          (not learner[0].end_date or learner[0].end_date>=cmd.departure-timedelta(days=1)),
+    check(enrolled_for_stay(db, sid, cmd.student, term, cmd.arrival, cmd.departure),
           "Select an enrolled learner for this academic year.",422)
     snapshot = dict(currency=code, rent=str(room.rent if room.rent is not None else rules.rent),
                     proration=rules.proration,nights=(term.end_date-term.start_date).days+1,
@@ -215,7 +249,10 @@ def reserve(cmd: Reservation, db: Session=Depends(get_db), ctx: SchoolContext=De
     except IntegrityError:
         db.rollback()
         raise HTTPException(409,"This bed or learner already has a reservation for these dates.") from None
-    record(db,sid,ctx.user_id,"boarding.reserve",dict(id=str(key)))
+    details = dict(id=str(key))
+    if cmd.reservation_ref is not None:
+        details["reservation_ref"] = str(cmd.reservation_ref)
+    record(db, sid, ctx.user_id, "boarding.reserve", details)
     db.commit()
     return dict(id=key,estimate=estimate(snapshot,cmd.arrival,cmd.departure),currency=code)
 
@@ -340,12 +377,17 @@ def change(key: UUID, cmd: Action, db: Session=Depends(get_db), ctx: SchoolConte
     args = dict(sid=sid,key=key,today=today)
     row = db.execute(text("""SELECT * FROM boarding_stays WHERE school_id=:sid AND id=:key FOR UPDATE"""),args).first()
     check(row and allowed_room(ctx,inventory(db,sid)[row.room]),"Stay unavailable.",404)
+    # Read the policy under the same school lock as configure(). A checkout
+    # confirmed in estimate mode must never silently start issuing invoices.
+    # Older clients without a revision can still perform non-billing actions.
+    if cmd.policy_revision is not None or (cmd.action == "check_out" and rules.billing == "checkout"):
+        check(cmd.policy_revision == rules.revision, "Boarding settings changed. Refresh and review the stay.")
     if cmd.action=="check_in":
         check(row.status=="reserved" and row.arrival<=today<row.departure,"Check in during the reservation.")
-        term = terms(db,sid).filter(AcademicTerm.id==row.term).first()
-        check(term and term.start_date<=today<=term.end_date and learners(db,sid).filter(
-            StudentEnrollment.student_id==row.student,StudentEnrollment.academic_year_id==term.academic_year_id
-        ).with_for_update(of=StudentEnrollment).first(),"Check the term and active enrolment before arrival.")
+        term = terms(db, sid).filter(AcademicTerm.id == row.term).with_for_update(of=AcademicTerm).first()
+        check(term and term.start_date <= today and row.departure - timedelta(days=1) <= term.end_date
+              and enrolled_for_stay(db, sid, row.student, term, today, row.departure),
+              "Check the term and active enrolment before arrival.")
         check(not db.scalar(text("""SELECT 1 FROM boarding_stays WHERE school_id=:sid AND status='in_house'
             AND (student=:student OR (room=:room AND bed=:bed)) LIMIT 1"""),
             dict(sid=sid,student=row.student,room=row.room,bed=row.bed)),
@@ -368,8 +410,44 @@ def change(key: UUID, cmd: Action, db: Session=Depends(get_db), ctx: SchoolConte
     return dict(id=key)
 
 
+def room_occupancy(rooms, occupied, reserved):
+    """Partition beds in the caller's active rooms for the current school day."""
+    rows = []
+    for room in rooms:
+        if not room.active:
+            continue
+        beds = {(room.id, label) for label in room.beds}
+        held = {(room.id, label) for label in room.holds}
+        in_house = beds & occupied
+        booked = beds & reserved
+        # A guest due out can still be in a bed reserved for tonight.
+        # Count the bed once and flag the handover separately.
+        rows.append(dict(
+            id=room.id, campus=room.campus, hostel=room.hostel, room=room.room,
+            beds=len(beds), held=len(held - in_house - booked), occupied=len(in_house),
+            reserved=len(booked - in_house), conflicts=len(in_house & booked),
+            available=len(beds - held - in_house - booked),
+        ))
+    return rows
+
+
+@router.get("/access")
+def boarding_access(response: Response, db: Session=Depends(get_db), ctx: SchoolContext=Depends(staff)):
+    """Revalidate a mounted register without reading learner or rent records."""
+    rules = access(db, ctx)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Tutor-User-Id"] = str(ctx.user_id)
+    assigned = None
+    if not ctx.is_platform_admin and ctx.role in ("hostel_master", "hostel_matron"):
+        assigned = sorted(str(r.id) for r in inventory(db, ctx.school_id).values() if allowed_room(ctx, r))
+    return dict(school_id=str(ctx.school_id), enabled=rules.enabled,
+                can_bill=can_post(ctx, rules), assigned_rooms=assigned)
+
+
 @router.get("")
-def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContext=Depends(staff)):
+def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContext=Depends(staff),
+              reservation_ref: UUID | None = None):
+    response.headers["X-Tutor-User-Id"] = str(ctx.user_id)
     response.headers["Cache-Control"] = "private, no-store"
     sid = ctx.school_id
     rules = access(db,ctx)
@@ -402,11 +480,16 @@ def dashboard(response: Response, db: Session=Depends(get_db), ctx: SchoolContex
                           hostel=r.terms["hostel"],room=r.terms["room"],bed=r.bed,arrival=r.arrival,
                           departure=r.departure,checked_in=r.checked_in,checked_out=r.checked_out,
                           estimate=amount,currency=r.terms["currency"],term=r.terms["term"]))
+    if reservation_ref is not None:
+        receipt = reservation_receipt(db, ctx, reservation_ref)
+        # A prior assignment cannot restore access to a withdrawn room.
+        data["confirmed_stay"] = next((s["id"] for s in stays if str(s["id"]) == receipt), None)
     return dict(**data,finance=finance,can_bill=can_post(ctx,rules),rooms=list(rooms.values()),wardens=wardens(db,sid) if manage else {},
         students=[dict(id=e.student_id,name=names[e.student_id],number=number,year=e.academic_year_id)
                   for e,_,number in active if e.academic_year_id] if operate and (rooms or manage) else [],
         terms=[dict(id=t.id,name=t.name,year=t.academic_year_id,start=t.start_date,end=t.end_date)
                for t in terms(db,sid).filter(AcademicTerm.end_date>=today).order_by(AcademicTerm.start_date)],
+        occupancy=room_occupancy(rooms.values(), occupied, reserved),
         stays=stays,summary=dict(occupied=len(occupied),reserved=len(reserved),
             conflicts=len(occupied & reserved),available=len(available-occupied-reserved),
             held=sum(len(r.holds) for r in rooms.values() if r.active),capacity=len(available)))

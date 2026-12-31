@@ -7,9 +7,14 @@ import {
   getCurrentSchoolWorkspace,
   getSchoolWorkspaces,
 } from "@/api/schools/workspace"
+import { SchoolSessionGuard, type SchoolSwitchGuard, type BoardingAccess, type TeacherRegister, type FamilyAccess } from "./session_guard"
 import type { SchoolMembership, SchoolWorkspace } from "@/types/school-workspace"
 
 type SchoolWorkspaceContextValue = {
+  familyAccess: React.RefObject<FamilyAccess | null>
+  teacherRegister: React.RefObject<TeacherRegister | null>
+  boardingAccess: React.RefObject<BoardingAccess | null>
+  verifySchoolSession: (returnTo?: HTMLElement) => Promise<boolean>
   workspace: SchoolWorkspace | null
   memberships: SchoolMembership[]
   loading: boolean
@@ -25,6 +30,10 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
   const [workspace, setWorkspace] = useState<SchoolWorkspace | null>(null)
   const [memberships, setMemberships] = useState<SchoolMembership[]>([])
   const [loading, setLoading] = useState(true)
+  const familyAccess = useRef<FamilyAccess | null>(null)
+  const teacherRegister = useRef<TeacherRegister | null>(null)
+  const boardingAccess = useRef<BoardingAccess | null>(null)
+  const switchGuard = useRef<SchoolSwitchGuard | null>(null)
   const autoActivationAttempted = useRef(false)
 
   const refreshWorkspace = useCallback(async () => {
@@ -79,7 +88,17 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
 
   const switchSchool = useCallback(async (schoolId: string) => {
     if (workspace?.school.id === schoolId) return
-    await activateSchoolWorkspace(schoolId)
+    const guard = switchGuard.current
+    if (guard && !guard.begin()) return
+    try {
+      await activateSchoolWorkspace(schoolId)
+    } catch (error) {
+      // The server may have committed the switch before the response failed.
+      // Reconcile identity and membership through the guard, never replay the POST.
+      if (!guard) throw error
+      if (guard === switchGuard.current) guard.failed()
+      return
+    }
     // A hard reload deliberately clears school-specific Redux/query/component
     // state so data from the previous school can never bleed into the next UI.
     window.location.reload()
@@ -88,6 +107,10 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
   const value = useMemo(
     () => ({
       workspace,
+      boardingAccess,
+      familyAccess,
+      teacherRegister,
+      verifySchoolSession: async (returnTo?: HTMLElement) => (await switchGuard.current?.verify(returnTo)) === true,
       memberships,
       loading,
       hasMultipleSchools: memberships.length > 1,
@@ -98,7 +121,11 @@ export function SchoolWorkspaceProvider({ children }: { children: React.ReactNod
     [workspace, memberships, loading, switchSchool, refreshWorkspace],
   )
 
-  return <SchoolWorkspaceContext.Provider value={value}>{children}</SchoolWorkspaceContext.Provider>
+  return <SchoolWorkspaceContext.Provider value={value}>
+    {workspace && <SchoolSessionGuard familyAccess={familyAccess} teacherRegister={teacherRegister} boardingAccess={boardingAccess} switchGuard={switchGuard} workspace={workspace} memberships={memberships}
+      onMemberships={setMemberships}/>}
+    {children}
+  </SchoolWorkspaceContext.Provider>
 }
 
 export function useSchoolWorkspace() {
