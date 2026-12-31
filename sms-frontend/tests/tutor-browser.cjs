@@ -119,6 +119,18 @@ function speechProbe() {
   }
 }
 
+// Orca tracks real desktop key events as well as accessibility tree changes.
+// Keep the key path on the focused loopback fixture in the private X display.
+async function approvalKey(page, key) {
+  assert.ok(["Tab","Enter"].includes(key))
+  if (!readerMode) return page.keyboard.press(key)
+  assert.ok(process.env.ORCA_TRACE && process.env.GITHUB_ACTIONS==="true")
+  assert.equal(new URL(page.url()).origin,origin)
+  assert.ok(await page.evaluate(()=>document.hasFocus()&&!document.hidden))
+  require("node:child_process").execFileSync("xdotool",
+    ["key","--clearmodifiers",key==="Enter"?"Return":"Tab"],{timeout:2000,stdio:"ignore"})
+}
+
 async function keyboardOpen(control) {
   await control.focus()
   assert.ok(await control.evaluate(node => document.activeElement === node))
@@ -873,18 +885,22 @@ async function review(browser, width) {
     assert.ok(await flag.isChecked())
     const approval = button("Approve")
     assert.ok(await approval.isEnabled())
-    // Follow the keyboard path from the registrar's final checkbox.
-    // A scripted focus() can leave the reader's browse cursor behind.
-    if (readerMode) await page.waitForTimeout(750)
+    // Restore desktop focus after the synthetic replacement upload.
+    if (readerMode) {
+      await page.bringToFront()
+      await require("./isolated-browser.cjs").focusChrome()
+      await page.waitForTimeout(750)
+    }
+    assert.ok(await flag.evaluate(el=>el===document.activeElement))
     const readySpeech = speechProbe()
-    await page.keyboard.press("Tab")
-    assert.ok(await approval.evaluate(node=>node===document.activeElement))
+    await approvalKey(page,"Tab")
+    await page.waitForFunction(el=>el===document.activeElement,await approval.elementHandle(),{timeout:3000})
     // Observe the reader on the replacement panel before activating it.
     // A focus announcement must never satisfy the decision result check.
     await readySpeech("approval control","approve")
     if (readerMode) await page.waitForTimeout(650)
     const decisionSpeech = speechProbe()
-    await page.keyboard.press("Enter")
+    await approvalKey(page,"Enter")
     const result = dialog.getByRole("status",{name:"Application accepted.",exact:true})
     await result.waitFor()
     assert.equal(await result.getAttribute("aria-live"),"polite")
