@@ -17,7 +17,7 @@ type Row = {
   excused: number
   days?: Partial<Record<string, Status>>
 }
-export type Sheet = {detail: boolean, dates: string[], rows: Row[]}
+export type Sheet = {export_revision?: number, detail: boolean, dates: string[], rows: Row[]}
 
 function StatusLabel({status}: {status: Status}) {
   return <span className={status === "absent" ? "font-semibold text-destructive" : "text-muted-foreground"}>
@@ -33,6 +33,7 @@ function DailyReport({report, day}: {report: Sheet, day: string}) {
   const unmarked = roster.filter(row => row.days?.[selected] === "unmarked").length
   const visible = onlyAbsent ? absent : roster
   const results = useId()
+  const count = useId()
   const summary = !visible.length
     ? (roster.length ? "No absences recorded for this date." : "No class records for this date.")
     : onlyAbsent
@@ -47,10 +48,10 @@ function DailyReport({report, day}: {report: Sheet, day: string}) {
     </label>
     <p role="status" className="text-sm">{absent.length} absent · {unmarked} unmarked · {roster.length} on register</p>
     <label className="flex items-center gap-2 text-sm">
-      <input type="checkbox" aria-controls={results} checked={onlyAbsent} onChange={e => filter(e.target.checked)}/>
+      <input type="checkbox" aria-controls={results} aria-describedby={count} checked={onlyAbsent} onChange={e => filter(e.target.checked)}/>
       Show absences only
     </label>
-    <p role="status" aria-atomic="true" className="text-sm">{summary}</p>
+    <p id={count} role="status" aria-live="polite" aria-atomic="true" className="text-sm">{summary}</p>
     <ul id={results} aria-label={onlyAbsent ? "Absent learners" : "Class register"} className="divide-y text-sm">
       {visible.map(row => {
         const status = row.days?.[selected]

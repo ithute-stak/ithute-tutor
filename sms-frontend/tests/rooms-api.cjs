@@ -129,8 +129,65 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
   assert.ok(totals.rows.every(row => !("days" in row)))
   assert.equal(await dialog.getByLabel("Show absences only").count(), 0)
   await close()
+  const csv = button("Download monthly CSV")
+  const exportPath = "learner-leave/sheet/export"
+  const exportUrl = origin+"/api/"+exportPath
+  const payload = {school_id:sid,room,month:date,revision:rules.revision}
+  const downloads = []
+  const trackDownload = file => downloads.push(file)
+  page.on("download",trackDownload)
+  async function downloadSheet(view){
+    const [reply,file] = await Promise.all([
+      page.waitForResponse(exportUrl),page.waitForEvent("download"),csv.press("Enter")
+    ])
+    assert.equal(reply.status(),200)
+    assert.equal(reply.headers()["cache-control"],"private, no-store")
+    assert.equal(reply.headers()["x-tutor-user-id"],actor)
+    assert.equal(reply.request().headers()["x-tutor-expected-actor"],actor)
+    assert.deepEqual(reply.request().postDataJSON(),{...payload,revision:view.export_revision})
+    assert.equal(file.suggestedFilename(),"attendance-2025-02.csv")
+    const contents = await require("node:stream/consumers").text(await file.createReadStream())
+    const lines = contents.replace(/^\uFEFF/,"").trimEnd().split("\r\n")
+    const quote = items => items.map(item=>'"'+item+'"').join(",")
+    assert.equal(lines.length,4)
+    assert.equal(lines[0],quote(["Learner","Present","Late","Absent","Excused",...view.dates]))
+    for(const [i,row] of view.rows.entries()){
+      const start = quote([row.name,row.present,row.late,row.absent,row.excused])
+      if(!view.detail)assert.equal(lines[i+1],start)
+      else {
+        assert.ok(lines[i+1].startsWith(start+","))
+        const marks=lines[i+1].split(",").slice(5)
+        assert.equal(marks.length,28)
+        const status = {leave_excused:"Approved leave (excused)",absent:"Absent",late:"Late"}
+        assert.equal(marks[2],quote([status[row.days[date]]]))
+        assert.equal(marks[3],'"Unmarked"')
+      }
+    }
+    assert.ok(!contents.includes("Private note")&&!contents.includes("Trip")&&!contents.includes(sid))
+    await dialog.getByRole("status").filter({hasText:"Monthly attendance download started."}).waitFor()
+  }
+  assert.equal(rules.attendance_export,false)
+  assert.equal(totals.export_revision,undefined)
+  await request(page,exportPath,403,sid,payload,"POST",actor)
+  const exportRules = await request(page,"learner-leave/rules",200,sid,{...rules,attendance_export:true},"PUT")
+  payload.revision = exportRules.revision
+  await request(page,exportPath,422,sid,payload,"POST")
+  await request(page,exportPath,403,sid,payload,"POST",room)
+  if(other){
+    await request(page,exportPath,403,sid,{...payload,school_id:other.sid},"POST",actor)
+    await request(page,exportPath,404,sid,{...payload,room:new URL(origin+"/"+other.path).searchParams.get("room")},"POST",actor)
+  }
+  const summary=await report()
+  assert.equal(summary.detail,false)
+  assert.equal(summary.export_revision,exportRules.revision)
+  await downloadSheet(summary)
+  await close()
+  // An older settings form omits the new policy. It cannot undo an opt-in.
+  const {attendance_export,...legacyRules}=exportRules
   const enabled = await request(page, "learner-leave/rules", 200, sid,
-    {...rules, attendance_detail: true, learners: true, categories: ["Trip"]}, "PUT")
+    {...legacyRules, attendance_detail: true, learners: true, categories: ["Trip"]}, "PUT")
+  assert.equal(enabled.attendance_export,true)
+  await request(page,exportPath,409,sid,payload,"POST",actor)
   const original = await report()
   assert.ok(original.detail)
   await dialog.getByText("2 absent · 0 unmarked · 3 on register").waitFor()
@@ -170,6 +227,7 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
     learnerLoginAt = performance.now()
     const me = await request(child, "auth/me", 200)
     await request(child, path, 403, sid)
+    await request(child,exportPath,403,sid,{...payload,revision:enabled.revision},"POST",me.id)
     await request(child, "operations/boarding", 403, sid)
     await request(child, "learner-leave/review", 403, sid)
     await require("./register-moves.cjs").family(child,origin,request,sid,me.id,actor,date,name)
@@ -250,6 +308,7 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
   }
   await decide("Approve", "approved")
   const approved = await report()
+  await downloadSheet(approved)
   const blake = approved.rows.find(row => row.name.startsWith("Blake "))
   assert.equal(blake.days[date], "leave_excused")
   assert.deepEqual([blake.absent, blake.excused], [0, 1])
@@ -272,9 +331,26 @@ async function attendance(browser, page, name, width, sid, other, expectOutage) 
   await close()
   await decide("Cancel", "cancelled")
   assert.deepEqual(await report(), original)
+  // Withdraw permission after the API has generated the file, before the
+  // browser can act on it. The original detailed page must be replaced too.
+  let generated
+  await page.route(exportUrl,async route=>{
+    const response=await route.fetch({timeout:6500,maxRetries:0,maxRedirects:0})
+    generated=response.status()
+    await request(page,"learner-leave/rules",200,sid,{...rules,revision:enabled.revision},"PUT")
+    await route.fulfill({response})
+  },{times:1})
+  await csv.click()
+  await csv.waitFor({state:"detached"})
+  await dialog.getByText("Recorded days · 2025-02").waitFor()
+  assert.equal(generated,200)
+  assert.equal(await dialog.getByLabel("Show absences only").count(),0)
   await close()
-  await request(page, "learner-leave/rules", 200, sid, {...rules, revision: enabled.revision}, "PUT")
   assert.deepEqual(await report(), totals)
+  assert.equal(await csv.count(),0)
+  assert.equal(downloads.length,2)
+  page.off("download",trackDownload)
+  console.log("PASS monthly CSV",name,"totals, daily marks, leave, learner denial, stale policy, late file withheld")
   await close()
   const legacy = await page.evaluate(async ({path, sid}) => {
     const res = await fetch("/api/" + path.replace("/sheet?", "/report?"), {headers: {"X-School-ID": sid}})

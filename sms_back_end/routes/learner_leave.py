@@ -1,10 +1,12 @@
 """School-local learner leave. A future approval never creates a future mark."""
+import csv
+from io import StringIO
 from calendar import monthrange
 from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -43,6 +45,7 @@ class ExceptionWindow(BaseModel):
 
 class Rules(Scoped):
     attendance_detail: bool = False
+    attendance_export: bool = Field(default=False, strict=True)
     lessons: bool = False
     exceptions: list[ExceptionWindow] = Field(default_factory=list)
     revision: int = Field(ge=0)
@@ -110,6 +113,9 @@ def configure(p: Rules, db: Session=Depends(get_db), context: SchoolContext=Depe
     previous = config(db,p.school_id)
     if previous.revision != p.revision:
         raise HTTPException(409,"Settings changed. Reload before saving.")
+    if "attendance_export" not in p.model_fields_set:
+        # Older settings forms do not know about the school export policy.
+        p = p.model_copy(update={"attendance_export":previous.attendance_export})
     existing = previous.exceptions
     if previous.locked_through != p.locked_through:
         record(db,p.school_id,context.user_id,"attendance.lock",
@@ -137,7 +143,7 @@ def configure(p: Rules, db: Session=Depends(get_db), context: SchoolContext=Depe
                dict(before=previous.attendance_detail, after=p.attendance_detail))
     new=p.model_copy(update={"revision":p.revision+1})
     db.execute(text("""INSERT INTO learner_leave_rules VALUES (:sid,CAST(:data AS jsonb))
-        ON CONFLICT(school_id) DO UPDATE SET data=excluded.data"""),dict(sid=p.school_id,data=new.model_dump_json()))
+        ON CONFLICT(school_id) DO UPDATE SET data=excluded.data"""),dict(sid=p.school_id,data=new.model_dump_json(exclude=set() if new.attendance_export else {"attendance_export"})))
     # Retain the original event and school key. Exclude free-text values
     # from this revision summary, including categories and exception reasons.
     changed = sorted(key for key in Rules.model_fields if getattr(previous,key) != getattr(p,key))
@@ -405,8 +411,15 @@ def sheet(room: UUID, month: date, db: Session = Depends(get_db),
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-ID"] = str(context.user_id)
-    sid = context.school_id
-    if not config(db, sid).attendance_detail:
+    policy = config(db, context.school_id)
+    report = _sheet(db, context.school_id, room, month, policy.attendance_detail)
+    if policy.attendance_export:
+        report["export_revision"] = policy.revision
+    return report
+
+
+def _sheet(db, sid, room, month, detail):
+    if not detail:
         return dict(detail=False, rows=_monthly_totals(db, sid, room, month), dates=[])
     if not db.query(SchoolClass).filter_by(school_id=sid, class_id=room).first():
         raise HTTPException(404, "Class unavailable.")
@@ -485,3 +498,51 @@ def sheet(room: UUID, month: date, db: Session = Depends(get_db),
 
     return dict(detail=True, dates=dates,
                 rows=sorted(rows.values(), key=lambda row: row["name"].casefold()))
+
+class SheetExport(Scoped):
+    room: UUID
+    month: date
+    revision: int = Field(ge=0)
+
+
+def _sheet_csv(report):
+    labels = {"present":"Present", "absent":"Absent", "late":"Late", "excused":"Excused",
+              "leave":"Approved leave", "leave_excused":"Approved leave (excused)",
+              "off":"Non-attendance day", "holiday":"Holiday", "unmarked":"Unmarked"}
+    dates = [day.isoformat() for day in report["dates"]] if report["detail"] else []
+    output = StringIO(newline="")
+    writer = csv.writer(output, quoting=csv.QUOTE_ALL)
+    writer.writerow(["Learner", "Present", "Late", "Absent", "Excused", *dates])
+    for row in report["rows"]:
+        # Keep a name on one line and prevent spreadsheet formula evaluation.
+        name = " ".join(row["name"].split()).lstrip("\ufeff").lstrip()
+        if name.startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")):
+            name = "'" + name
+        days = row.get("days", {})
+        writer.writerow([name, row["present"], row["late"], row["absent"], row["excused"],
+                         *(labels[days[d]] if d in days else "" for d in dates)])
+    return output.getvalue().encode("utf-8-sig")
+
+
+@router.post("/sheet/export", response_class=Response, responses={200:{"content":{"text/csv":{}}}})
+def export_sheet(p: SheetExport, expected: UUID = Header(alias="X-Tutor-Expected-Actor"),
+                 db: Session = Depends(get_db), context: SchoolContext = Depends(manage)):
+    if p.school_id != context.school_id or expected != context.user_id:
+        raise HTTPException(403, "Account or school changed. Reload the workspace.")
+    lock_school_read(db, context)
+    policy = config(db, context.school_id)
+    if not policy.attendance_export:
+        raise HTTPException(403, "Attendance downloads are disabled.")
+    if p.revision != policy.revision:
+        raise HTTPException(409, "Settings changed. Reload the report.")
+    report = _sheet(db, context.school_id, p.room, p.month, policy.attendance_detail)
+    content = _sheet_csv(report)
+    period = p.month.isoformat()[:7]
+    record(db, context.school_id, context.user_id, "attendance.export_generated",
+           dict(room=str(p.room), month=period, revision=policy.revision,
+                detail=policy.attendance_detail, rows=len(report["rows"])))
+    db.commit()
+    return Response(content, media_type="text/csv", headers={
+        "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff",
+        "X-Tutor-User-Id":str(context.user_id),
+        "Content-Disposition":f'attachment; filename="attendance-{period}.csv"'})

@@ -39,6 +39,21 @@ async def verify():
     spec = app.openapi()
     assert spec.get("components", {}).get("schemas"), "Missing API schemas"
     paths = spec["paths"]
+    export = paths["/learner-leave/sheet/export"]["post"]
+    assert "text/csv" in export["responses"]["200"]["content"]
+    assert any(p["in"] == "header" and p["name"].lower() == "x-tutor-expected-actor" and p["required"]
+               for p in export["parameters"])
+    from routes.learner_leave import _sheet_csv
+    import csv
+    from io import StringIO
+    fixture = dict(detail=False, dates=[], rows=[
+        dict(name=name, present=1, late=0, absent=0, excused=0, days={"private":"absent"}, id="private")
+        for name in ['\t =1+1','+1','-2',' @record','＝sample','Mpho, "A"\nTest']])
+    rows = list(csv.reader(StringIO(_sheet_csv(fixture).decode("utf-8-sig"))))
+    assert len(rows) == 7 and all(len(row)==5 for row in rows)
+    assert [row[0] for row in rows[1:]] == ["'=1+1","'+1","'-2","'@record","'＝sample",'Mpho, "A" Test']
+    print("PASS monthly CSV required actor, identifiers excluded, formula prefixes and quoted names")
+
     required = {
         "/rooms": {"get"},
         "/rooms/booking": {"put"},

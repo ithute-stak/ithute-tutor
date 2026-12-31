@@ -14,7 +14,7 @@ import {field,muted,panel,Load} from "./portal-controls"
 
 const base="/api/learner-leave"
 type WindowRule={room:string,day:string,scope:"daily"|"lesson",through:string,teachers:boolean,reason:string}
-type Rules={attendance_detail:boolean,lessons:boolean,exceptions:WindowRule[],revision:number,school_id:string,guardians:boolean,learners:boolean,categories:string[],maximum:number|null,backdate:number|null,reason_required:boolean,locked_through:string|null}
+type Rules={attendance_export?:boolean,attendance_detail:boolean,lessons:boolean,exceptions:WindowRule[],revision:number,school_id:string,guardians:boolean,learners:boolean,categories:string[],maximum:number|null,backdate:number|null,reason_required:boolean,locked_through:string|null}
 type Entry={id:string,name?:string,category:string,reason:string,starts:string,ends:string,status:string,days:string[]}
 type Mine=Pick<Rules,"categories"|"maximum"|"reason_required"|"revision">&{enabled:boolean,requests:Entry[]}
 
@@ -127,12 +127,13 @@ function SettingsBody({school,actor,onSaved}:SettingsProps&{actor:string}){
       <form className="space-y-4" onSubmit={e=>{
         e.preventDefault()
         const f=new FormData(e.currentTarget)
-        void save("rules",{revision:data.revision,attendance_detail:f.has("attendance_detail"),lessons:f.has("lessons"),exceptions,guardians:f.has("guardians"),learners:f.has("learners"),reason_required:f.has("reason_required"),
+        void save("rules",{revision:data.revision,attendance_detail:f.has("attendance_detail"),attendance_export:f.has("attendance_export"),lessons:f.has("lessons"),exceptions,guardians:f.has("guardians"),learners:f.has("learners"),reason_required:f.has("reason_required"),
           categories:String(f.get("categories")).split("\n").map(x=>x.trim()).filter(Boolean),
           maximum:f.get("maximum")||null,backdate:f.get("backdate")||null,locked_through:f.get("locked_through")||null},
           e.currentTarget.querySelector("button")??undefined)
       }}>
         <label className="block"><input name="attendance_detail" type="checkbox" defaultChecked={data.attendance_detail}/> Show daily absences and attendance details in the monthly report for school managers</label>
+        <label className="block"><input name="attendance_export" type="checkbox" defaultChecked={data.attendance_export===true}/> Allow school managers to download monthly attendance as CSV. Daily marks are included only when daily details are enabled.</label>
         <label className="block"><input name="lessons" type="checkbox" defaultChecked={data.lessons}/> Enable lesson attendance</label>
         {(["guardians","learners","reason_required"] as const).map((key,i)=><label key={key} className="block">
           <input type="checkbox" name={key} defaultChecked={data[key]}/> {["Allow guardian requests","Allow learner requests","Require a reason"][i]}</label>)}
@@ -279,6 +280,66 @@ function ReportBody({school,room,day}:{school:string,room:string,day:string}){
   if(!data)return <p role="status">Loading report…</p>
   return <div role="region" ref={result} tabIndex={-1} aria-label={"Attendance report for "+day.slice(0,7)}
     className="rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
+    {data.export_revision!==undefined&&data.rows.length>0&&<SheetDownload
+      school={school} room={room} day={day} revision={data.export_revision} detail={data.detail}
+      refresh={()=>{retried.current=true;reload()}}/>}
     <AttendanceSheet report={data} day={day}/>
+  </div>
+}
+
+function SheetDownload({school,room,day,revision,detail,refresh}:{
+  school:string,room:string,day:string,revision:number,detail:boolean,refresh:()=>void
+}){
+  const actor=useAppSelector(state=>state.auth.user?.id)
+  const {verifySchoolSession}=useSchoolWorkspace()
+  const pending=useRef(false)
+  const [busy,setBusy]=useState(false)
+  const [message,announce]=useState("")
+  const description=useId()
+  async function download(source:HTMLButtonElement){
+    const visible=()=>source.isConnected&&!document.hidden&&!source.closest('[inert],[aria-hidden="true"],[hidden]')
+    if(!actor||pending.current||!visible())return
+    pending.current=true
+    setBusy(true)
+    announce("Checking attendance access…")
+    try{
+      if(!await verifySchoolSession(source)||!visible()){announce("Download paused. Try again after checking access.");return}
+      const config={headers:{"X-School-ID":school,"X-Tutor-Expected-Actor":actor},skipAuthRefresh:true,timeout:15000}
+      const file=await api.post<Blob>(base+"/sheet/export",{school_id:school,room,month:day,revision},
+        {...config,responseType:"blob"})
+      if(!visible())return
+      if(file.headers["x-tutor-user-id"]!==actor||file.data.type.split(";")[0]!=="text/csv"){
+        refresh()
+        return
+      }
+      // A policy or membership can change while the file is travelling.
+      const current=await api.get<Sheet>(base+"/sheet?room="+room+"&month="+day,config)
+      if(!visible())return
+      if(current.headers["x-tutor-user-id"]!==actor||current.data.export_revision!==revision||
+        current.data.detail!==detail||!await verifySchoolSession(source)){
+        refresh()
+        return
+      }
+      if(!visible())return
+      const link=document.createElement("a")
+      link.download="attendance-"+day.slice(0,7)+".csv"
+      link.href=URL.createObjectURL(file.data)
+      link.click()
+      setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+      announce("Monthly attendance download started.")
+    }catch(e){
+      const code=isAxiosError(e)?e.response?.status:undefined
+      if(code&&[401,403,404,409].includes(code)){refresh();return}
+      announce("Download unavailable. Try again.")
+    }finally{
+      pending.current=false
+      setBusy(false)
+    }
+  }
+  return <div className="mb-3 space-y-1">
+    <Button variant="outline" aria-disabled={busy} aria-describedby={description}
+      onClick={e=>void download(e.currentTarget)}>Download monthly CSV</Button>
+    <p className="text-sm" id={description}>All learners in this report · {detail?"Totals and daily marks":"Totals only"}</p>
+    <p role="status" aria-atomic="true" className="text-sm">{message}</p>
   </div>
 }

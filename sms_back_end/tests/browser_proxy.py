@@ -809,7 +809,7 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
 
     original = read(manager, root+"rules", owner)
     enabled = manager.put(root+"rules", headers=owner, json={
-        **original, "learners":True, "categories":["Trip"], "attendance_detail":True, "lessons":True})
+        **original, "learners":True, "categories":["Trip"], "attendance_detail":True, "attendance_export":True, "lessons":True})
     assert enabled.status_code == 200
     with SessionLocal() as db:
         assert admin_scope(db, "north") == (admin, sid)
@@ -914,6 +914,8 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
     attempts.extend(intake_writes)
     attempts.extend([
         ("POST", root+"approve", action),
+        ("POST", root+"sheet/export", {"school_id":str(sid),"room":str(room),"month":day,
+                                       "revision":enabled.json()["revision"]}),
         ("POST", student_files, synthetic),
         ("PUT", review_file, {"status":"verified"}),
         ("POST", applications, {"applicant_first_name":"Stale","applicant_last_name":"Request",
@@ -998,7 +1000,12 @@ def check_reviewer_change(client, manager, uid, membership, admin, sid):
                        ("learner_leave.request",child)]
     reset = manager.put(root+"rules", headers=owner, json={**original, "revision":enabled.json()["revision"]})
     assert reset.status_code == 200 and reset.json() == {**original, "revision":original["revision"]+2}
-    print("PASS reviewer TLS role changes, seven blocked reads and one approval denied, manager recovery and marks restored")
+    with SessionLocal() as db:
+        admin_scope(db, "north")
+        assert db.scalar(text("""SELECT count(*) FROM tutor_access_log
+            WHERE school_id=:sid AND actor_id=:uid AND action='attendance.export_generated'"""),
+            {"sid":sid,"uid":uid}) == 0
+    print("PASS reviewer TLS role changes, seven reads, CSV and approval denied, no export generated, marks restored")
     return len(attempts)
 
 
