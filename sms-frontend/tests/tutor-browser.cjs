@@ -292,6 +292,31 @@ async function withDarkPalette(page, check) {
   }
 }
 
+async function walkDialog(page, dialog, screen) {
+  // Walk past both edges of the dialog. Include native date/time subfields
+  // and verify the real focus target rather than inspecting tabindex alone.
+  const count = await dialog.evaluate(node => {
+    const controls = [...node.querySelectorAll("input,button,summary,select,textarea,a[href],[tabindex]")]
+      .filter(el => !el.matches(":disabled") && el.tabIndex >= 0 && el.getClientRects().length &&
+        getComputedStyle(el).visibility === "visible")
+    controls[0]?.focus()
+    return controls.length
+  })
+  assert.ok(count > (screen === "cancel-recovery" ? 0 : 1) && count < 80, screen + " control count " + count)
+  for (const key of ["Shift+Tab", "Tab"]) {
+    for (let i = 0; i < count + 4; i++) {
+      await page.keyboard.press(key)
+      const inside = await dialog.evaluate(node => {
+        const target = document.activeElement
+        return node.contains(target) && !target.closest('[aria-hidden="true"],[inert]') &&
+          getComputedStyle(target).visibility === "visible"
+      })
+      assert.ok(inside, screen + " lost visible focus on " + key + " step " + (i + 1))
+    }
+  }
+  return count
+}
+
 async function checkDialog(page, screen) {
   const dialog = page.getByRole("dialog")
   await dialog.waitFor()
@@ -328,27 +353,7 @@ async function checkDialog(page, screen) {
   const tree = await dialog.ariaSnapshot()
   assert.ok(tree.includes(feedback), screen + " feedback absent from the accessibility tree")
   assert.ok(tree.includes("heading") && tree.includes("dialog"), screen + " missing dialog semantics")
-  // Walk past both edges of the dialog. Include native date/time subfields
-  // and verify the real focus target rather than inspecting tabindex alone.
-  const count = await dialog.evaluate(node => {
-    const controls = [...node.querySelectorAll("input,button,summary,select,textarea,a[href],[tabindex]")]
-      .filter(el => !el.matches(":disabled") && el.tabIndex >= 0 && el.getClientRects().length &&
-        getComputedStyle(el).visibility === "visible")
-    controls[0].focus()
-    return controls.length
-  })
-  assert.ok(count > 1 && count < 80)
-  for (const key of ["Shift+Tab", "Tab"]) {
-    for (let i = 0; i < count + 4; i++) {
-      await page.keyboard.press(key)
-      const inside = await dialog.evaluate(node => {
-        const target = document.activeElement
-        return node.contains(target) && !target.closest('[aria-hidden="true"],[inert]') &&
-          getComputedStyle(target).visibility === "visible"
-      })
-      assert.ok(inside, screen + " lost visible focus on " + key + " step " + (i + 1))
-    }
-  }
+  const count = await walkDialog(page, dialog, screen)
   // Simulate a reduced layout viewport, without scrolling the target into
   // view on the test's behalf. A real OS keyboard still needs a device pass.
   if (viewport.width === 390 && screen === "booking") {
@@ -388,6 +393,17 @@ async function scanScreen(page, screen) {
     return
   }
   if (["attendance", "admissions", "booking"].includes(screen)) await checkDialog(page, screen)
+  if (["period-fields", "cancel-recovery", "parent-leave"].includes(screen)) {
+    const dialog = page.getByRole("dialog")
+    const focused = await page.evaluateHandle(() => document.activeElement)
+    try {
+      const count = await walkDialog(page, dialog, screen)
+      console.log("PASS keyboard containment", screen, page.viewportSize().width, count)
+    } finally {
+      await focused.evaluate(el => { if (el?.isConnected) el.focus() })
+      await focused.dispose()
+    }
+  }
   if (!await page.evaluate(() => Boolean(window.axe))) {
     await page.addScriptTag({path: require.resolve("axe-core/axe.min.js")})
   }
@@ -795,7 +811,48 @@ async function admissionsSwitch(browser,width) {
   })
 }
 
-async function review(browser, width) {
+// After an interrupted approval the same browser may have a new actor or
+// school. Intercept only the retry response, then observe a fresh bootstrap.
+async function changedReview(page, change, writes) {
+  const applicant = page.getByRole("button", {name: /Synthetic Learner/})
+  await page.goto(origin + "/dashboard/admissions")
+  await applicant.click()
+  const review = page.getByRole("dialog")
+  const note = review.getByLabel(/Review note/)
+  await note.fill("Private review draft")
+  await review.getByRole("checkbox", {name: /I reviewed the flagged answers/}).check()
+  const approve = review.getByRole("button", {name: "Approve", exact: true})
+  const identity = origin + "/api/auth/me"
+  const scope = origin + "/api/schools/workspace"
+  await page.route(identity, r => r.abort("internetdisconnected"), {times: 1})
+  await keyboardOpen(approve)
+  const retry = page.getByRole("dialog", {name:"School session"}).getByRole("button", {name:"Try again"})
+  await retry.waitFor({timeout: 4500})
+  assert.equal(await page.getByLabel(/Review note/).isVisible(), false)
+  assert.deepEqual(writes, [])
+  const endpoint = change === "expired" ? identity : scope
+  const response = change === "expired" ? {status:401, json:{detail:"Expired"}} : {
+    headers: {"X-Tutor-User-Id": change === "account" ? id(98) : id(99)},
+    json: {school: change === "school" ? south : north, role: change === "role" ? "teacher" : "registrar",
+      is_platform_admin:false, capabilities:[]}
+  }
+  await page.route(endpoint, r => r.fulfill(response), {times:1})
+  const [reply] = await Promise.all([
+    page.waitForResponse(endpoint, {timeout:5000}),
+    page.waitForEvent("framenavigated", {predicate:f=>f===page.mainFrame(), timeout:8000}),
+    page.keyboard.press("Enter")
+  ])
+  assert.equal(reply.status(), response.status || 200)
+  await applicant.waitFor()
+  assert.equal(await page.getByRole("dialog").count(), 0)
+  assert.equal(await page.evaluate(() => Array.from(document.querySelectorAll("input,textarea"))
+    .some(el => el.value === "Private review draft")), false)
+  assert.deepEqual(writes, [])
+  console.log("PASS interrupted approval simulation", page.context().browser().browserType().name(), change,
+    "workspace reloaded, old review discarded, no write")
+}
+
+async function review(browser, width, change = null) {
   const root = "/api/admissions"
   const app = {
     id: id(6), status: "under_review", applicant_first_name: "Synthetic", applicant_last_name: "Learner",
@@ -806,6 +863,7 @@ async function review(browser, width) {
   const files = root + "/file/" + app.id
   const record = {id: id(7), label: "School record", kind: "pdf", status: "verified"}
   const letter = {id: id(8), label: "Transfer letter", kind: "pdf", status: "rejected", reason: "Unreadable"}
+  if (change) Object.assign(letter, {status:"verified", reason:""})
   const writes = []
   await staff(browser, width, "registrar", async (url, request) => {
     const path = url.pathname
@@ -848,6 +906,7 @@ async function review(browser, width) {
     app.status = "accepted"
     return app
   }, async page => {
+    if (change) return changedReview(page, change, writes)
     const applicant = page.getByRole("button", {name: /Synthetic Learner/})
     if (!readerMode && width === 390) {
       const retry = page.getByRole("button",{name:"Reload admissions",exact:true})
@@ -2297,6 +2356,8 @@ async function main() {
     const engine = await webkit.launch({headless: true})
     try {
       await attendance(engine, 390, true)
+      await review(engine, 390, "account")
+      await review(engine, 390, "expired")
       await openSchoolMenu(engine, 390)
       await uncertainSwitch(engine, 390)
       await wardenAccess(engine, 390)
@@ -2321,6 +2382,9 @@ async function main() {
       await uncertainSwitch(browser, width)
       await wardenAccess(browser, width)
       await admissionsSwitch(browser, width)
+      for (const change of (width === 390 ? ["account","expired"] : ["role","school"])) {
+        await review(browser, width, change)
+      }
       await review(browser, width)
       await occupancy(browser, width)
       await booking(browser, width)

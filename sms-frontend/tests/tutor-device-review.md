@@ -53,6 +53,14 @@ Change an approved leave decision in a second test tab without changing the down
 
 Withdraw download access while the file is being prepared. No file should be offered after revalidation fails. Verify focus returns to the refreshed report with an explanation. Distinguish an audit event for generation from evidence of an actual download. Use an isolated profile with no cloud storage or spreadsheet sync and discard downloaded fixtures after the review.
 
+## Interrupted admissions review
+
+Use a disposable school and two synthetic reviewers. Open a flagged application with verified evidence, enter a note, and acknowledge eligibility. Interrupt the identity or school check before approval reaches the API. Repeat with touch, a hardware keyboard and the platform screen reader.
+
+- With the original account, confirm the session message and retry action are announced. Check Tab, Shift+Tab and Escape while disconnected. The underlying review must stay concealed and intact. Restore connectivity and retry the session check. Confirm focus returns to Approve, the draft and acknowledgement survive, and no decision is sent. Approve explicitly and check for exactly one decision and one matching reviewer event.
+- Repeat separately with expiry, another reviewer with identical permissions, a different school and withdrawn access. The private draft must never reappear, even for a frame. Verify zero decisions and zero decision events for those attempts.
+- On each device, repeat after OS suspension and browser history return. Record whether the browser resumed or reloaded. Distinguish physical keyboard navigation from swipe navigation. Check timetable fields, booking cancellation recovery and the leave reason in both themes for visible focus, readable contrast and speech. Browser simulations cannot close these checks.
+
 ## Evidence for the draft
 
 Record one row per scenario, return path and device. Use pass, fail or blocked. Leave unobserved results unverified. Include only sanitized test observations, never cookies, credentials or personal records.

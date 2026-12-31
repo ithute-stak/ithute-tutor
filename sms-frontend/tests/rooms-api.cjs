@@ -603,6 +603,38 @@ async function onlineApplication(page, name, width, {sid, grade, register}, othe
   console.log("PASS online admissions", width, name, "blocked answer, two documents, consent and scoped tracking after session end")
 }
 
+// A failed session check must never resume the interrupted approval. The
+// user must get back to the same draft and deliberately submit again.
+async function offlineApproval(page, approve, eligibility, calls, width) {
+  const cover = page.getByRole("dialog", {name: "School session"})
+  const retry = cover.getByRole("button", {name: "Try again"})
+  const control = await approve.elementHandle()
+  const offline = width === 390 ? "/api/auth/me" : "/api/schools/workspace"
+  await page.route(origin + offline, route => route.abort("internetdisconnected"), {times: 1})
+  if (width === 390) await approve.click()
+  else await approve.press("Enter")
+  await retry.waitFor({timeout: 4000})
+  for (const key of ["Tab", "Shift+Tab", "Escape"]) {
+    await page.keyboard.press(key)
+    assert.ok(await retry.evaluate(el => el === document.activeElement &&
+      !el.closest('[aria-hidden="true"],[inert]') && el.closest("dialog").open))
+    assert.ok(await control.evaluate(el => el.isConnected && getComputedStyle(el).visibility === "hidden"))
+    assert.deepEqual(calls, [])
+  }
+  const [session] = await Promise.all([
+    page.waitForResponse(origin + "/api/schools/workspace", {timeout: 5000}),
+    page.keyboard.press("Enter")
+  ])
+  assert.equal(session.status(), 200)
+  await cover.waitFor({state: "hidden"})
+  await page.waitForFunction(el => el === document.activeElement && !el.matches(":disabled"),
+    control, {timeout: 3000})
+  await control.dispose()
+  assert.ok(await eligibility.isChecked())
+  assert.deepEqual(calls, [])
+  console.log("PASS offline approval", width, "keyboard containment, eligibility and focus restored, no write replay")
+}
+
 // Keep the real identity request pending during a second pointer click.
 // Resolve the button before the session dialog hides the whole workspace.
 async function repeatApproval(page, approve, calls) {
@@ -835,6 +867,7 @@ async function admissions(page, name, width, sid, other) {
     }
   }
   page.on("request", track)
+  await offlineApproval(page, button("Approve"), eligibility, calls, width)
   if (name === "north") {
     let committed
     await page.route(decisionUrl, async route => {

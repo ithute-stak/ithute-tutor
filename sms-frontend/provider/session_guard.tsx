@@ -287,6 +287,18 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
         setFailed("switch")
       },
     }
+    // A Radix dialog underneath can listen for Escape on document capture,
+    // before the native dialog receives its cancel event. Keep the draft open.
+    function sessionKeys(event: KeyboardEvent) {
+      if (!cover.open || event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.key === "Escape" || (event.key === "Tab" && retryButton.current)) {
+        event.preventDefault()
+        event.stopPropagation()
+        // Retry is the only interactive control in the session dialog.
+        if (event.key === "Tab") retryButton.current?.focus()
+      }
+    }
+    window.addEventListener("keydown", sessionKeys, true)
     retry.current = onVisibility
     document.addEventListener("visibilitychange", onVisibility)
     window.addEventListener("pagehide", mask)
@@ -294,6 +306,7 @@ export function SchoolSessionGuard({ workspace, memberships, onMemberships, swit
     if (document.hidden) mask()
     return () => {
       switchGuard.current = null
+      window.removeEventListener("keydown", sessionKeys, true)
       window.clearInterval(poll)
       document.removeEventListener("visibilitychange", onVisibility)
       window.removeEventListener("pagehide", mask)

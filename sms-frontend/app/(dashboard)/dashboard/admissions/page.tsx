@@ -327,14 +327,14 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
     })
     return ()=>c.abort()
   },[school,app.intake,file,allocation,tick,reviewer,deny])
-  async function run(fn:()=>Promise<string>,documentWrite=false){
+  async function run(source:HTMLElement,fn:()=>Promise<string>,documentWrite=false){
     // Lock before the asynchronous identity check. A double activation can
     // otherwise enter two preflights while the first one is still pending.
     const original=panelRef.current
     if(busy||!reviewer||!original||!original.isConnected||document.hidden)return
     setBusy(true);setError("");setDocumentStatus("")
     try{
-      if(!(await verifySchoolSession())||!original.isConnected||
+      if(!(await verifySchoolSession(source))||!original.isConnected||
         original!==panelRef.current||document.hidden)return
       const text=await fn();if(text){update(text);reload(i=>i+1);setReason("");confirm(false);setEligibilityReviewed(false);setRoom("")}
     }
@@ -464,7 +464,7 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
     "Acceptance and placement are separate steps."
   if(unconfirmed)return <fieldset ref={panelRef} disabled={busy} className={panel}>
     <p id="decision-unconfirmed" role="alert">{unconfirmed} unconfirmed. Reload the current application before continuing.</p>
-    <Button ref={retryStatus} type="button" aria-describedby="decision-unconfirmed" onClick={()=>run(()=>readApplication(unconfirmed))}>Reload application</Button>
+    <Button ref={retryStatus} type="button" aria-describedby="decision-unconfirmed" onClick={e=>run(e.currentTarget,()=>readApplication(unconfirmed))}>Reload application</Button>
   </fieldset>
   return <fieldset ref={panelRef} disabled={busy} className={panel}>
     <h2 className="break-words text-xl font-semibold">{app.applicant_first_name} {app.applicant_last_name}</h2>
@@ -493,11 +493,11 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
         </label>}
         {reviewing&&<p id={decisionHint} className="text-sm text-muted-foreground">{guidance}</p>}
         <div className="flex flex-wrap gap-2" role="group" aria-label="Application decision">
-          {app.status!=="enrolled"&&app.status!=="under_review"&&<Button variant="outline" onClick={()=>run(()=>decide("under_review"))}>Review</Button>}
+          {app.status!=="enrolled"&&app.status!=="under_review"&&<Button variant="outline" onClick={e=>run(e.currentTarget,()=>decide("under_review"))}>Review</Button>}
           {reviewing&&<>
-            <Button aria-describedby={decisionHint} disabled={!ready||needsReview} onClick={()=>run(()=>decide("accepted"))}>Approve</Button>
-            {app.status!=="waitlisted"&&<Button variant="outline" onClick={()=>run(()=>decide("waitlisted"))}>Waitlist</Button>}
-            <Button disabled={!reason.trim()} variant="outline" onClick={()=>run(()=>decide("rejected"))}>Reject application</Button>
+            <Button aria-describedby={decisionHint} disabled={!ready||needsReview} onClick={e=>run(e.currentTarget,()=>decide("accepted"))}>Approve</Button>
+            {app.status!=="waitlisted"&&<Button variant="outline" onClick={e=>run(e.currentTarget,()=>decide("waitlisted"))}>Waitlist</Button>}
+            <Button disabled={!reason.trim()} variant="outline" onClick={e=>run(e.currentTarget,()=>decide("rejected"))}>Reject application</Button>
           </>}
         </div>
       </> },
@@ -506,14 +506,14 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
         {app.intake&&<h3 className="font-semibold">Supporting documents</h3>}
         {docs.map(d=><div key={d.id} className="space-y-2 rounded-lg border p-3">
           <p className="break-words">{d.label} · {d.status} {d.reason}</p>
-          <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={()=>run(()=>download(d))}>Download</Button>
+          <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={e=>run(e.currentTarget,()=>download(d))}>Download</Button>
             {reviewing&&["verified","rejected"].map(status=><Button key={status} size="sm" variant="outline" disabled={status==="rejected"&&!reason.trim()}
-              onClick={()=>run(async()=>{await api.put(file+"/"+d.id,{status,reason,expected_status:d.status},reviewConfig);return "Document "+status+"."},true)}>{status==="verified"?"Verify":"Reject document"}</Button>)}</div>
+              onClick={e=>run(e.currentTarget,async()=>{await api.put(file+"/"+d.id,{status,reason,expected_status:d.status},reviewConfig);return "Document "+status+"."},true)}>{status==="verified"?"Verify":"Reject document"}</Button>)}</div>
           {reviewing&&d.status==="rejected"&&<label className="block">Upload replacement
             <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e=>{
               const f=e.target.files?.[0];if(!f)return
               const body=new FormData();body.append("document",f)
-              run(async()=>{await api.post(file+"/"+d.id,body,reviewConfig);return "Replacement ready for review."},true)
+              run(e.currentTarget,async()=>{await api.post(file+"/"+d.id,body,reviewConfig);return "Replacement ready for review."},true)
             }}/></label>}
         </div>)}
       </> },
@@ -524,13 +524,13 @@ function Review({app,school,admin,options,update,replace,reviewer,deny}:{app:App
             {place?.rooms?.map(r=><option key={r.id} value={r.id}>{r.name} · {r.free} free</option>)}</select></label>
           <label className="flex items-start gap-2"><input type="checkbox" checked={verified} onChange={e=>confirm(e.target.checked)}/>
             I verified this learner’s identity, the guardian’s authority and their email address for family access.</label>
-          <Button disabled={!verified || !ready} onClick={()=>run(enrol)}>Enrol &amp; link guardian</Button>
+          <Button disabled={!verified || !ready} onClick={e=>run(e.currentTarget,enrol)}>Enrol &amp; link guardian</Button>
         </>}
         {app.status==="accepted"&&!admin&&<p>The guardian can respond online if access was verified at approval. Otherwise contact a school administrator.</p>}
         {app.status==="accepted"&&!app.intake&&<p>This earlier application requires linking an existing learner.</p>}
         {place?.number&&<p>{place.number} · {place.room}{place.scheduled&&place.start&&" · Starts "+place.start}</p>}
         {app.status==="enrolled"&&app.intake&&admin&&place?.invite_expires&&!setup&&
-          <Button variant="outline" onClick={()=>run(renewInvitation)}>Renew pending guardian link</Button>}
+          <Button variant="outline" onClick={e=>run(e.currentTarget,renewInvitation)}>Renew pending guardian link</Button>}
       </> },
     ]}/>
         {setup&&<label className="block rounded-lg bg-muted p-3">Private guardian setup link · expires in 24 hours. Copy now and deliver only to the verified guardian.
