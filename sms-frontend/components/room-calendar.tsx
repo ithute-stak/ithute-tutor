@@ -1,6 +1,6 @@
 "use client"
 
-import {useEffect, useRef, useState, type FormEvent} from "react"
+import {useEffect, useId, useRef, useState, type FormEvent} from "react"
 import {isAxiosError,type AxiosResponse} from "axios"
 import {useAppSelector} from "@/store/hooks"
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
@@ -71,6 +71,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
   useEffect(()=>{
     if(data&&notice&&"review" in notice)reviewNotice.current?.focus()
   },[data,notice])
+  const recoveryId=useId()
   const retryCalendar=useRef<HTMLButtonElement>(null)
   const checkSlot=useRef<HTMLButtonElement>(null)
   const submitting=useRef(false)
@@ -142,9 +143,11 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
     load(undefined);select(date);fail("");refresh(v=>v+1)
   }
   if(!data)return <div role="status" aria-atomic="true">
-    {notice&&("review" in notice?("target" in notice?"Checking schedule. ":"Save status unknown. "):"id" in notice?"Booking saved. ":"Booking status unknown. ")}
-    {error?(notice?"Could not refresh the calendar.":error):"Loading school calendar…"}
-    {error&&<Button ref={retryCalendar} onClick={()=>change(day,notice)}>Retry</Button>}
+    <span id={recoveryId}>
+      {notice&&("review" in notice?("target" in notice?"Checking schedule. ":"Save status unknown. "):"id" in notice?"Booking saved. ":"Booking status unknown. ")}
+      {error?(notice?"Could not refresh the calendar.":error):"Loading school calendar…"}
+    </span>
+    {error&&<Button ref={retryCalendar} aria-describedby={recoveryId} onClick={()=>change(day,notice)}>Retry</Button>}
   </div>
   const room=dialog?.kind==="room"?dialog.room:undefined
   const item=dialog&&"item" in dialog?dialog.item:undefined
@@ -250,7 +253,9 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
         open({kind:"booking"})
       }}>Book room</Button>
     </div>
-    {notice&&!dialog&&<p role="status" aria-atomic="true" tabIndex={-1} ref={reviewNotice}>
+    {notice&&!dialog&&<p role="status" aria-atomic="true" tabIndex={-1} ref={reviewNotice}
+      className="rounded-md focus-visible:ring-2 focus-visible:ring-ring"
+      aria-label={"review" in notice?reviewResult(notice,data):undefined}>
       {"review" in notice?reviewResult(notice,data):
         "id" in notice?data.bookings.some(b=>b.id===notice.id)
         ?"Booking saved. Calendar updated.":"Booking saved but no longer listed on this date. Review the calendar."
@@ -293,7 +298,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
       </article>
     })}
     {dialog&&<FormDialog title={title}
-      onDismiss={dismiss} busy={busy} feedback={error} feedbackRef={dialog.kind==="booking"&&!pending?bookingError:undefined}>
+      onDismiss={dismiss} busy={busy} feedback={pending?<span id={recoveryId}>{error}</span>:error} feedbackRef={dialog.kind==="booking"&&!pending?bookingError:undefined}>
       <form onSubmit={save} className="grid min-w-0 gap-4">
         {dialog.kind==="rules"?<fieldset disabled={!!pending} className="grid min-w-0 gap-4">
           <p>Applies to new or changed periods, bookings and interviews. Leave times blank for no limits.</p>
@@ -330,7 +335,7 @@ function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:stri
             <label>End time<Input type="time" required name="ends" defaultValue={item?.ends??lesson?.ends}/></label>
           </div>
         </fieldset>:<p>Cancel {item?.purpose} in {item?.name} on {data.day} at {item?.starts.slice(0,5)}? {item?.period&&"The original lesson remains skipped until restored."}</p>}
-        <Button ref={checkSlot}>{pending?"Check calendar":dialog.kind==="rules"?"Save rules":dialog.kind==="skip"||dialog.kind==="restore"?"Confirm change":dialog.kind==="cancel"?"Confirm cancellation":dialog.kind==="room"?"Save room":"Save booking"}</Button>
+        <Button ref={checkSlot} aria-describedby={pending?recoveryId:undefined}>{pending?"Check calendar":dialog.kind==="rules"?"Save rules":dialog.kind==="skip"||dialog.kind==="restore"?"Confirm change":dialog.kind==="cancel"?"Confirm cancellation":dialog.kind==="room"?"Save room":"Save booking"}</Button>
       </form>
     </FormDialog>}
   </section>

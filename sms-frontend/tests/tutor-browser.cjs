@@ -1191,6 +1191,7 @@ async function booking(browser, width) {
   const bookings = []
   const conflict = "Weekly period already uses this room, teacher or class."
   const attempts = []
+  let cancellations = 0
   await staff(browser, width, "school_admin", async (url, request) => {
     if (!url.pathname.startsWith("/api/rooms")) return
     assert.equal(request.headers()["x-school-id"], north.id)
@@ -1201,6 +1202,14 @@ async function booking(browser, width) {
         rules: {closed_days: []}, holiday: null, unconfirmed: [],
         lessons: [{period: id(61), assignment: id(62), room: room.name, starts: "08:00:00", ends: "09:00:00"}]},
         {headers:{"X-Tutor-User-Id":id(99),"X-Tutor-School-Id":north.id}})
+    }
+    if (url.pathname === "/api/rooms/cancel") {
+      assert.equal(request.method(),"POST")
+      assert.equal(request.headers()["x-tutor-expected-actor"],id(99))
+      assert.deepEqual(request.postDataJSON(),{school_id:north.id,id:id(63),revision:1})
+      cancellations++
+      bookings.length = 0
+      return Response.json({detail:"Synthetic lost acknowledgement"}, {status:503})
     }
     assert.equal(url.pathname, "/api/rooms/booking")
     assert.equal(request.headers()["x-tutor-expected-actor"], id(99))
@@ -1249,6 +1258,29 @@ async function booking(browser, width) {
     assert.ok(await book.isVisible())
     console.log("PASS booking focus", width, "Escape and successful save returned focus, conflict exposed as status")
     console.log("PASS room booking", width, "weekly conflict feedback, retry, adjacent booking and reload")
+
+    await keyboardOpen(button("Cancel booking"))
+    const confirm = button("Confirm cancellation")
+    await confirm.waitFor()
+    const warningSpeech = speechProbe()
+    await keyboardOpen(confirm)
+    const check = button("Check calendar")
+    await check.waitFor()
+    await page.waitForFunction(node=>document.activeElement===node,await check.elementHandle(),{timeout:3500})
+    assert.match(await check.evaluate(node=>document.getElementById(node.getAttribute("aria-describedby")).textContent),
+      /Could not confirm the change/)
+    assert.equal(await confirm.count(),0)
+    await scanScreen(page,"cancel-recovery")
+    await warningSpeech("cancellation recovery","could not confirm the change","check calendar")
+    const currentSpeech = speechProbe()
+    await page.keyboard.press("Enter")
+    const current = page.getByRole("status",{name:"The booking is no longer listed on this date.",exact:true})
+    await current.waitFor()
+    await page.waitForFunction(node=>document.activeElement===node,await current.elementHandle(),{timeout:3500})
+    await currentSpeech("cancellation result","no longer listed")
+    assert.equal(await button("Cancel booking").count(),0)
+    assert.equal(cancellations,1)
+    console.log("PASS keyboard cancellation",width,"described retry, current state focused, one request")
     if (!readerMode) {
       await sameRoleReturn(page, width, width === 390)
       assert.deepEqual(attempts, ["08:59", "09:00"])
