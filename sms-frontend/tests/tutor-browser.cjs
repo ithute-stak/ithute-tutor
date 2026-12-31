@@ -954,7 +954,10 @@ async function review(browser, width) {
       })
     })
     const firstDecision = page.waitForRequest(request => request.url() === decisionUrl)
-    await approval.evaluate(control => { control.click(); control.click() })
+    const approvalBox = await approval.boundingBox()
+    assert.ok(approvalBox)
+    await page.mouse.click(approvalBox.x + approvalBox.width / 2, approvalBox.y + approvalBox.height / 2)
+    await page.mouse.click(approvalBox.x + approvalBox.width / 2, approvalBox.y + approvalBox.height / 2)
     await page.waitForTimeout(150)
     releaseIdentity()
     await firstDecision
