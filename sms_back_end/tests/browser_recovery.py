@@ -134,8 +134,82 @@ def check_comparator():
     print("PASS recovery comparator rejects altered grants, commands, predicates, casts and values")
 
 
+def storage_layout(cursor):
+    # Row equality cannot reveal a changed default, nullable column or the
+    # next increment of an unused sequence. Ignore physical column numbers
+    # (dropped columns leave gaps), but preserve the order of live columns.
+    cursor.execute("""
+        SELECT n.nspname, r.relname, a.attname, format_type(a.atttypid, a.atttypmod),
+               a.attnotnull, a.attidentity, a.attgenerated, a.attcollation::regcollation::text,
+               pg_get_expr(d.adbin, d.adrelid)
+        FROM pg_attribute a JOIN pg_class r ON r.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = r.relnamespace
+        LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+        WHERE r.relkind IN ('r','p','m') AND a.attnum > 0 AND NOT a.attisdropped
+          AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+        ORDER BY n.nspname, r.relname, a.attnum
+    """)
+    columns = cursor.fetchall()
+    cursor.execute("""
+        SELECT n.nspname, r.relname, format_type(s.seqtypid, NULL), s.seqstart,
+               s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle,
+               pg_get_userbyid(r.relowner),
+               has_sequence_privilege('browser_runtime', r.oid, 'USAGE'),
+               has_sequence_privilege('browser_runtime', r.oid, 'SELECT'),
+               has_sequence_privilege('browser_runtime', r.oid, 'UPDATE')
+        FROM pg_sequence s JOIN pg_class r ON r.oid = s.seqrelid
+        JOIN pg_namespace n ON n.oid = r.relnamespace
+        WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+        ORDER BY n.nspname, r.relname
+    """)
+    sequences = cursor.fetchall()
+    if not columns or not sequences:
+        raise RuntimeError("Missing fixture columns or sequences")
+    return columns, sequences
+
+
+def verify_layout(expected, actual):
+    for label, before, after in zip(("columns", "sequences"), expected, actual, strict=True):
+        if before != after:
+            raise RuntimeError("Restored layout differs for " + label)
+
+
+def rehearse_layout_drift(target):
+    # Only the empty, disposable schema restore is writable for these probes.
+    if target != "tutor_browser_schema_restore":
+        raise RuntimeError("Layout probes require the empty schema restore")
+    with closing(connect(target)) as db, db.cursor() as cursor:
+        db.set_session(readonly=False)
+        cursor.execute("SELECT current_database()")
+        if cursor.fetchone() != (target,):
+            raise RuntimeError("Unexpected rehearsal database")
+        expected = storage_layout(cursor)
+        schema, name = expected[1][0][:2]
+        cycle = "NO CYCLE" if expected[1][0][8] else "CYCLE"
+        probes = [
+            ("columns", "ALTER TABLE room_bookings ALTER COLUMN purpose SET DEFAULT 'synthetic restore probe'"),
+            ("sequences", sql.SQL("ALTER SEQUENCE {} " + cycle).format(sql.Identifier(schema, name))),
+        ]
+        for label, statement in probes:
+            try:
+                cursor.execute(statement)
+                verify_layout(expected, storage_layout(cursor))
+            except RuntimeError as error:
+                if str(error) != "Restored layout differs for " + label:
+                    raise
+            else:
+                raise AssertionError("Missed drift in " + label)
+            finally:
+                db.rollback()
+            verify_layout(expected, storage_layout(cursor))
+            print("PASS empty restore detected and rolled back drift in", label)
+
+
 def compare_definitions(src, dest):
     """Compare portable definitions, never database-local object identifiers."""
+    expected = storage_layout(src)
+    verify_layout(expected, storage_layout(dest))
+    print("PASS recovery layout", len(expected[0]), "columns and", len(expected[1]), "sequences")
     checks = {
         "policies": """
             SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check
@@ -371,6 +445,7 @@ if __name__ == "__main__":
         with closing(connect(SOURCE)) as original, closing(connect(target)) as recovered:
             with original.cursor() as src, recovered.cursor() as dest:
                 compare_definitions(src, dest)
+        rehearse_layout_drift(target)
         sys.exit(0)
     if sys.argv[1:]:
         raise RuntimeError("Unexpected restore options")
