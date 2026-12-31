@@ -87,9 +87,19 @@ terminal=$(cat "$work/terminal")
 [[ "$terminal" =~ ^/dev/pts/[0-9]+$ && -c "$terminal" ]]
 orca --enable=speech --debug --debug-file="$terminal" >"$work/console" 2>&1 &
 reader=$!
+# The desktop bus can still be starting after four seconds on cold runners.
+# Keep the original settling interval and require a live, writing reader.
 sleep 4
+for _ in {1..50}; do
+  kill -0 "$reader" "$collector"
+  [[ -s "$work/reader.log" ]] && break
+  sleep .2
+done
 kill -0 "$reader" "$collector"
-test -s "$work/reader.log"
+if [[ ! -s "$work/reader.log" ]]; then
+  echo "Orca did not produce a trace within the startup window" >&2
+  exit 1
+fi
 export ORCA_TRACE="$work/reader.log"
 timeout -k 4s 100s node tests/tutor-browser.cjs --reader | tee "$work/browser.log"
 kill -0 "$reader" "$collector"

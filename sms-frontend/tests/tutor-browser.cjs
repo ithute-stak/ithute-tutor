@@ -21,9 +21,10 @@ const register = {
     help: "", choices: ["Complete", "Pending"] }]
 }
 
+const mobileEngines = new WeakSet()
 async function fixture(browser, width, api, exercise) {
   const context = await browser.newContext({
-    ...(browser.browserType() === webkit ? {isMobile: true, hasTouch: true} : {}),
+    ...(browser.browserType() === webkit || mobileEngines.has(browser) ? {isMobile: true, hasTouch: true} : {}),
     viewport: {width, height: 820}, timezoneId: "Africa/Maseru", serviceWorkers: "block"
   })
   const page = await context.newPage()
@@ -2498,6 +2499,19 @@ async function teacherCorrection(browser, width) {
   })
 }
 
+async function mobileRecovery(engine) {
+  mobileEngines.add(engine)
+  try {
+    await attendance(engine,390,false,true)
+    await review(engine,390,"touch")
+    await booking(engine,390,true)
+    await occupancy(engine,390,true)
+    console.log("PASS mobile workflows",engine.browserType().name(),"both conflicts, restored drafts and no unintended saves")
+  } finally {
+    mobileEngines.delete(engine)
+  }
+}
+
 async function main() {
   if (readerMode) {
     const start = () => chromium.launch({channel: "chrome", headless: false, slowMo: 90,
@@ -2537,11 +2551,7 @@ async function main() {
       await parentRestoration(engine, 390)
       await learnerRestoration(engine, 390)
       await guardianReceipt(engine,390,true)
-      await attendance(engine,390,false,true)
-      await review(engine,390,"touch")
-      await booking(engine,390,true)
-      await occupancy(engine,390,true)
-      console.log("PASS WebKit touch workflow outcomes, both conflicts, restored drafts and no unintended saves")
+      await mobileRecovery(engine)
       console.log("PASS WebKit", engine.version(), "mobile emulation, synthetic history return and school switch")
     } finally {
       await engine.close()
@@ -2573,6 +2583,7 @@ async function main() {
       await guardianReceipt(browser,width,width===1280,true)
       await guardianDocuments(browser,width)
     }
+    await mobileRecovery(browser)
   } finally {
     await browser.close()
   }
