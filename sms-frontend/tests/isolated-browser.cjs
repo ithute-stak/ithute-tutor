@@ -203,6 +203,8 @@ async function guardianSwitch() {
     const [file]=await Promise.all([page.waitForEvent("download"),download.press("Enter")])
     assert.equal(file.suggestedFilename(),"report-"+fixture.term+".pdf")
     await file.delete()
+    await page.waitForFunction(el=>document.activeElement===el&&!el.hasAttribute("aria-busy"),
+      await download.elementHandle(),{timeout:3000})
     assert.deepEqual([writes,reads,downloads,failed],[1,1,1,false])
     console.log("PASS learner Chrome TLS, versioned download without marks, no guardian status or confirmation")
   } catch (e) {

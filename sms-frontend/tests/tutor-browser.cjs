@@ -1396,8 +1396,11 @@ async function guardianDocuments(browser,width) {
     await page.goto(origin+"/dashboard?family=fees")
     await statement.waitFor()
     await page.route(base+first+"/statement.pdf",r=>valid(r,"wrong",id(66)),{times:1})
-    await statement.click()
+    await keyboardOpen(statement)
     await page.getByText("This document is unavailable. Check your access and try again.",{exact:true}).first().waitFor()
+    const focused=async target=>page.waitForFunction(el=>document.activeElement===el&&
+      el.getAttribute("aria-busy")!=="true",await target.elementHandle(),{timeout:3000})
+    await focused(statement)
     assert.deepEqual(events,["verify","wrong"])
     const delayed=base+first+"/statement.pdf"
     let release
@@ -1408,15 +1411,21 @@ async function guardianDocuments(browser,width) {
       clearTimeout(timer)
       await valid(r,"delayed")
     },{times:1})
-    await Promise.all([page.waitForRequest(delayed),statement.click()])
+    await Promise.all([page.waitForRequest(delayed),keyboardOpen(statement)])
     const response=page.waitForResponse(delayed)
     try {
+      await page.waitForFunction(el=>el.getAttribute("aria-busy")==="true"&&
+        el.getAttribute("aria-disabled")==="true"&&document.activeElement===el,
+        await statement.elementHandle(),{timeout:3000})
+      await page.keyboard.press("Enter")
+      assert.deepEqual(events,["verify","wrong","verify"])
       await choose.selectOption(second)
       await page.getByRole("heading",{name:"Second Learner"}).waitFor()
     } finally {release()}
     await (await response).finished()
     await page.route(base+second+"/invoices/"+invoice+".pdf",r=>valid(r,"invoice"),{times:1})
-    const [saved]=await Promise.all([page.waitForEvent("download",{timeout:7000}),bill.click()])
+    const [saved]=await Promise.all([page.waitForEvent("download",{timeout:7000}),keyboardOpen(bill)])
+    await focused(bill)
     assert.equal(saved.suggestedFilename(),"fee-invoice-"+invoice+".pdf")
     await saved.delete()
     assert.deepEqual(events,["verify","wrong","verify","delayed","verify","invoice","verify"])
@@ -1429,7 +1438,7 @@ async function guardianDocuments(browser,width) {
     assert.deepEqual(events.slice(-3),["verify","revoked","verify"])
     assert.deepEqual(downloads,["fee-invoice-"+invoice+".pdf"])
     assert.equal(await choose.count(),0)
-    console.log("PASS guardian documents simulation",width,"wrong actor, late sibling and revoked downloads refused, authorized blob saved")
+    console.log("PASS guardian documents simulation",width,"keyboard focus, repeated Enter ignored, wrong actor, late sibling and revoked downloads refused, authorized blob saved")
   })
 }
 

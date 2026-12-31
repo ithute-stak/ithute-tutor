@@ -252,7 +252,16 @@ def check_restored_family(client, trust):
                 starts="2025-02-04", ends="2025-02-04")
     denied = client.post("/api/learner-leave/request", headers=scope, json=body)
     assert denied.status_code == 403 and denied.json()["detail"] == "Select a linked learner."
-    check_report_receipt(client, scope, school, admin, parent, retained, removed, south, trust)
+    with httpx.Client(base_url=ORIGIN, headers={"Origin":ORIGIN}, trust_env=False,
+                      verify=trust, timeout=7) as learner:
+        signed = learner.post("/api/auth/school/login", json={
+            "email":"learner-north@example.org", "password":os.environ["BROWSER_PASSWORD"]})
+        assert signed.status_code == 200
+        term_id = check_report_receipt(client, scope, school, admin, parent, retained, removed, south, trust, learner)
+        own = {**scope,"X-Tutor-Expected-Actor":str(retained)}
+        assert learner.post("/api/auth/logout").status_code == 200
+        assert learner.get(f"/api/academic/report-cards/{retained}/pdf",
+                           params={"term_id":str(term_id)}, headers=own).status_code == 401
     assert client.post("/api/auth/logout").status_code == 200
     for path in (access, portal, mine+str(retained)):
         expired = client.get(path, headers=scope)
@@ -274,7 +283,7 @@ def wait_for_school_lock(db, pending):
         time.sleep(.02)
 
 
-def check_report_receipt(client, scope, school, admin, parent, child, former, south, trust):
+def check_report_receipt(client, scope, school, admin, parent, child, former, south, trust, learner):
     """Use an inert PDF fixture only on the disposable restored copy. No mail or worker."""
     from datetime import timedelta
     from hashlib import sha256
@@ -336,7 +345,7 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
     from concurrent.futures import ThreadPoolExecutor
     path = f"/api/academic/report-cards/{child}"
     with ThreadPoolExecutor(max_workers=1) as pool:
-        for operation in ("confirm", "open", "download"):
+        for operation in ("confirm", "open", "download", "learner"):
             old = stamp
             with SessionLocal() as db:
                 admin_scope(db, "north")
@@ -345,6 +354,10 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
                 if operation == "confirm":
                     pending = pool.submit(client.post, f"{path}/{term}/confirm", headers=scope,
                                           json=dict(publication=old.isoformat()))
+                elif operation == "learner":
+                    pending = pool.submit(learner.get, path+"/pdf",
+                                          headers={**scope, "X-Tutor-Expected-Actor":str(child)},
+                                          params=dict(term_id=str(term), publication=old.isoformat()))
                 else:
                     pending = pool.submit(client.get, path+"/pdf", headers=scope,
                                           params=dict(term_id=str(term), publication=old.isoformat(),
@@ -363,10 +376,10 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
             WHERE school_id=:school AND action='reports.publish'
               AND details->>'student'=:student AND details->>'term'=:term"""),
             dict(school=school,student=str(child),term=str(term))).all()
-        assert len(versions) == 4 and {v.actor_id for v in versions} == {admin}
-        assert len({v[1] for v in versions}) == 4
-    print("PASS report replacement under lock, three TLS waiters rejected, four publication audits and no stale activity")
-    check_other_guardian(client, trust, scope, school, child, former, term, stamp, south)
+        assert len(versions) == 5 and {v.actor_id for v in versions} == {admin}
+        assert len({v[1] for v in versions}) == 5
+    print("PASS report replacement under lock, three guardian and one learner TLS waiters rejected, five publication audits")
+    check_other_guardian(client, trust, scope, school, child, former, term, stamp, south, learner)
     assert not activity()
     probe(200)
     [first] = activity()
@@ -383,7 +396,13 @@ def check_report_receipt(client, scope, school, admin, parent, child, former, so
     assert client.get(path+f"/{term}/receipt", params={"publication":stamp.isoformat()},
                       headers=scope).status_code == 409
     assert activity() == [first]
+    own = {**scope,"X-Tutor-Expected-Actor":str(child)}
+    hidden = learner.get("/api/portal/me", headers=own)
+    assert hidden.status_code == 200 and not hidden.json()["reports"]
+    assert learner.get(path+"/pdf", headers=own,
+                       params=dict(term_id=str(term), publication=stamp.isoformat())).status_code == 409
     print("PASS report through TLS, stale account, school, link, publication and disabled review refused, one receipt")
+    return term
 
 
 def check_invoice_access(client, scope, other, mine, school, child, former, south):
@@ -562,7 +581,7 @@ def check_queued_unlink(browser, headers, school, uid, sibling, retained):
     print("PASS queued statement, family access and portal through TLS, sibling preserved, three reviewer audits")
 
 
-def check_other_guardian(client, trust, scope, school, child, former, term, stamp, south):
+def check_other_guardian(client, trust, scope, school, child, former, term, stamp, south, learner):
     """Two real local sessions for one learner, only one missing receipt reply."""
     from datetime import timedelta
     from secrets import token_urlsafe
@@ -655,27 +674,20 @@ def check_other_guardian(client, trust, scope, school, child, former, term, stam
         check(other, mine, True)
         check(client, scope, False)
         check(other, mine, True)
-        with httpx.Client(base_url=ORIGIN, headers={"Origin":ORIGIN}, trust_env=False,
-                          verify=trust, timeout=7) as learner:
-            signed = learner.post("/api/auth/school/login", json={
-                "email":"learner-north@example.org", "password":os.environ["BROWSER_PASSWORD"]})
-            assert signed.status_code == 200
-            own = {**scope, "X-Tutor-Expected-Actor":str(child)}
-            path = f"/api/academic/report-cards/{child}/pdf"
-            params = dict(term_id=str(term), **version)
-            stale = {**params, "publication":(stamp-timedelta(microseconds=1)).isoformat()}
-            for target, query, headers, expected in (
-                    (path, stale, own, 409), (path, params, scope, 403),
-                    (path, params, {**own,"X-School-ID":str(south)}, 403),
-                    (f"/api/academic/report-cards/{former}/pdf", params, own, 403)):
-                denied = learner.get(target, params=query, headers=headers)
-                assert denied.status_code == expected and b"%PDF-" not in denied.content
-            assert learner.get(base+"/receipt", headers=own, params=version).status_code == 403
-            assert learner.post(base+"/confirm", headers=own, json=version).status_code == 403
-            check_browser_switch(client, other, learner, scope, mine, child, term)
-            assert learner.post("/api/auth/logout").status_code == 200
-            assert learner.get(path, params=params, headers=own).status_code == 401
-            print("PASS learner report TLS, stale version, foreign learner, wrong school, guardian actions and logout denied")
+        own = {**scope, "X-Tutor-Expected-Actor":str(child)}
+        path = f"/api/academic/report-cards/{child}/pdf"
+        params = dict(term_id=str(term), **version)
+        stale = {**params, "publication":(stamp-timedelta(microseconds=1)).isoformat()}
+        for target, query, headers, expected in (
+                (path, stale, own, 409), (path, params, scope, 403),
+                (path, params, {**own,"X-School-ID":str(south)}, 403),
+                (f"/api/academic/report-cards/{former}/pdf", params, own, 403)):
+            denied = learner.get(target, params=query, headers=headers)
+            assert denied.status_code == expected and b"%PDF-" not in denied.content
+        assert learner.get(base+"/receipt", headers=own, params=version).status_code == 403
+        assert learner.post(base+"/confirm", headers=own, json=version).status_code == 403
+        check_browser_switch(client, other, learner, scope, mine, child, term)
+        print("PASS learner report TLS, stale version, foreign learner, wrong school and guardian actions denied")
         assert activity() == [saved]
         check_queued_unlink(other, mine, school, uid, former, child)
         check(other, mine, True)

@@ -35,5 +35,11 @@ export function SchoolDownload({url,label,filename,publication}:{url:string;labe
     }
     finally {setBusy(false)}
   }
-  return <Button type="button" variant="outline" size="sm" disabled={busy} onClick={e=>download(e.currentTarget)}>{label}</Button>
+  // A disabled native button drops keyboard focus during the session check.
+  // For guarded requests keep the initiating control focusable. The busy
+  // check above rejects repeated activation until the request settles.
+  return <Button type="button" variant="outline" size="sm" disabled={busy&&!guarded}
+    className={guarded?"transition-colors aria-disabled:opacity-50":undefined}
+    aria-disabled={guarded&&busy?true:undefined} aria-busy={guarded&&busy?true:undefined}
+    onClick={e=>download(e.currentTarget)}>{label}</Button>
 }
