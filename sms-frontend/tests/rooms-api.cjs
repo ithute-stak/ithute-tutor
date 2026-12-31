@@ -603,6 +603,41 @@ async function onlineApplication(page, name, width, {sid, grade, register}, othe
   console.log("PASS online admissions", width, name, "blocked answer, two documents, consent and scoped tracking after session end")
 }
 
+// Keep the real identity request pending during a second pointer click.
+// Resolve the button before the session dialog hides the whole workspace.
+async function repeatApproval(page, approve, calls) {
+  const identity = origin + "/api/auth/me"
+  let resume
+  const gate = new Promise(resolve => { resume = resolve })
+  let reads = 0
+  const hold = async route => {
+    reads++
+    await gate
+    await route.fallback()
+  }
+  await approve.scrollIntoViewIfNeeded()
+  const control = await approve.elementHandle()
+  const box = await control.boundingBox()
+  assert.ok(box)
+  await page.route(identity, hold)
+  try {
+    await Promise.all([
+      page.waitForRequest(identity, {timeout: 4500}),
+      approve.click({timeout: 4000})
+    ])
+    await page.waitForFunction(el => el.isConnected && el.matches(":disabled") &&
+      document.querySelector('dialog[aria-label="School session"][open]'), control, {timeout: 2000})
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    assert.ok(await control.evaluate(el => el.isConnected && el.matches(":disabled")))
+    assert.equal(reads, 1, "Unexpected number of pending identity requests")
+    assert.deepEqual(calls, [], "Decision sent before identity confirmation")
+  } finally {
+    resume()
+    await page.unroute(identity, hold)
+    await control.dispose()
+  }
+}
+
 async function admissions(page, name, width, sid, other) {
   const path = "admissions/"
   const read = part => request(page, path + part, 200, sid)
@@ -808,7 +843,7 @@ async function admissions(page, name, width, sid, other) {
       await route.abort("failed")
     }, {times: 1})
     await page.route(recordUrl, route => route.abort("internetdisconnected"), {times: 1})
-    await button("Approve").click()
+    await repeatApproval(page, button("Approve"), calls)
     const reloadApp = button("Reload application")
     await reloadApp.waitFor()
     assert.deepEqual(committed, [200, "accepted"])
@@ -820,7 +855,7 @@ async function admissions(page, name, width, sid, other) {
     assert.equal(recovery.headers()["x-tutor-user-id"], reviewer)
     await dialog.getByText(/The register shows this application as accepted/).waitFor()
     assert.deepEqual(calls, [["PUT",decisionUrl],["GET",recordUrl],["GET",recordUrl]])
-    console.log("PASS lost admission decision reply", "failed first read, keyboard retry and no duplicate PUT")
+    console.log("PASS repeated approval during identity check, lost admission decision reply", "failed first read, keyboard retry and no duplicate PUT")
   } else {
     const [accepted] = await Promise.all([onResponse(decision, "PUT"), button("Approve").click()])
     assert.equal(accepted.status(), 200)

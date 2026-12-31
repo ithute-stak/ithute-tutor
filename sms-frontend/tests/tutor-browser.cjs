@@ -428,6 +428,23 @@ async function auditScreen(page, screen) {
     return {
       checked: passes.length,
       review: incomplete.map(rule => rule.id),
+      // Group manual checks by control and region without logging form values,
+      // user-visible text, IDs or selectors. Repeated rows share one entry.
+      manual: incomplete.filter(rule => ["aria-hidden-focus", "color-contrast"].includes(rule.id))
+        .map(rule => {
+          const groups = new Map()
+          for (const {element} of rule.nodes) {
+            const region = element?.closest('dialog,[role="dialog"],nav,aside,header,main,footer')
+            const key = [
+              region?.getAttribute("role") || region?.localName || "page",
+              element?.localName || "unknown",
+              element?.getAttribute("role") || "native",
+              element?.matches(":disabled") ? "disabled" : "default"
+            ].join("/")
+            groups.set(key, (groups.get(key) || 0) + 1)
+          }
+          return {rule: rule.id, groups: Object.fromEntries(groups)}
+        }),
       // Keep incomplete ARIA checks visible without exposing names or IDs.
       references: incomplete.filter(rule=>rule.id==="aria-valid-attr-value").flatMap(rule=>
         rule.nodes.map(({element})=>({
