@@ -101,6 +101,7 @@ jobs:
           timeout -k 3s 35s python -m pip install --only-binary=:all: "pglast>=6,<7"
           timeout -k 5s 70s python tests/browser_recovery.py --schema-only
       - name: Check applicant and school workflows in Chrome
+        id: chrome
         timeout-minutes: 4
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-fund --no-audit playwright-core@1.56.1 axe-core@4.10.3
@@ -128,6 +129,9 @@ jobs:
           timeout -k 5s 45s sudo apt-get install -y --no-download --no-install-recommends "${packages[@]}"
           timeout -k 5s 140s xvfb-run -a dbus-run-session -- bash tests/tutor-reader.sh
       - name: Check school session restoration in isolated WebKit
+        id: webkit
+        # Keep the reader failure blocking while collecting independent evidence.
+        if: ${{ !cancelled() && steps.chrome.outcome == 'success' }}
         working-directory: sms-frontend
         timeout-minutes: 5
         run: |
@@ -148,6 +152,8 @@ jobs:
           curl -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 4 http://127.0.0.1:3217/apply >/dev/null
           timeout -k 5s 75s node tests/tutor-browser.cjs --webkit
       - name: Exercise authenticated bookings, attendance, admissions and boarding through FastAPI and PostgreSQL
+        id: schools
+        if: ${{ !cancelled() && steps.webkit.outcome == 'success' }}
         timeout-minutes: 4
         run: |
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
@@ -174,6 +180,8 @@ jobs:
           DATABASE_URL="$runtime" PYTHONPATH=. timeout 20 python tests/browser_rooms.py --verify
           printf 'BROWSER_PASSWORD=%s\n' "$BROWSER_PASSWORD" >> "$GITHUB_ENV"
       - name: Rehearse synthetic PostgreSQL recovery and check school isolation
+        id: recovery
+        if: ${{ !cancelled() && steps.schools.outcome == 'success' }}
         working-directory: sms_back_end
         timeout-minutes: 3
         env:
@@ -181,6 +189,8 @@ jobs:
           PYTHONPATH: .
         run: timeout -k 5s 140s python tests/browser_recovery.py
       - name: Verify real middleware through isolated TLS and synthetic identity
+        id: proxy
+        if: ${{ !cancelled() && steps.recovery.outcome == 'success' }}
         working-directory: sms_back_end
         timeout-minutes: 2
         env:
@@ -188,6 +198,8 @@ jobs:
           PYTHONPATH: .
         run: timeout -k 5s 65s python -u tests/browser_proxy.py
       - name: Check two-school request latency and competing saves on the restored copy
+        id: load
+        if: ${{ !cancelled() && steps.proxy.outcome == 'success' }}
         working-directory: sms_back_end
         timeout-minutes: 3
         env:

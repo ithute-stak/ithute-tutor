@@ -83,8 +83,10 @@ function speechProbe() {
     // Replacing and verifying the file emits a burst of desktop events.
     // Orca can still be announcing the checkbox after Chrome has moved on.
     // Keep the action boundary and required phrases, allow its queue to drain.
-    const deadline = performance.now() +
-      (["approval control","admission decision"].includes(scenario) ? 10000 : 4000)
+    const registrar = ["eligibility checked","approval control","admission decision"].includes(scenario)
+    const counters = {focus:0,check:0,approval:0,decision:0,defunct:0,tab:0}
+    const observed = []
+    const deadline = performance.now() + (registrar ? 10000 : 4000)
     const remaining = new Set(phrases)
     const file = fs.openSync(path, "r")
     let offset = start, partial = "", events = 0
@@ -101,13 +103,30 @@ function speechProbe() {
         const lines = (partial + bytes.toString("utf8", 0, size)).split("\n")
         partial = lines.pop()
         for (const line of lines) {
+          if (registrar) {
+            const entry = line.toLowerCase()
+            if (entry.includes("object:state-changed:focused")) counters.focus++
+            if (entry.includes("object:state-changed:checked")) counters.check++
+            if (entry.includes("approve")) counters.approval++
+            if (entry.includes("application accepted")) counters.decision++
+            if (entry.includes("defunct")) counters.defunct++
+            if (/\btab\b/.test(entry)) counters.tab++
+          }
           const speech = line.split("SPEECH OUTPUT:")[1]?.toLowerCase()
           if (!speech) continue
           events++
+          if (registrar && observed.length<24) {
+            const label = ["not checked","unchecked","checked","approve","application accepted",
+              "button","flagged answers","dialog","focus mode","browse mode"].find(word=>speech.includes(word))
+            observed.push(label||"other")
+          }
           for (const type of ["button","checked","checkbox","dialog","selected","focus mode","browse mode"]) {
             if (speech.includes(type)) types.add(type)
           }
-          for (const phrase of remaining) if (speech.includes(phrase)) remaining.delete(phrase)
+          for (const phrase of remaining) {
+            if (phrase==="checked" && /not checked|unchecked/.test(speech)) continue
+            if (speech.includes(phrase)) remaining.delete(phrase)
+          }
         }
         if (!remaining.size) {
           console.log("PASS Orca feedback", scenario)
@@ -116,6 +135,7 @@ function speechProbe() {
       }
     } finally {
       fs.closeSync(file)
+      if (registrar) console.log("ORCA_EVENT",scenario,JSON.stringify({counters,observed}))
     }
     // Only fixed test phrases, never the private speech trace.
     throw new Error("Incomplete Orca feedback for " + scenario + " after " + events +
@@ -890,11 +910,15 @@ async function review(browser, width) {
     }
     assert.ok(await flag.evaluate(el=>el===document.activeElement))
     if (readerMode) await page.waitForTimeout(750)
+    const checkedSpeech = speechProbe()
     await page.keyboard.press("Space")
     assert.ok(await flag.isChecked())
     const approval = button("Approve")
     assert.ok(await approval.isEnabled())
-    if (readerMode) await page.waitForTimeout(2400)
+    // A checked DOM node does not establish that Orca has processed the
+    // change. Do not advance until the reader confirms the new state.
+    await checkedSpeech("eligibility checked","checked")
+    if (readerMode) await page.waitForTimeout(500)
     assert.ok(await flag.evaluate(el=>el===document.activeElement))
     const readySpeech = speechProbe()
     await tabToApproval(page)
