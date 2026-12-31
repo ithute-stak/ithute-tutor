@@ -1,7 +1,7 @@
 "use client"
 
 import {useEffect, useRef, useState, type FormEvent} from "react"
-import {isAxiosError} from "axios"
+import {isAxiosError,type AxiosResponse} from "axios"
 import {useAppSelector} from "@/store/hooks"
 import {useSchoolWorkspace} from "@/provider/school_workspace_provider"
 import api from "@/lib/axios-setup"
@@ -19,7 +19,8 @@ type Period={period?:string,original?:string,room:string|null,starts:string,ends
 type Booking=Period & {assessment?:string,name:string,id:string,purpose:string,revision:number,size:number}
 type Calendar={rules:Rules,assessments:Exam[],interviews:Period[],changes:(Period & {moved_to:string|null})[],day:string,holiday:string|null,rooms:Room[],unconfirmed:string[],lessons:Period[],bookings:Booking[]}
 type PendingSlot={day:string,room:string,starts:string,ends:string}
-type BookingNotice={id:string}|{unconfirmed:true}
+type SettingsReview={review:"room"|"rules",day:string}
+type CalendarNotice={id:string}|{unconfirmed:true}|SettingsReview
 type Dialog={kind:"rules"}|{kind:"skip"|"restore",lesson:Period}|{kind:"room",room?:Room,name?:string}|{kind:"booking",lesson?:Period,exam?:Exam,item?:Booking}|{kind:"cancel",item:Booking}
 const card="space-y-3 rounded-xl border bg-card p-4 text-sm min-w-0 [overflow-wrap:anywhere]"
 const field="block w-full min-w-0 rounded-lg border bg-background px-2 py-3"
@@ -28,19 +29,34 @@ const roomHeaders=(school:string,actor:string)=>({"X-School-ID":school,"X-Tutor-
 const denied=(e:unknown)=>isAxiosError(e)&&[401,403].includes(e.response?.status??0)
 const wallTime=(time:string)=>time.length===5?time+":00":time
 
-export function RoomCalendar({school,assignments,label}:{school:string,assignments:TeachingAssignment[],label:(id:string)=>string}){
-  const {verifySchoolSession}=useSchoolWorkspace()
+type CalendarProps={school:string,assignments:TeachingAssignment[],label:(id:string)=>string}
+
+function matchesCalendar(reply:AxiosResponse<Calendar>,school:string,actor:string,day:string){
+  return reply.headers["x-tutor-user-id"]===actor&&reply.headers["x-tutor-school-id"]===school&&
+    (!day||reply.data.day===day)
+}
+
+export function RoomCalendar(props:CalendarProps){
   const actor=useAppSelector(state=>state.auth.user?.id)
+  return actor?<CalendarBody key={actor+":"+props.school} {...props} actor={actor}/>:null
+}
+
+function CalendarBody({school,assignments,label,actor}:CalendarProps&{actor:string}){
+  const {verifySchoolSession}=useSchoolWorkspace()
   const [day,select]=useState(""),[data,load]=useState<Calendar>(),[version,refresh]=useState(0)
   const [error,fail]=useState(""),[dialog,open]=useState<Dialog>(),[busy,wait]=useState(false)
-  const [pending,setPending]=useState<PendingSlot>()
-  const [notice,setNotice]=useState<BookingNotice>()
+  const [pending,setPending]=useState<PendingSlot|SettingsReview>()
+  const [notice,setNotice]=useState<CalendarNotice>()
+  const reviewNotice=useRef<HTMLParagraphElement>(null)
+  useEffect(()=>{
+    if(data&&notice&&"review" in notice)reviewNotice.current?.focus()
+  },[data,notice])
   const retryCalendar=useRef<HTMLButtonElement>(null)
   const checkSlot=useRef<HTMLButtonElement>(null)
   const bookingError=useRef<HTMLDivElement>(null)
   useEffect(()=>{
     if(!data&&error)retryCalendar.current?.focus()
-    if(dialog?.kind!=="booking"||busy||!error)return
+    if((dialog?.kind!=="booking"&&!pending)||busy||!error)return
     // The form disables the submit control after session verification.
     // FocusScope can return focus to the dialog one paint after it is
     // re-enabled. Repair only stranded focus, never a user's next choice.
@@ -90,19 +106,22 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
     api.get<Calendar>(root,{headers:roomHeaders(school,actor),params:{day:day||undefined},signal:ctl.signal})
       .then(r=>{
         if(ctl.signal.aborted)return
-        const owner=r.headers["x-tutor-user-id"]
-        if(owner&&owner!==actor){window.location.reload();return}
+        if(!matchesCalendar(r,school,actor,day)){
+          load(undefined)
+          fail("Could not verify this calendar. Retry to check the school and account.")
+          return
+        }
         load(r.data)
       })
       .catch(e=>{if(!ctl.signal.aborted)fail(failure(e))})
     return ()=>ctl.abort()
   },[school,day,version,actor])
-  function change(date:string,result?:BookingNotice){
+  function change(date:string,result?:CalendarNotice){
     setNotice(result)
     load(undefined);select(date);fail("");refresh(v=>v+1)
   }
   if(!data)return <div role="status" aria-atomic="true">
-    {notice&&("id" in notice?"Booking saved. ":"Booking status unknown. ")}
+    {notice&&("review" in notice?"Save status unknown. ":"id" in notice?"Booking saved. ":"Booking status unknown. ")}
     {error?(notice?"Could not refresh the calendar.":error):"Loading school calendar…"}
     {error&&<Button ref={retryCalendar} onClick={()=>change(day,notice)}>Retry</Button>}
   </div>
@@ -114,6 +133,11 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
   const title=dialog?.kind==="rules"?"Scheduling rules":dialog?.kind==="skip"?"Skip lesson":dialog?.kind==="restore"?"Restore lesson":
     dialog?.kind==="room"?room?"Edit room":"Add room":dialog?.kind==="cancel"?"Cancel booking":
     item?"Reschedule":exam?"Reserve assessment":lesson?"Move lesson":"Book room"
+  function dismiss(){
+    if(busy)return
+    if(pending)change(pending.day,"review" in pending?pending:{unconfirmed:true})
+    setPending(undefined);open(undefined);fail("")
+  }
   const save=async(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault()
     // Keep the original form across the async check. A retry of that check
@@ -123,14 +147,23 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
       !target.isConnected||document.hidden)return
     const headers=roomHeaders(school,actor)
     if(pending){
+      if("review" in pending){
+        // Discard the old revision. The next request can only read the calendar.
+        dismiss()
+        return
+      }
       // A lost acknowledgement cannot prove who reserved a time slot.
       // Read this school and day before allowing another submission.
       wait(true)
       try{
-        const {data:calendar}=await api.get<Calendar>(root,{
+        const reply=await api.get<Calendar>(root,{
           headers:{...headers,"Cache-Control":"no-cache"},params:{day:pending.day},skipAuthRefresh:true
         })
-        if(calendar.day!==pending.day)throw new Error("Unexpected calendar day")
+        if(!matchesCalendar(reply,school,actor,pending.day)){
+          fail("Could not verify this calendar. Check again before saving.")
+          return
+        }
+        const calendar=reply.data
         const occupied=calendar.bookings.some(b=>b.room===pending.room&&
           wallTime(b.starts)<pending.ends&&wallTime(b.ends)>pending.starts&&
           (b.id!==item?.id||b.revision!==item?.revision))
@@ -165,7 +198,11 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
     }catch(e){
       if(denied(e)){window.location.reload();return}
       const status=isAxiosError(e)?e.response?.status:undefined
-      if(dialog.kind==="booking"&&isAxiosError(e)&&(!status||status===408||status>=500)){
+      const unknown=isAxiosError(e)&&(!status||status===408||status>=500)
+      if((dialog.kind==="rules"||dialog.kind==="room")&&unknown){
+        setPending({review:dialog.kind,day:data.day})
+        fail("Could not confirm the save. Check calendar to discard this draft and review current settings before editing again.")
+      }else if(dialog.kind==="booking"&&unknown){
         setPending({day:String(values.day),room:String(values.room),
           starts:wallTime(String(values.starts)),ends:wallTime(String(values.ends))})
         fail("Could not confirm the booking. Check the calendar before saving again.")
@@ -183,8 +220,9 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
         open({kind:"booking"})
       }}>Book room</Button>
     </div>
-    {notice&&!dialog&&<p role="status" aria-atomic="true">
-      {"id" in notice?data.bookings.some(b=>b.id===notice.id)
+    {notice&&!dialog&&<p role="status" aria-atomic="true" tabIndex={-1} ref={reviewNotice}>
+      {"review" in notice?"Could not confirm the save. Check "+(notice.review==="room"?"Room directory":"Scheduling rules")+" before editing again.":
+        "id" in notice?data.bookings.some(b=>b.id===notice.id)
         ?"Booking saved. Calendar updated.":"Booking saved but no longer listed on this date. Review the calendar."
         :"Could not confirm the save. Review the calendar before reserving again."}
     </p>}
@@ -225,13 +263,9 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
       </article>
     })}
     {dialog&&<FormDialog title={title}
-      onDismiss={()=>{
-        if(busy&&dialog.kind==="booking")return
-        if(pending)change(pending.day,{unconfirmed:true})
-        setPending(undefined);open(undefined);fail("")
-      }} busy={busy} feedback={error} feedbackRef={dialog.kind==="booking"&&!pending?bookingError:undefined}>
+      onDismiss={dismiss} busy={busy} feedback={error} feedbackRef={dialog.kind==="booking"&&!pending?bookingError:undefined}>
       <form onSubmit={save} className="grid min-w-0 gap-4">
-        {dialog.kind==="rules"?<>
+        {dialog.kind==="rules"?<fieldset disabled={!!pending} className="grid min-w-0 gap-4">
           <p>Applies to new or changed periods, bookings and interviews. Leave times blank for no limits.</p>
           <label>Earliest start<Input name="opens" type="time" defaultValue={cfg.opens??""}/></label>
           <label>Latest end<Input name="closes" type="time" defaultValue={cfg.closes??""}/></label>
@@ -243,13 +277,13 @@ export function RoomCalendar({school,assignments,label}:{school:string,assignmen
           <label><input type="checkbox" name="assessments" defaultChecked={cfg.show_assessments}/> Show assessment times on class portals</label>
           <label><input type="checkbox" name="bookings" defaultChecked={cfg.show_bookings}/> Show assigned class bookings on portals</label>
           <p>Only times, rooms, subjects and activity types are shared. Schedule interviews in Admissions.</p>
-        </>:dialog.kind==="skip"||dialog.kind==="restore"?<p>{title} for {label(dialog.lesson.assignment!)} on {data.day} at {dialog.lesson.starts.slice(0,5)} only?</p>:
-        dialog.kind==="room"?<>
+        </fieldset>:dialog.kind==="skip"||dialog.kind==="restore"?<p>{title} for {label(dialog.lesson.assignment!)} on {data.day} at {dialog.lesson.starts.slice(0,5)} only?</p>:
+        dialog.kind==="room"?<fieldset disabled={!!pending} className="grid min-w-0 gap-4">
           <label>Room name<Input name="name" required maxLength={120} readOnly={!!room||!!dialog.name} defaultValue={room?.name??dialog.name}/></label>
           <p>Use the same unique name on weekly periods. Names stay fixed once confirmed.</p>
           <label>Capacity (optional)<Input name="capacity" type="number" min={1} defaultValue={room?.capacity??""}/></label>
           <label>Facilities, separated by commas<Input name="facilities" defaultValue={room?.facilities.join(", ")}/></label>
-        </>:dialog.kind==="booking"?<fieldset disabled={!!pending} className="grid min-w-0 gap-4">
+        </fieldset>:dialog.kind==="booking"?<fieldset disabled={!!pending} className="grid min-w-0 gap-4">
           <label>Room<select className={field} name="room" required defaultValue={item?.room??""}>
             <option value="">Select room</option>{data.rooms.map(r=><option key={r.id} value={r.id}>{r.name} {r.capacity?"· "+r.capacity+" seats":""}</option>)}</select></label>
           <label>Purpose<Input name="purpose" required maxLength={150} readOnly={!!(lesson||exam||item?.period||item?.assessment)}

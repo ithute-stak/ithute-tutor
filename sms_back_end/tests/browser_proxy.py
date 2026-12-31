@@ -1039,6 +1039,8 @@ def check_queued_boarding(manager, admin, school):
             result = manager.get(path, headers=headers)
             assert result.status_code == 200 and result.headers["x-tutor-user-id"] == str(admin)
             assert result.headers["cache-control"] == "private, no-store"
+            if path == paths[-1]:
+                assert result.headers["x-tutor-school-id"] == str(sid)
             views.append(result.json())
         return views
 
@@ -1049,6 +1051,7 @@ def check_queued_boarding(manager, admin, school):
     for path in paths:
         wrong = manager.get(path, headers={**headers, "X-Tutor-Expected-Actor":str(reviewer)})
         assert wrong.status_code == 403 and "x-tutor-user-id" not in wrong.headers
+        assert "x-tutor-school-id" not in wrong.headers
 
     def change(db, current, new):
         action = AccessAction(expected_role=current, expected_active=True, role=new,
@@ -1057,7 +1060,11 @@ def check_queued_boarding(manager, admin, school):
 
     room = dict(school_id=str(sid), expected_actor=str(admin), hostel="North", room="Stale room", beds=["A"])
     policy = dict(board["policy"], expected_actor=str(admin), due_days=7)
-    attempts = [(path, None) for path in paths] + [(root+"/rooms", room), (root+"/policy", policy)]
+    attempts = [(path, None) for path in paths] + [
+        (root+"/rooms", room), (root+"/policy", policy),
+        ("/api/rooms/room", dict(school_id=str(sid), name="Stale lab", capacity=8, revision=0)),
+        ("/api/rooms/rules", dict(calendar["rules"], opens="07:00")),
+    ]
     with ThreadPoolExecutor(max_workers=1) as pool:
         for path, payload in attempts:
             with SessionLocal() as db:
@@ -1073,6 +1080,7 @@ def check_queued_boarding(manager, admin, school):
             denied = waiting.result(timeout=6)
             assert denied.status_code == 403 and "x-tutor-user-id" not in denied.headers
             assert denied.json() == {"detail":"School permissions changed. Reload the workspace."}
+            assert "x-tutor-school-id" not in denied.headers
             assert manager.get(root, headers=headers).status_code == 403
             with SessionLocal() as db:
                 assert admin_scope(db, "north-reviewer") == (reviewer, sid)
@@ -1087,7 +1095,7 @@ def check_queued_boarding(manager, admin, school):
         assert Counter(tuple(row)[1:] for row in rows if row.id not in previous) == {
             ("staff.access",reviewer,admin,"school_admin","registrar"):len(attempts),
             ("staff.access",reviewer,admin,"registrar","school_admin"):len(attempts)}
-    print("PASS queued calendar, boarding access, register, room and policy denied, original views and audit preserved")
+    print("PASS queued calendar, room settings, scheduling rules, boarding access, register, room and policy denied, original views and audit preserved")
 
 
 def check_shared_session(client, trust):
@@ -1170,6 +1178,8 @@ def check_shared_session(client, trust):
     calendar = "/api/rooms?day=2027-01-18"
     response = client.get(calendar)
     assert response.status_code == 200
+    assert response.headers["x-tutor-school-id"] == str(north)
+    assert response.headers["x-tutor-user-id"] == str(uid)
     bookings = response.json()["bookings"]
     assert len(bookings) == 3 and bookings[0]["purpose"] == "north lesson"
     saved = dict(school_id=str(north), room=bookings[0]["room"], purpose="Stale principal",

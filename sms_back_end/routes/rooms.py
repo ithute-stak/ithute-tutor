@@ -91,6 +91,7 @@ def calendar(day: date | None = None, db: Session=Depends(get_db), context: Scho
     if response is not None:
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Tutor-User-Id"] = str(context.user_id)
+        response.headers["X-Tutor-School-Id"] = str(context.school_id)
     sid=context.school_id
     day=day or school_today(db,sid)
     directory=rooms(db,sid)

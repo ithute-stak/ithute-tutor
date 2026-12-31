@@ -1908,13 +1908,16 @@ async function changedAdministrator(page, history, firstLogin, north, south) {
     await request(page, path, 403, sid, undefined, "GET", north.actor)
     await request(page, "rooms/booking", 403, sid,
       {...north.seed, purpose:"Previous administrator draft", starts:"15:00", ends:"16:00"}, "PUT", north.actor)
-    assert.deepEqual((await currentDay()).bookings, before.bookings)
+    await request(page, "rooms/room", 403, sid,
+      {school_id:sid, name:"Stale lab", capacity:8, revision:0}, "PUT", north.actor)
+    await request(page, "rooms/rules", 403, sid, {...before.rules, opens:"07:00"}, "PUT", north.actor)
+    assert.deepEqual(await currentDay(), before)
     const {lessons,roll,correct,correction} = north.reportScope
     await request(page, lessons, 403, sid, undefined, "GET", north.actor)
     await request(page, "lesson-register", 403, sid, roll, "POST", north.actor)
     await request(page, correct, 403, sid, correction, "POST", north.actor)
     console.log("PASS same-school attendance actor", "previous administrator rejected on lesson and correction")
-    console.log("PASS same-school booking actor", "second administrator denied stale read and write, unchanged calendar")
+    console.log("PASS same-school booking actor", "second administrator denied stale booking, room and rules, unchanged calendar")
     await verifyOtherAppearance(page, current)
     await verifyChangedAccountHistory(history, current, true)
     await teacherWindow(page, north, actor)
@@ -2465,6 +2468,17 @@ async function exercise(browser, name, width, other) {
       assert.equal(checked.request().method(), "GET")
       return checked
     }
+    async function rejectUnverifiedDay(headers) {
+      await page.route(origin + "/api/" + calendar, route => route.fulfill({
+        headers, json: {day, bookings: []}
+      }), {times: 1})
+      assert.equal((await checkDay()).status(), 200)
+      await dialog.getByRole("status").filter({hasText: "Could not verify this calendar"}).waitFor()
+      assert.ok(await input("Purpose").isDisabled())
+      assert.equal(await button("Save booking").count(), 0)
+      assert.deepEqual(commits, ["PUT"])
+      console.log("PASS unverified calendar recovery", name, "draft locked, no second write")
+    }
     page.on("request", capture)
     if (name === "north") {
       // No write reached the service. A GET must preserve the recoverable draft.
@@ -2472,6 +2486,7 @@ async function exercise(browser, name, width, other) {
       await button("Save booking").click()
       await check.waitFor()
       assert.ok(await input("Purpose").isDisabled())
+      await rejectUnverifiedDay({"X-Tutor-School-Id": sid})
       assert.equal((await (await checkDay()).json()).bookings.length, 1)
       await dialog.getByRole("status").filter({hasText: "No new reservation found"}).waitFor()
       assert.equal(await input("Purpose").inputValue(), "Lab practical")
@@ -2519,6 +2534,7 @@ async function exercise(browser, name, width, other) {
       await dialog.getByRole("status").filter({hasText: "Could not check the calendar"}).waitFor()
       assert.ok(await input("Purpose").isDisabled())
       assert.equal(await button("Save booking").count(), 0)
+      await rejectUnverifiedDay({"X-Tutor-User-Id": signedIn.id, "X-Tutor-School-Id": other.seed.school_id})
       assert.equal((await (await checkDay()).json()).bookings.length, 2)
       await page.getByRole("status").filter({hasText: "Could not confirm the save. Review the calendar"}).waitFor()
     }
@@ -2530,6 +2546,59 @@ async function exercise(browser, name, width, other) {
     injectedRead = undefined
     page.off("request", capture)
     console.log("PASS booking recovery", name, "calendar checks, focus restored, one submitted write without replay")
+
+    // The server commits one settings change, but the reply and the first
+    // follow-up read are lost. Neither keyboard recovery may repeat the PUT.
+    const editRoom = name === "north"
+    const settingsURL = origin + "/api/rooms/" + (editRoom ? "room" : "rules")
+    const settingsWrites = []
+    const observeSettings = req => {
+      if (req.url() === settingsURL) settingsWrites.push(req.method())
+    }
+    page.on("request", observeSettings)
+    if (editRoom) await page.getByText("Room directory (1)", {exact:true}).click()
+    await button(editRoom ? "Edit room" : "Scheduling rules").click()
+    const setting = input(editRoom ? "Facilities, separated by commas" : "Earliest start")
+    await setting.fill(editRoom ? "Projector" : "00:00")
+    let storedStatus
+    await page.route(settingsURL, async route => {
+      const result = await fetchFixture(route, 6000)
+      storedStatus = result.status()
+      await route.abort("failed")
+    }, {times:1})
+    const saveSettings = button(editRoom ? "Save room" : "Save rules")
+    await saveSettings.click()
+    await check.waitFor()
+    await focused(check)
+    assert.equal(storedStatus, 200)
+    assert.ok(await setting.isDisabled())
+    assert.equal(await saveSettings.count(), 0)
+    await page.route(origin + "/api/" + calendar, route => route.abort("failed"), {times:1})
+    await page.keyboard.press("Enter")
+    const retrySettings = page.getByRole("status").filter({hasText:"Save status unknown."}).getByRole("button", {name:"Retry"})
+    await retrySettings.waitFor()
+    await focused(retrySettings)
+    const [refreshed] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + "/api/" + calendar),
+      page.keyboard.press("Enter")
+    ])
+    assert.equal(refreshed.request().method(), "GET")
+    assert.equal(refreshed.headers()["x-tutor-school-id"], sid)
+    assert.equal(refreshed.headers()["x-tutor-user-id"], signedIn.id)
+    const currentCalendar = await refreshed.json()
+    if (editRoom) {
+      assert.equal(currentCalendar.rooms[0].revision, 2)
+      assert.deepEqual(currentCalendar.rooms[0].facilities, ["Projector"])
+    } else {
+      assert.equal(currentCalendar.rules.revision, 1)
+      assert.equal(currentCalendar.rules.opens, "00:00:00")
+    }
+    const review = page.getByRole("status").filter({hasText:editRoom ? "Check Room directory" : "Check Scheduling rules"})
+    await review.waitFor()
+    await focused(review)
+    page.off("request", observeSettings)
+    assert.deepEqual(settingsWrites, ["PUT"])
+    console.log("PASS scheduling recovery", name, "lost reply, failed refresh, focused review, one write")
     await openDay()
     await page.getByText("Lab practical · 12 attending").waitFor()
     const saved = await request(page, calendar, 200, sid)

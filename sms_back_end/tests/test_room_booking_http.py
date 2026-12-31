@@ -35,7 +35,9 @@ def test_room_booking_http_membership_capacity_and_revision(workspace, monkeypat
         assert client.get("/rooms", headers=teacher).status_code == 403
         client.headers["X-School-ID"] = sid
         stale = {"X-Tutor-Expected-Actor": str(other.id)}
-        assert client.get("/rooms", headers=stale).status_code == 403
+        denied = client.get("/rooms", headers=stale)
+        assert denied.status_code == 403
+        assert "x-tutor-school-id" not in denied.headers and "x-tutor-user-id" not in denied.headers
         assert client.put("/rooms/room", headers=stale, json=room).status_code == 403
         client.headers["X-Tutor-Expected-Actor"] = str(user.id)
         created = client.put("/rooms/room", json=room)
@@ -54,6 +56,8 @@ def test_room_booking_http_membership_capacity_and_revision(workspace, monkeypat
             assert response.status_code == 200, response.text
             assert response.headers["cache-control"] == "private, no-store"
             assert response.headers["x-tutor-user-id"] == str(user.id)
+            assert response.headers["x-tutor-school-id"] == sid
+            assert response.json()["day"] == day
             return response.json()["bookings"]
 
         assert client.put("/rooms/booking", headers=teacher, json=booking).status_code == 403

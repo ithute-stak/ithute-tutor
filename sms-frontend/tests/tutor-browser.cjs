@@ -1106,16 +1106,34 @@ async function sameRoleReturn(page, width, withActor) {
 async function visibleBookingSwitch(browser, width) {
   const writes = []
   const room = {id:id(60), name:"Science lab", capacity:12, facilities:[], revision:1}
+  const calendar = {day:"2027-01-18", rooms:[room], bookings:[], interviews:[], assessments:[],
+    changes:[], rules:{closed_days:[]}, holiday:null, unconfirmed:[], lessons:[]}
+  const identity = {"X-Tutor-User-Id":id(99),"X-Tutor-School-Id":north.id}
+  let headers = width===390 ? {"X-Tutor-School-Id":north.id} : {...identity,"X-Tutor-School-Id":south.id}
   await staff(browser, width, "school_admin", async (url, request) => {
     if (url.pathname !== "/api/rooms") return
     assert.equal(request.headers()["x-tutor-expected-actor"], id(99))
-    return {day:"2027-01-18", rooms:[room], bookings:[], interviews:[], assessments:[],
-      changes:[], rules:{closed_days:[]}, holiday:null, unconfirmed:[], lessons:[]}
+    return Response.json(calendar, {headers})
   }, async page => {
     const button = name => page.getByRole("button", {name, exact:true})
     await page.goto(origin + "/dashboard/timetable")
     await button("Rooms and bookings").click()
+    const blocked=page.getByRole("status").filter({hasText:"Could not verify this calendar"})
+    await blocked.waitFor()
+    assert.equal(await button("Book room").count(),0)
+    headers = identity
+    const retryCalendar=blocked.getByRole("button",{name:"Retry",exact:true})
+    await retryCalendar.press("Enter")
+    const date=page.getByLabel("School date")
+    await date.waitFor()
+    // The stub returns Jan 18 even for a Jan 19 request. Both IDs match.
+    await date.fill("2027-01-19")
+    await blocked.waitFor()
+    assert.equal(await button("Book room").count(),0)
+    calendar.day = "2027-01-19"
+    await retryCalendar.press("Enter")
     await button("Book room").click()
+    console.log("PASS calendar identity required",width,browser.browserType().name(),"unverified identity and wrong day withheld, scoped retry")
     const dialog = page.getByRole("dialog")
     await dialog.locator('select[name="room"]').selectOption(room.id)
     await dialog.getByLabel("Purpose").fill("Unsaved account draft")
@@ -1178,9 +1196,10 @@ async function booking(browser, width) {
     if (url.pathname === "/api/rooms") {
       assert.equal(request.method(), "GET")
       if (bookings.length) assert.equal(url.searchParams.get("day"), day)
-      return {day, rooms: [room], bookings, interviews: [], assessments: [], changes: [],
+      return Response.json({day, rooms: [room], bookings, interviews: [], assessments: [], changes: [],
         rules: {closed_days: []}, holiday: null, unconfirmed: [],
-        lessons: [{period: id(61), assignment: id(62), room: room.name, starts: "08:00:00", ends: "09:00:00"}]}
+        lessons: [{period: id(61), assignment: id(62), room: room.name, starts: "08:00:00", ends: "09:00:00"}]},
+        {headers:{"X-Tutor-User-Id":id(99),"X-Tutor-School-Id":north.id}})
     }
     assert.equal(url.pathname, "/api/rooms/booking")
     assert.equal(request.headers()["x-tutor-expected-actor"], id(99))

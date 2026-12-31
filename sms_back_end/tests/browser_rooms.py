@@ -296,6 +296,29 @@ def check_records():
             assert saved[3].assessment and sum(r.assessment is not None for r in saved) == 1
             assert set(audited) == {(actor, str(row.id)) for row in saved}
             print("PASS booking audit", name, "five saved bookings and one matching event per booking")
+            from collections import Counter
+            from routes.schedule import rules as scheduling_rules
+            lab, hall = db.execute(text("""
+                SELECT id, name, facilities, revision FROM school_rooms
+                WHERE school_id=:sid ORDER BY name
+            """), {"sid": sid}).all()
+            assert (lab.name, hall.name) == ("Science lab", "Study hall")
+            assert hall.revision == 1
+            assert lab.revision == (2 if name == "north" else 1)
+            assert lab.facilities == (["Projector"] if name == "north" else [])
+            schedule = scheduling_rules(db, sid)
+            assert schedule.revision == (0 if name == "north" else 1)
+            assert (str(schedule.opens) if schedule.opens is not None else None) == (
+                None if name == "north" else "00:00:00")
+            edits = db.execute(text("""
+                SELECT actor_id, action, details->>'id' FROM tutor_access_log
+                WHERE school_id=:sid AND action IN ('room.save','schedule.configure')
+            """), {"sid": sid}).all()
+            expected = [(actor, "room.save", str(lab.id)), (actor, "room.save", str(hall.id))]
+            expected.append((actor, "room.save", str(lab.id)) if name == "north"
+                            else (actor, "schedule.configure", str(sid)))
+            assert Counter(tuple(row) for row in edits) == Counter(expected)
+            print("PASS scheduling audit", name, "one recovered change, matching actor and revisions")
             from database.multi_tenant_school_management.models import StudentAttendance
             marks = db.query(StudentAttendance).filter_by(school_id=sid).all()
             assert len(marks) == 3 and {str(m.attendance_date) for m in marks} == {"2025-02-03"}
@@ -652,7 +675,10 @@ def main():
     api.router.routes.extend(route for route in dashboards.router.routes
                              if route.path in {"/workspace/dashboard", "/workspace/dashboard/theme",
                                                "/workspace/dashboard/settings"})
+    from routes import schedule
     api.include_router(rooms.router)
+    api.router.routes.extend(route for route in schedule.router.routes
+                             if route.path == "/rooms/rules" and "PUT" in route.methods)
     api.include_router(boarding.router)
     api.include_router(register.router)
     api.include_router(lesson_register.router)
